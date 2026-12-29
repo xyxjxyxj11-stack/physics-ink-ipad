@@ -81,6 +81,13 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             fflush(stdout)
             guard leading>20,more>20,add>8,(!paper.hasInk || drawn>30),reachable else {throw InkError.problem("Missing control or empty content at \(w)")}
         }
+        if FileManager.default.fileExists(atPath:dir.appendingPathComponent("practice.pdf").path) {
+            try await PracticeSheet.test(in:dir,session:model) { name in
+                try await capture(name,1194,920)
+            }
+            print("PASS imported practice guide and filled exercise on a native PDF page")
+            return
+        }
         func sample()async throws {
             paper.canvasViewDidBeginUsingTool(paper.canvas)
             paper.canvas.drawing=PenFixture.gridSample(scriptWidth:2.5)

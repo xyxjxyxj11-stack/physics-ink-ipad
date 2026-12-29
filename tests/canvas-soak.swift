@@ -18,7 +18,7 @@ final class SoakPrefs {
                   try Assets.userFolder().path==home+"/PhysicsInk",
                   let duration=Double(CommandLine.arguments[1]) else {throw InkError.problem("Isolation failed")}
             let probe=Paper.CanvasSoak(root:URL(fileURLWithPath:home,isDirectory:true))
-            try await probe.run(duration)
+            try await probe.run(duration,singlePage:CommandLine.arguments.contains("single-page"))
             exit(0)
         } catch {print("FAIL",error.localizedDescription);exit(1)}
     }
@@ -32,6 +32,8 @@ extension Paper {
     var now:Double {ProcessInfo.processInfo.systemUptime}
     var counts=[String:Int]()
     var samples=[Double]()
+    var control=[CellAddress:[String]]()
+    var readings=[String:Int]()
     var cycles=0
     var sequence:UInt32=3000
     var active=false
@@ -129,7 +131,8 @@ extension Paper {
         try check(x.count==y.count,"stroke count \(x.count), expected \(y.count)")
         for (s,t) in zip(x,y) {
             guard InkBinding.Source(s)==InkBinding.Source(t),s.ink.inkType==t.ink.inkType,
-                  s.path.count==t.path.count,s.transform==t.transform else {throw InkError.problem("stroke identity or transform changed")}
+                  s.path.count==t.path.count,s.transform==t.transform,(s.mask==nil)==(t.mask==nil)
+            else {throw InkError.problem("stroke identity, mask or transform changed")}
             for (v,w) in zip(s.path,t.path) {
                 guard abs(v.location.x-w.location.x)<0.02,abs(v.location.y-w.location.y)<0.02 else {
                     throw InkError.problem("stroke path moved")
@@ -281,15 +284,119 @@ extension Paper {
         samples.append(now-start)
         cycles+=1
     }
-    func run(_ duration:Double)async throws {
+    // Stay on one dense page. Do not clear caches, release the session or
+    // navigate until the entire timed interval ends. Change the destination
+    // each round, eventually revisiting a cell with different stroke IDs.
+    func uninterruptedRound(reference:Gray)async throws {
+        let start=now
+        // Leave one clear row between the sweep and permanent marker/sketch.
+        let at=CellAddress(row:3+cycles%10,col:13+cycles%7)
+        let c=p.canvas
+        b.select(.writing)
+        try write(PKDrawing(strokes:c.drawing.strokes+[stroke(0,at)]))
+        count("newPenStrokes")
+        guard let job=b.observedTask,b.pending else {throw InkError.problem("pen job never started")}
+        // Wait through the production debounce. The main actor can observe
+        // checking==true only after the job has started its async work.
+        try await Task.sleep(nanoseconds:170_000_000)
+        while b.pending && !b.checking {try await Task.sleep(nanoseconds:1_000_000)}
+        let oldItems=b.page.parts,oldMask=c.layer.mask
+        let activeJob=b.checking
+        let next=PKDrawing(strokes:c.drawing.strokes+[stroke(1,at)])
+        p.canvasViewDidBeginUsingTool(c)
+        c.drawing=next
+        p.canvasViewDrawingDidChange(c)
+        await job.value
+        if activeJob {
+            try check(job.isCancelled && !b.pending && b.page.parts==oldItems && oldMask===c.layer.mask,
+                      "old recognition modified the sheet during the next stroke")
+            try same(c.drawing,next)
+            count("checkingCancellations")
+        } else {count("alreadyFinishedBeforeNextStroke")}
+        p.canvasViewDidEndUsingTool(c)
+        count("gestures")
+        count("newPenStrokes")
+        try await Task.sleep(nanoseconds:55_000_000)
+        try write(PKDrawing(strokes:c.drawing.strokes+[stroke(2,at)]))
+        count("newPenStrokes")
+        try await wait()
+        let updated=b.page.parts
+        let slots=updated.filter{$0.cell?.at==at}
+        let local=slots.map(\.value)
+        try check(originals[1].locked.allSatisfy(updated.contains),"late output changed an unrelated lock")
+        try check(slots.compactMap{$0.cell?.slot}==[.base,.lower,.upper],
+                  "unexpected \(at) layout \(local), count \(updated.count), active \(activeJob)")
+        if slots.contains(where:{$0.kind == .ink}) {count("rawFallbacks")}
+        readings[local.map{$0.isEmpty ? "<ink>":$0}.joined(separator:"/"),default:0]+=1
+        if local==["v","0","2"] {count("exactScriptReadings")}
+        b.select(.marker)
+        let marked=PKDrawing(strokes:c.drawing.strokes+[stroke(0,at,ink:PKInk(.marker,color:.yellow))])
+        try write(marked);try await wait()
+        try check(b.page.parts==updated && p.highlights.strokes.count==2,"marker entered OCR")
+        count("newMarkers")
+        try zoom()
+        b.select(.eraser)
+        if #available(iOS 27.0,macCatalyst 27.0,*) {
+            let points=(0...32).map { n in
+                PKStrokePoint(location:CGPoint(x:at.col*52+26,y:at.row*52+10+n),timeOffset:Double(n)/120,
+                              size:CGSize(width:58,height:58),opacity:1,force:1,azimuth:0,altitude:.pi/2)
+            }
+            try write(marked.erasingPath(PKStrokePath(controlPoints:points,creationDate:Date())))
+            count("bitmapSweeps")
+        } else {
+            try write(PKDrawing(strokes:Array(marked.strokes.dropLast(4))))
+            count("fallbackStrokeRemovals")
+        }
+        try await wait()
+        try verify(1)
+        p.undo();try await wait()
+        try same(c.drawing,marked)
+        let restored=b.page.parts
+        try check(updated.filter{$0.kind != .ink}.allSatisfy(restored.contains) &&
+                  restored.filter{$0.cell?.at==at}.map(\.value)==local,"undo failed on a reused cell at \(at)")
+        p.redo();try await wait()
+        count("undoRedo")
+        try verify(1)
+        // Compare against the identical physical location without cancellation.
+        // Subpixel rasterization can change an OCR choice, e.g. 0 versus O.
+        // Record every alternative instead of attributing it to a stale task.
+        if control[at]==nil {
+            b.select(.writing)
+            let replay=(0...2).map {stroke($0,at)}
+            let baseline=c.drawing
+            try write(PKDrawing(strokes:baseline.strokes+replay));try await wait()
+            control[at]=b.page.parts.filter{$0.cell?.at==at}.map(\.value)
+            b.select(.eraser)
+            try write(baseline);try await wait()
+            try verify(1)
+            count("distinctControlCells")
+        }
+        try check(control[at]==local,"cancelled path \(local) differs from clean replay \(control[at] ?? []) at \(at)")
+        count("matchingControlReadings")
+        let after=try p.snapshot()
+        try check(after.pixels==reference.pixels,"residual pixels after erasing")
+        try persisted()
+        let depth=p.previous.count+p.next.count
+        try check(depth<=80,"unbounded edit history")
+        counts["maxHistoryDepth"]=max(depth,counts["maxHistoryDepth"] ?? 0)
+        samples.append(now-start)
+        cycles+=1
+    }
+    func run(_ duration:Double,singlePage:Bool)async throws {
         try await seed()
+        var reference:Gray?
+        if singlePage {
+            p.go(1);try await wait();try verify(1)
+            reference=try p.snapshot()
+        }
         let begin=now
         var lastReport=begin,lastRestart=begin
         active=true
         try Data(String(Date().timeIntervalSince1970).utf8).write(to:root.appendingPathComponent("editing"),options:.atomic)
         repeat {
-            try await round()
-            if now-lastRestart>=30 || cycles==3 {
+            if let reference {try await uninterruptedRound(reference:reference)}
+            else {try await round()}
+            if !singlePage && (now-lastRestart>=30 || cycles==3) {
                 try await reopen()
                 lastRestart=now
             }
@@ -302,12 +409,16 @@ extension Paper {
         let elapsed=now-begin
         active=false
         try Data().write(to:root.appendingPathComponent("finished"))
+        if singlePage {
+            try check((counts["checkingCancellations"] ?? 0)>0,"no in-flight cancellations observed")
+        }
         try await reopen()
         for i in originals.indices {
             p.go(i);try await wait();try verify(i);try persisted()
         }
         let sorted=samples.sorted()
         let output:[String:Any]=["elapsedSeconds":elapsed,"cycles":cycles,"counts":counts,"finalPageAudits":originals.count,
+            "singlePageReadings":readings,
             "fixtureStrokes":originals.map{$0.ink.strokes.count},"fixtureLocks":originals.map{$0.locked.count},
             "manualPauseSeconds":b.effectiveDelay,"rapidLiftIntervalSeconds":0.055,
             "cycleP50Seconds":sorted[sorted.count/2],"cycleP95Seconds":sorted[Int(Double(sorted.count)*0.95)]]

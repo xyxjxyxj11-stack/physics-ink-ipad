@@ -39,6 +39,10 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
             raise RuntimeError('Unexpected storage access in '+source.name)
         target.write_text(text)
         files.append(target)
+    if not scan:
+        files.append(Path('tests/practice.swift'))
+        if '--practice' in sys.argv:
+            shutil.copyfile('tmp/practice/practice.pdf',tmp/'practice.pdf')
     args=['-DSCIENCE_SCAN_ONLY'] if scan else []
     subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
         '-module-name','ScienceBoardProbe','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
@@ -46,6 +50,13 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         '-o',exe,*args,*files,'tests/science-fixture.swift','tests/science-board.swift'],check=True)
     env = dict(os.environ,TMPDIR=folder+'/',HOME=folder,CFFIXED_USER_HOME=folder,SCIENCE_PROBE_FOLDER=folder)
     run=subprocess.run([exe,*sys.argv[1:]],env=env,timeout=135)
+    if not scan and '--practice' in sys.argv and run.returncode==0:
+        for name,header in [('practice.physicsink',b'PHYINK'),('practice-raw.pdf',b'%PDF-'),('practice-print.pdf',b'%PDF-')]:
+            path=tmp/name
+            dest=Path('tmp/practice')/name
+            if dest.parent.is_symlink() or dest.is_symlink() or not path.read_bytes().startswith(header):
+                raise RuntimeError('Cannot copy the practice sheet')
+            shutil.copyfile(path,dest)
     if not scan and '--fonts' in sys.argv:
         out=Path('tmp/font-proof')
         if out.is_symlink() or out.parent.is_symlink():raise RuntimeError('Unexpected font directory link')

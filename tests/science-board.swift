@@ -1027,6 +1027,10 @@ private extension Gray {
         session.connect()
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
+        if flags.contains("--practice") {
+            try await PracticeSheet.test(in:root,session:session)
+            return
+        }
         if flags.contains("--local") {
             try await localPage()
             print("Local page checks",checks,"failures",failures.count)
