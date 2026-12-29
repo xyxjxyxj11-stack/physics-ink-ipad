@@ -1,11 +1,15 @@
 'use strict';
 let chosen = null;
-async function registerType(src, localName){
+let previousCells = new Map();
+async function registerType(src){
+  // Only bytes the user has approved for this device. Never search local
+  // font names. Keep the current face in place if the new one fails.
+  const face = src ? await new FontFace('RequestedInk',
+    'url("data:font/ttf;base64,'+src+'")').load() : null;
+  previousCells.clear();
   if (chosen) {document.fonts.delete(chosen);chosen=null}
-  if (!src && !localName) return false;
-  const spec = src ? 'url("data:font/ttf;base64,'+src+'")' : 'local("'+localName.replace(/[^a-zA-Z0-9_\-\u3400-\u9fff ]/g,'')+'")';
-  const face=await new FontFace('RequestedInk',spec).load();
-  document.fonts.add(face);chosen=face;return true;
+  if (face) {document.fonts.add(face);chosen=face}
+  return true;
 }
 function makeSpan(txt,style) {
   const v=document.createElement('span');v.className=style;v.textContent=txt;return v
@@ -13,7 +17,13 @@ function makeSpan(txt,style) {
 // A large reference em improves precision of thin rules, scripts and nested
 // positions in WebKit. The resulting PDF retains real fonts and vector paths.
 let generation = 0;
-const canvas = document.createElement('canvas').getContext('2d');
+let operatorFonts, chineseFace;
+const englishFaces = new Map();
+// Bind measurements to the same document and FontFaceSet as the PDF.
+const measuringCanvas = document.createElement('canvas');
+measuringCanvas.hidden=true;
+document.body.appendChild(measuringCanvas);
+const canvas = measuringCanvas.getContext('2d');
 const han = /^[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/u;
 const parts = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]+|[^\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]+/gu;
 const blanks = /[\s\u200b-\u200f\u2060\ufeff]/gu;
@@ -77,7 +87,7 @@ function textBox(el, origin) {
     left = Math.min(left,x - m.actualBoundingBoxLeft);
     right = Math.max(right,x + m.actualBoundingBoxRight);
   }
-  if (right > left && bottom > top) return {top,bottom,left,right};
+  if (right > left && bottom > top) return {top,bottom,left,right,baseline};
   return null;
 }
 
@@ -201,25 +211,58 @@ function fit(run,w,h) {
   const single = run.math && run.el.textContent.replace(blanks,'').length <= 2;
   const pad = run.math ? Math.min(3.2,Math.max(1.1,h*(single ? .076 : .058))) : 1.2;
   const vertical = (h - Math.min(pad, h*.079)) / (b.bottom-b.top);
-  const horizontal = (w - Math.min(1.3, w*.065)) / (b.right-b.left);
+  const horizontal = (w - Math.min(run.math ? 1.3 : 3.2, w*.094)) / (b.right-b.left);
   // Bound the optical size of punctuation and single-letter symbols in
   // a cell. A dot or minus must not grow to fill an entire square.
-  const k = Math.min(horizontal,vertical,run.slot ? h/75 : Infinity);
+  const sizeLimit = run.role === 'element' ? h/99 : (run.slot ? h/75 : Infinity);
+  let k = Math.min(horizontal,vertical,sizeLimit);
+  let baseline;
+  if (!run.math && run.slot==='whole' && /^[A-Za-z]$/.test(run.value)) {
+    // Keep the relative x-height of small letters and the descenders of g,
+    // p, q and y. A common baseline is local to a cell, independent of the
+    // neighbours, so even a word written one letter at a time stays steady.
+    const latin=run.el.querySelector('.latin');
+    if (latin && Number.isFinite(b.baseline)) {
+      glyphs(latin);
+      const ref=canvas.measureText('Hgjpqy');
+      const above=ref.actualBoundingBoxAscent,below=Math.max(0,ref.actualBoundingBoxDescent);
+      if (above>0) {
+        const refScale=h*.90/(above+below);
+        baseline=h*.05+above*refScale;
+        const ascent=Math.max(1,b.baseline-b.top),descent=Math.max(1,b.bottom-b.baseline);
+        k=Math.min(horizontal,refScale,(baseline-h*.035)/ascent,(h*.97-baseline)/descent);
+      }
+    }
+  }
   if (!(k>0 && Number.isFinite(k))) return null;
   // Prefer full-size numerators unless an inline fraction gives its body
   // substantially more room. Never stretch one axis independently.
   const score = k * (run.inline ? (run.el.querySelector('.mfrac') ? .745 : .88) : 1);
-  return {run,b,k,score,tight:horizontal < vertical*.97};
+  return {run,b,k,baseline,score,tight:horizontal < vertical*.97};
 }
 
-async function layoutInk(items,W,H) {
+async function layoutInk(items,W,H,face='A') {
   const ticket=++generation;
   const main=document.querySelector('main');
+  const family='Note'+(/^[A-L]$/.test(face) ? face : 'A');
+  main.style.setProperty('--english-note',family);
+  const cells=new Map();
   main.replaceChildren();
   main.style.width=W+'px';main.style.height=H+'px';
   const failed=[],groups=[],columnCache=new Map();
   for (const v of items) {
     const x=v.x*W,y=v.y*H,w=v.w*W,h=v.h*H;
+    // Reuse only an already measured, identical cell from the previous
+    // frame. A correction, color change or font change always builds anew.
+    const previous=v.slot && previousCells.get(v.id);
+    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,v.color,w,h,v.math?'':family]);
+    if (previous && previous.key===key && Number.isFinite(x) && Number.isFinite(y)) {
+      previous.box.style.left=x+'px';
+      previous.box.style.top=y+'px';
+      main.appendChild(previous.box);
+      cells.set(v.id,previous);
+      continue;
+    }
     const box=document.createElement('div');
     box.className='ink-box';
     if (/^#[0-9a-f]{6}$/i.test(v.color || '')) box.style.color=v.color;
@@ -236,22 +279,34 @@ async function layoutInk(items,W,H) {
     for (const inline of styles) {
       try {
         const el=buildRun(v,inline);
-        box.append(el);choices.push({el,math:v.math,inline,columnCache,slot:v.slot});
+        box.append(el);choices.push({el,math:v.math,inline,columnCache,slot:v.slot,role:v.role,value:v.value});
       } catch {}
     }
     if (!choices.length) {failed.push(v.id);continue}
     main.appendChild(box);
-    groups.push({id:v.id,w,h,box,choices});
+    groups.push({id:v.id,w,h,box,choices,key});
   }
   // Flush once before waiting. WebKit starts loading a font only after it has
   // determined that some glyph in the current layout uses it.
   void main.offsetHeight;
-  if (main.querySelector('.ink-column')) {
-    await Promise.allSettled([
-      document.fonts.load('108px InkChinese','物理'),
-      document.fonts.load('italic 100px EnglishNote','Physics')
+  // Both display sizes take part in fitting a standalone ∫. WebKit can
+  // otherwise measure one variant while its local font is still loading.
+  if (main.querySelector('.op-symbol')) {
+    if (!operatorFonts) operatorFonts=Promise.allSettled([
+      document.fonts.load('100px KaTeX_Size1','∫'),
+      document.fonts.load('100px KaTeX_Size2','∫')
     ]);
+    await operatorFonts;
   }
+  // fonts.ready can be fulfilled before a newly inserted Chinese run has
+  // requested its font. This matters just as much for a single Han cell as
+  // it does for a vertical column. Keep only completed face-load promises.
+  if (!chineseFace && main.querySelector('.zh'))
+    chineseFace=document.fonts.load('108px InkChinese','物理').catch(()=>null);
+  if (!englishFaces.has(family) && main.querySelector('.latin')) {
+    englishFaces.set(family,document.fonts.load('100px '+family,'Physics').catch(()=>null));
+  }
+  if (chineseFace || englishFaces.has(family)) await Promise.all([chineseFace,englishFaces.get(family)]);
   await document.fonts.ready;
   if (ticket!==generation) return items.map(v=>v.id);
   const compress=[];
@@ -265,6 +320,7 @@ async function layoutInk(items,W,H) {
   for (const g of compress) g.best=fit(g.best.run,g.w,g.h);
   for (const g of groups) {
     if (!g.best) {g.box.remove();failed.push(g.id);continue}
+    if (g.key) cells.set(g.id,{key:g.key,box:g.box});
     const {run,b,k}=g.best;
     for (const opt of g.choices) if (opt!==run) opt.el.remove();
     if (g.best.placements) {
@@ -273,11 +329,16 @@ async function layoutInk(items,W,H) {
       }
       continue;
     }
-    const dx=run.slot ? g.w/2-(b.left+b.right)*k/2 : Math.min(.64,g.w*.03)-b.left*k;
-    const dy=g.h/2 - (b.bottom+b.top)*k/2;
+    const dx=run.role === 'numbers' ? g.w - Math.min(.64,g.w*.03) - b.right*k :
+      run.role === 'element' ? Math.min(1,g.w*.05)-b.left*k :
+      run.slot ? g.w/2-(b.left+b.right)*k/2 : Math.min(run.math ? .64:1.6,g.w*.047)-b.left*k;
+    const letter=run.role && run.slot==='base' && /^[aceimnorsuvwxz]$/.test(run.value);
+    const dy=Number.isFinite(g.best.baseline) ? g.best.baseline-b.baseline*k :
+      letter ? g.h*.89-b.bottom*k : g.h/2 - (b.bottom+b.top)*k/2;
     run.el.style.transform='translate('+dx+'px,'+dy+'px) scale('+k+')';
   }
   void main.offsetHeight;
   await document.fonts.ready;
+  if (ticket===generation) previousCells=cells;
   return failed;
 }

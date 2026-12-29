@@ -6,6 +6,7 @@ import UIKit
 #endif
 
 enum Assets {
+    static let latinPostScript=NoteFace.standard.id
     static var root:URL {
         #if SWIFT_PACKAGE
         let bundle=Bundle.module
@@ -27,17 +28,25 @@ struct RenderResult {
     var pdf:Data
     var items:[Fragment]
     var failed:Set<String>
+    var personalTypeface:Bool = false
 }
 @MainActor final class InkRenderer:NSObject,WKNavigationDelegate {
     let web:WKWebView
     private let root:URL
     private var initialized=false
+    private var scriptsReady=false
     private var loadedFont=""
     private var stamp=0
     private var failedLoad:String?
-    private(set) var fontLabel="志莽行（备用）"
+    private(set) var fontLabel="志莽行"
     private var dataFont:Data?
-    private var systemFont=""
+    var hasPersonalFont:Bool {dataFont != nil}
+    private static let approvedCopy="UserAuthorizedChinese-v1.font"
+    // Process scope only. The web renderer separately loads the same OFL
+    // bytes by URL, never a system face selected by family name.
+    var english=NoteFace.standard {
+        didSet {if oldValue != english {stamp += 1}}
+    }
     private var fontKey="standard"
     init(assets:URL=Assets.root){
         root=assets.appendingPathComponent("Web",isDirectory:true)
@@ -53,30 +62,57 @@ struct RenderResult {
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.overrideUserInterfaceStyle = .light
         #endif
-        detectFont()
+        NoteFace.standard.register()
+        restoreApprovedFont()
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
-        initialized=false;loadedFont=""
+        initialized=false;scriptsReady=false;loadedFont=""
     }
     func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){failedLoad=error.localizedDescription}
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){failedLoad=error.localizedDescription}
-    private func detectFont(){
+    private func restoreApprovedFont(){
         #if os(iOS)
-        if let folder=try? Assets.userFolder(),let d=try? Data(contentsOf:folder.appendingPathComponent("Chinese.font")),
+        // Never auto-select an installed font or reactivate a pre-consent
+        // import from an older build. The original file is left untouched.
+        if let folder=try? Assets.userFolder(),let d=try? Data(contentsOf:folder.appendingPathComponent(Self.approvedCopy)),
            let label=try? Self.nameOfFont(d) {
             dataFont=d;fontKey=UUID().uuidString;fontLabel=label
-            return
         }
-        let names=UIFont.familyNames.flatMap{[$0]+UIFont.fontNames(forFamilyName:$0)}
-        let choice=names.first{ name in
-            let n=name.lowercased().replacingOccurrences(of:" ",with:"")
-            return n.contains("王羲之") || n.contains("wangxizhi") || n.contains("fzwxzxs")
-        }
-        if let name=choice {systemFont=name;fontKey="sys-"+name;fontLabel=name}
         #endif
     }
+    static func permitsLocalFont(_ flags:UInt16) -> Bool {
+        // This is a technical rejection filter, never proof of a license.
+        // Reject restricted, print-only, bitmap-only and no-subsetting fonts.
+        flags == 0 || flags == 0x0008
+    }
+    // Read only the original OS/2 table. A missing or truncated table must
+    // never be replaced by synthetic font metadata with unrestricted defaults.
+    static func embeddingFlags(_ data:Data) -> UInt16? {
+        data.withUnsafeBytes { bytes -> UInt16? in
+            guard bytes.count>=12 else {return nil}
+            func u16(_ offset:Int)->UInt16 {
+                UInt16(bigEndian:bytes.loadUnaligned(fromByteOffset:offset,as:UInt16.self))
+            }
+            func u32(_ offset:Int)->UInt32 {
+                UInt32(bigEndian:bytes.loadUnaligned(fromByteOffset:offset,as:UInt32.self))
+            }
+            guard u32(0)==0x00010000 || u32(0)==0x4f54544f else {return nil}
+            let n=Int(u16(4)),end=12+n*16
+            guard n>0,n<=256,end<=bytes.count else {return nil}
+            var flags:UInt16?
+            for position in stride(from:12,to:end,by:16) where u32(position)==0x4f532f32 {
+                let start=Int(u32(position+8)),length=Int(u32(position+12))
+                guard flags==nil,start>=end,length>=10,start+length<=bytes.count else {return nil}
+                flags=u16(start+8)
+            }
+            return flags
+        }
+    }
     static func nameOfFont(_ d:Data) throws -> String {
-        guard d.count<36_000_000,let provider=CGDataProvider(data:d as CFData),
+        guard d.count<36_000_000,let flags=embeddingFlags(d),permitsLocalFont(flags) else {
+            throw InkError.problem("此字体的嵌入设置受限或无法核对。请使用默认行书，或另选已获授权的单一 TTF 或 OTF 文件。")
+        }
+        guard let provider=CGDataProvider(data:d as CFData),
               let font=CGFont(provider),let name=font.fullName as String? else {
             throw InkError.problem("字体无法读取，请使用获授权的单一 TTF 或 OTF 字体文件。")
         }
@@ -86,26 +122,40 @@ struct RenderResult {
         guard glyphs.contains(where:{$0>0}) else {throw InkError.problem("这份字体不含常用的中文物理用字。")}
         return name
     }
-    func useFont(_ d:Data) async throws {
+    func useFont(_ d:Data,rightsConfirmed:Bool) async throws {
+        guard rightsConfirmed else {throw InkError.problem("请先确认字体授权。")}
         let label=try Self.nameOfFont(d)
+        stamp+=1
         try await ready()
-        let ok=try await web.callAsyncJavaScript("return await registerType(data, '');",arguments:["data":d.base64EncodedString()],in:nil,contentWorld:.page)
+        let ok=try await web.callAsyncJavaScript("return await registerType(data);",arguments:["data":d.base64EncodedString()],in:nil,contentWorld:.page)
         guard (ok as? Bool)==true else {throw InkError.problem("排版引擎无法加载该字体。")}
-        try d.write(to:Assets.userFolder().appendingPathComponent("Chinese.font"), options:.atomic)
-        fontKey=UUID().uuidString;loadedFont=fontKey;dataFont=d;systemFont="";fontLabel=label
+        do {try d.write(to:Assets.userFolder().appendingPathComponent(Self.approvedCopy),options:.atomic)}
+        catch {initialized=false;scriptsReady=false;loadedFont="";throw error}
+        stamp+=1; fontKey=UUID().uuidString;loadedFont=fontKey;dataFont=d;fontLabel=label
+    }
+    func removePersonalFont() throws {
+        let copy=try Assets.userFolder().appendingPathComponent(Self.approvedCopy)
+        if FileManager.default.fileExists(atPath:copy.path) {try FileManager.default.removeItem(at:copy)}
+        stamp+=1; dataFont=nil;fontKey="standard";fontLabel="志莽行"
+        initialized=false;scriptsReady=false;loadedFont=""
+    }
+    func prepareForWriting() async {
+        guard !Task.isCancelled else {return}
+        try? await ready()
     }
     private func ready() async throws {
+        if initialized && scriptsReady && failedLoad==nil {return}
         if !initialized {
             guard FileManager.default.fileExists(atPath:root.appendingPathComponent("index.html").path)
             else {throw InkError.problem("未找到离线排版资源，请使用完整安装包。")}
-            initialized=true;failedLoad=nil;loadedFont=""
+            initialized=true;scriptsReady=false;failedLoad=nil;loadedFont=""
             web.loadFileURL(root.appendingPathComponent("index.html"),allowingReadAccessTo:root)
         }
         for _ in 0..<220 {
             try Task.checkCancellation()
             if let failedLoad {initialized=false;throw InkError.problem(failedLoad)}
-            let ready=(try? await web.evaluateJavaScript("typeof layoutInk === 'function' && typeof katex === 'object'")) as? Bool
-            if ready==true { return }
+            let ready=(try? await web.evaluateJavaScript("document.readyState === 'complete' && typeof layoutInk === 'function' && typeof katex === 'object'")) as? Bool
+            if ready==true { scriptsReady=true; return }
             try await Task.sleep(nanoseconds:35_000_000)
         }
         initialized=false
@@ -117,10 +167,10 @@ struct RenderResult {
         try Task.checkCancellation()
         guard ownStamp==stamp else {throw CancellationError()}
         if loadedFont != fontKey {
-            if dataFont != nil || !systemFont.isEmpty {
+            if let dataFont {
                 do {
-                    _=try await web.callAsyncJavaScript("return await registerType(data,name);",
-                        arguments:["data":dataFont?.base64EncodedString() ?? "","name":systemFont],in:nil,contentWorld:.page)
+                    _=try await web.callAsyncJavaScript("return await registerType(data);",
+                        arguments:["data":dataFont.base64EncodedString()],in:nil,contentWorld:.page)
                 } catch {fontLabel="志莽行（原字体未能加载）"}
             }
             loadedFont=fontKey
@@ -131,32 +181,100 @@ struct RenderResult {
         let items=Array(page.rows.joined()).filter{$0.kind != .ink && $0.frame.width>0 && $0.frame.height>0}
         let data:[[String:Any]]=items.map{v in
             ["id":v.id.uuidString,"value":v.value,"math":v.kind == .formula,"vertical":v.vertical ?? false,"slot":v.cell?.slot.rawValue ?? "","color":v.inkColor ?? "","x":v.frame.minX,"y":v.frame.minY,
-             "w":v.frame.width,"h":v.frame.height]
+             "w":v.frame.width,"h":v.frame.height,"role":v.role?.rawValue ?? ""]
         }
-        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height);",
-                                                    arguments:["items":data,"width":w,"height":h],in:nil,contentWorld:.page)
-        var failed=Set(value as? [String] ?? [])
+        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face);",
+                                                    arguments:["items":data,"width":w,"height":h,"face":english.code],in:nil,contentWorld:.page)
+        guard let layoutErrors=value as? [String] else {throw InkError.problem("无法核对排版结果，原笔画已保留。")}
         guard ownStamp==stamp else {throw CancellationError()}
         try Task.checkCancellation()
         let c=WKPDFConfiguration(); c.rect=CGRect(x:0,y:0,width:w,height:h); c.allowTransparentBackground=true
-        let pdf=try await web.pdf(configuration:c)
-        guard ownStamp==stamp else {throw CancellationError()}
-        try Task.checkCancellation()
-        guard let provider=CGDataProvider(data:pdf as CFData),let doc=CGPDFDocument(provider),let pg=doc.page(at:1) else {
-            throw InkError.problem("没有生成可用的排版层，原笔画已保留。")
-        }
-        // Protect the original if a missing font or a blank WebKit render left a hole.
-        if let proof=PDFSheet.raster(pg,size:CGSize(width:w,height:h)),let gray=try? Gray(image:proof) {
-            for v in items {
+        // A font can finish loading just before WebKit paints. Retry a blank
+        // region once, keeping the original stroke on any persistent failure.
+        for attempt in 0...1 {
+            if attempt>0 {try await Task.sleep(nanoseconds:18_000_000)}
+            guard ownStamp==stamp else {throw CancellationError()}
+            let pdf=try await web.pdf(configuration:c)
+            guard ownStamp==stamp else {throw CancellationError()}
+            try Task.checkCancellation()
+            guard let provider=CGDataProvider(data:pdf as CFData),let doc=CGPDFDocument(provider),let pg=doc.page(at:1),
+                  let gray=PDFSheet.proof(pg,width:w,height:h) else {continue}
+            var failed=Set(layoutErrors)
+            let rejected=failed.count
+            for v in items where !failed.contains(v.id.uuidString) {
                 let b=v.frame.applying(.init(scaleX:CGFloat(gray.width),y:CGFloat(gray.height))).integral
                 let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
                 if gray.inkBox(q,below:214)==nil {failed.insert(v.id.uuidString)}
             }
+            if failed.count==rejected || attempt==1 {
+                return RenderResult(pdf:pdf,items:items.filter{!failed.contains($0.id.uuidString)},failed:failed,
+                                    personalTypeface:hasPersonalFont)
+            }
         }
-        return RenderResult(pdf:pdf,items:items.filter{!failed.contains($0.id.uuidString)},failed:failed)
+        throw InkError.problem("无法核对排版层，原笔画已保留。")
     }
 }
 enum PDFSheet {
+    // Only called on a page generated by our offline renderer. Never trust
+    // the name of a user-provided face, even if it matches a bundled one.
+    private static let bundled=Set(NoteFace.all.map(\.id)+[
+        // WebKit emits the 400-weight instance of the Cormorant variable
+        // file under this name. Its default SFNT name is the light instance.
+        "CormorantGaramond-Italic",
+        "ZhiMangXing-Regular","KaTeX_AMS-Regular","KaTeX_Caligraphic-Bold",
+        "KaTeX_Caligraphic-Regular","KaTeX_Fraktur-Bold","KaTeX_Fraktur-Regular",
+        "KaTeX_Main-Bold","KaTeX_Main-BoldItalic","KaTeX_Main-Italic","KaTeX_Main-Regular",
+        "KaTeX_Math-BoldItalic","KaTeX_Math-Italic","KaTeX_SansSerif-Bold",
+        "KaTeX_SansSerif-Italic","KaTeX_SansSerif-Regular","KaTeX_Script-Regular",
+        "KaTeX_Size1-Regular","KaTeX_Size2-Regular","KaTeX_Size3-Regular",
+        "KaTeX_Size4-Regular","KaTeX_Typewriter-Regular"
+    ])
+    static func canEmbed(_ page:CGPDFPage,personal:Bool)->Bool {
+        var resources:CGPDFDictionaryRef?,fonts:CGPDFDictionaryRef?
+        guard !personal,let dictionary=page.dictionary,
+              CGPDFDictionaryGetDictionary(dictionary,"Resources",&resources),let resources else {return false}
+        // Nested objects can introduce a second, uninspected font dictionary.
+        for key in ["XObject","Pattern"] {
+            var object:CGPDFObjectRef?
+            if CGPDFDictionaryGetObject(resources,key,&object) {return false}
+        }
+        // Plain vector paths, including fraction rules, have no Font entry.
+        // Keep their exact edges rather than resampling them as pixels.
+        var entry:CGPDFObjectRef?
+        if !CGPDFDictionaryGetObject(resources,"Font",&entry) {
+            return !CGPDFDictionaryGetObject(resources,"ExtGState",&entry)
+        }
+        guard CGPDFDictionaryGetDictionary(resources,"Font",&fonts),let fonts,
+              CGPDFDictionaryGetCount(fonts)>0 else {return false}
+        var valid=true
+        CGPDFDictionaryApplyBlock(fonts, { key,_,_ in
+            var entry:CGPDFDictionaryRef?,name:UnsafePointer<CChar>?
+            guard CGPDFDictionaryGetDictionary(fonts,key,&entry),let entry,
+                  CGPDFDictionaryGetName(entry,"BaseFont",&name),let name else {valid=false;return false}
+            let label=String(cString:name)
+            let parts=label.split(separator:"+",omittingEmptySubsequences:false)
+            let subset=parts.count==2 && parts[0].utf8.count==6 && parts[0].utf8.allSatisfy{(65...90).contains($0)}
+            guard parts.count==1 || subset,let family=parts.last,bundled.contains(String(family)) else {
+                valid=false;return false
+            }
+            return true
+        },nil)
+        return valid
+    }
+    /// Verify that WebKit painted the requested fragments directly into a
+    /// single gray channel. The exported vector PDF keeps its original colors.
+    static func proof(_ page:CGPDFPage,width:Int,height:Int)->Gray? {
+        let rect=CGRect(x:0,y:0,width:width,height:height)
+        var gray=Gray(width,height)
+        let ok=gray.pixels.withUnsafeMutableBytes { storage -> Bool in
+            guard let context=CGContext(data:storage.baseAddress,width:width,height:height,bitsPerComponent:8,
+                bytesPerRow:width,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else {return false}
+            context.concatenate(page.getDrawingTransform(.mediaBox,rect:rect,rotate:0,preserveAspectRatio:false))
+            context.drawPDFPage(page)
+            return true
+        }
+        return ok ? gray:nil
+    }
     static func raster(_ page:CGPDFPage,size:CGSize)->CGImage? {
         let w=Int(size.width.rounded()),h=Int(size.height.rounded())
         guard w>=1,h>=1,let ctx=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:4*w,

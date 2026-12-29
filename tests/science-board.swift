@@ -1,0 +1,744 @@
+import UIKit
+import PencilKit
+import WebKit
+
+#if SCIENCE_SCAN_ONLY
+@main struct ScienceRaw {
+    @MainActor static func main() throws {
+        try ScienceInk(narrow:CommandLine.arguments.contains("--fine") ? 1.95 : 2.5).scan()
+    }
+}
+#else
+/// In-memory settings for the disposable Catalyst host.
+final class SciencePreferences {
+    static let shared=SciencePreferences()
+    private var values:[String:Any]=["checkedBuild":"test-science"]
+    func set(_ value:Any,forKey key:String){values[key]=value}
+    func register(defaults:[String:Any]){values.merge(defaults){a,_ in a}}
+    func string(forKey key:String)->String? {values[key] as? String}
+    func double(forKey key:String)->Double {values[key] as? Double ?? 0}
+    func bool(forKey key:String)->Bool {values[key] as? Bool ?? false}
+}
+
+private extension Gray {
+    func ink(in frame:CGRect,below cutoff:UInt8=195)->Int {
+        let rect=frame.applying(CGAffineTransform(scaleX:CGFloat(width),y:CGFloat(height))).integral
+        let area=Box(Int(rect.minX),Int(rect.minY),Int(rect.maxX),Int(rect.maxY)).shared(bounds)
+        guard area.area>0 else {return 0}
+        var total=0
+        for y in area.t..<area.b {
+            for x in area.l..<area.r where pixels[y*width+x]<cutoff {total+=1}
+        }
+        return total
+    }
+}
+
+@MainActor private final class ScienceCheck {
+    let session=BoardSession()
+    var paper:Paper {session.paper}
+    let ink:ScienceInk
+    let root:URL
+    let flags=CommandLine.arguments
+    private var checks=0
+    private var failures=[String]()
+    private let expected:[Int:String]=[
+        1:#"\int_{0}^{1}x^{2}\mathrm{d}x"#, 3:"v_{0}^{2}", 5:#"\mathrm{H}_{2}\mathrm{O}"#,
+        7:#"{}_{92}^{238}\mathrm{U}\to{}_{90}^{234}\mathrm{Th}+{}_{2}^{4}\mathrm{He}"#,
+        9:#"\mathrm{d}x"#,11:#"\partial x"#
+    ]
+    private let bands=ScienceInk.bands
+    init(folder:URL) {
+        root=folder
+        ink=ScienceInk(narrow:CommandLine.arguments.contains("--fine") ? 1.95 : 2.5)
+    }
+    func expect(_ condition:Bool,_ title:String) {
+        checks+=1
+        if !condition {failures.append(title)}
+        print(condition ? "PASS":"FAIL",title)
+        fflush(stdout)
+    }
+    func settled(_ target:BoardSession?=nil) async throws {
+        let model=target ?? session
+        for _ in 0..<600 {
+            if !model.pending {break}
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        if model.pending || model.errorMessage != nil {
+            throw InkError.problem(model.errorMessage ?? "Timed out "+model.status)
+        }
+    }
+    func write(_ value:PKDrawing) async throws {
+        let canvas=paper.canvas
+        paper.canvasViewDidBeginUsingTool(canvas)
+        canvas.drawing=value
+        paper.canvasViewDrawingDidChange(canvas)
+        paper.canvasViewDidEndUsingTool(canvas)
+        try await settled()
+    }
+    func report(_ stage:String) {
+        print("Stage",stage,session.status,session.page.parts.count)
+        print(session.page.plain)
+        if flags.contains("--trace") {
+            for f in session.page.parts {
+                print("Cell",f.cell?.at.row ?? -1,f.cell?.at.col ?? -1,
+                      f.cell?.slot.rawValue ?? "?",f.kind.rawValue,f.value,f.note)
+            }
+        }
+        fflush(stdout)
+    }
+    func text(_ row:Int)->String {
+        InkPage.transcription(session.page.parts.filter{$0.cell?.at.row==row})
+    }
+    func unchanged(_ old:[Fragment],in other:[Fragment]?=nil)->Bool {
+        let newer=other ?? session.page.parts
+        return old.allSatisfy { a in
+            newer.contains { b in
+                a.id==b.id && a.value==b.value && a.cell==b.cell &&
+                a.frame==b.frame && a.originalFrame==b.originalFrame && a.kind==b.kind
+            }
+        }
+    }
+    func proof(raw:Bool=false,save:Bool=false,from source:BoardSession?=nil)throws->Gray {
+        let session=source ?? self.session
+        let paper=session.paper
+        let restore=session.raw
+        defer {session.raw=restore}
+        session.raw=raw
+        let data=try paper.exportPDF()
+        guard let src=CGDataProvider(data:data as CFData),let doc=CGPDFDocument(src),
+              doc.numberOfPages==1,let page=doc.page(at:1),page.getBoxRect(.mediaBox)==CGRect(origin:.zero,size:paper.size)
+              else {throw InkError.problem("Bad PDF export")}
+        if save && flags.contains("--proof") {
+            let prefix=flags.contains("--lasso") ? "science-lasso-" : "science-"
+            try data.write(to:root.appendingPathComponent(prefix+(raw ? "raw.pdf":"clean.pdf")),options:.atomic)
+        }
+        // The synthetic paper is unrotated. Draw at three pixels per point
+        // so tiny handwritten indices are measured independently of display scale.
+        let w=Int(paper.size.width)*3,h=Int(paper.size.height)*3
+        var rendered=Gray(w,h)
+        try rendered.pixels.withUnsafeMutableBytes{p in
+            guard let context=CGContext(data:p.baseAddress,width:w,height:h,bitsPerComponent:8,
+                 bytesPerRow:w,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue)
+            else {throw InkError.problem("Cannot inspect exported page")}
+            context.scaleBy(x:3,y:3)
+            context.drawPDFPage(page)
+        }
+        return rendered
+    }
+    func slot(_ group:ScienceInk.Group,grid:CellGrid)->CellMark {
+        let at=CellAddress(row:group.row,col:group.col)
+        let role=grid.role(at)
+        let indexed=role == .numbers || (role?.scripts==true && group.box.midX>CGFloat(group.col*52+32))
+        let position:CellSlot=indexed ? (group.box.midY<CGFloat(group.row*52+26) ? .upper:.lower) : .base
+        return CellMark(at:at,slot:position)
+    }
+    func verifyComplete(_ grid:CellGrid) throws {
+        let fragments=session.page.parts
+        for row in expected.keys.sorted() {
+            let wanted="$"+expected[row]!+"$"
+            let actual=text(row)
+            if actual != wanted {print("Mismatch",row,"expected",wanted,"got",actual)}
+            expect(actual==wanted,"row \(row) transcription")
+        }
+        expect(fragments.count==ink.groups.count && fragments.allSatisfy{$0.kind == .formula},
+               "one rendered symbol or numeral group per written slot")
+        expect((session.page.outsideGrid ?? 0)==0 && !session.page.truncated,"no dropped cells")
+        let raw=try proof(raw:true,save:true),clean=try proof(save:true)
+        expect(raw.pixels != clean.pixels,"typeset and raw exports differ")
+        let locked=LockedInk.load(pageID:paper.pageID).current
+        expect(locked.count==fragments.count && unchanged(fragments,in:locked.map(\.fragment)),"all rendered symbols locked on disk")
+        let groups=ink.groups.map{slot($0,grid:grid)}
+        expect(Set(groups).count==groups.count && Set(groups)==Set(fragments.compactMap(\.cell)),
+               "exact cell ownership including upper and lower nuclear numbers")
+        expect(fragments.allSatisfy{ f in
+            guard let cell=f.cell else {return false}
+            return f.frame==grid.frame(cell.at,slot:cell.slot)
+        },"all display frames match assigned physical slots")
+        expect(fragments.allSatisfy{clean.ink(in:$0.frame)>=4},"every symbol has visible ink in its exported frame")
+        let missing=fragments.filter{raw.ink(in:$0.originalFrame)<2}
+        for f in missing {
+            let original=raw.crop(LockedInk.pixelBox(f.originalFrame,in:raw))
+            print("Inspect raw PDF",f.value,f.cell?.at.row ?? -1,f.cell?.slot.rawValue ?? "?",original.width,original.height,"gray",original.pixels.min() ?? 0,"count",original.pixels.filter{$0<235}.count)
+        }
+        expect(missing.isEmpty,"original PDF retains all source strokes")
+        let controls=CGRect(x:0,y:CGFloat(13*52)/paper.size.height,width:1,height:52/paper.size.height)
+        let margin=CGRect(x:CGFloat(10*52)/paper.size.width,y:0,width:0.5,height:1)
+        expect(clean.ink(in:controls)==0 && raw.ink(in:controls)==0 && clean.ink(in:margin)==0,
+               "empty bands, guides and page margins print nothing")
+        for mark in groups where mark.at.row==7 && mark.slot.isScript {
+            let frame=grid.frame(mark.at,slot:mark.slot)
+            paper.onFingerTap?(CGPoint(x:frame.midX,y:frame.midY))
+            expect(session.quickEdit?.cell==mark,"independent correction target \(mark.at.col) \(mark.slot.rawValue)")
+            session.quickEdit=nil
+        }
+    }
+
+    @available(iOS 27.0,macCatalyst 27.0,*)
+    func erase(_ drawing:PKDrawing,from:CGPoint,to:CGPoint,width:CGFloat)->PKDrawing {
+        let points=(0...48).map{n -> PKStrokePoint in
+            let f=CGFloat(n)/48
+            let p=CGPoint(x:from.x+(to.x-from.x)*f,y:from.y+(to.y-from.y)*f)
+            return PKStrokePoint(location:p,timeOffset:Double(n)/120,size:CGSize(width:width,height:width),
+                                 opacity:1,force:1,azimuth:0,altitude:.pi/2)
+        }
+        return drawing.erasingPath(PKStrokePath(controlPoints:points,creationDate:Date(timeIntervalSinceReferenceDate:23_000)))
+    }
+
+    @available(iOS 27.0,macCatalyst 27.0,*)
+    func verifyErasing(_ original:[Fragment],grid:CellGrid) async throws {
+        session.select(.eraser)
+        defer {session.select(.writing)}
+        let before=try paper.snapshot()
+        let canvas=paper.canvas
+        let partial=erase(canvas.drawing,from:CGPoint(x:57,y:280),to:CGPoint(x:61,y:280),width:6)
+        paper.canvasViewDidBeginUsingTool(canvas)
+        canvas.drawing=partial
+        paper.canvasViewDrawingDidChange(canvas)
+        expect(unchanged(original) && canvas.layer.mask != nil,"locked glyphs stay in place during erasure")
+        paper.canvasViewDidEndUsingTool(canvas)
+        try await settled()
+        expect(before.pixels != (try paper.snapshot()).pixels && unchanged(original),
+               "partial erasure cuts the original H without moving or replacing other symbols")
+        let index=CellMark(at:.init(row:5,col:1),slot:.lower)
+        let removed=erase(partial,from:CGPoint(x:93,y:289),to:CGPoint(x:93,y:310),width:16)
+        try await write(removed)
+        let survivors=original.filter{$0.cell != index}
+        expect(session.page.parts.count==survivors.count && unchanged(survivors),
+               "only the fully erased water subscript disappears")
+        let clean=try proof()
+        expect(text(5)==#"$\mathrm{H}\mathrm{O}$"# && clean.ink(in:grid.frame(index.at,slot:.lower))==0,
+               "erased subscript cannot return through formula completion or export")
+        paper.undo();try await settled()
+        expect(unchanged(original) && text(5)=="$"+expected[5]!+"$","undo restores exact H₂O identities")
+        paper.redo();try await settled()
+        expect(unchanged(survivors) && session.page.parts.count==survivors.count,"redo removes one subscript")
+        paper.undo();try await settled()
+        let upper=CellMark(at:.init(row:7,col:4),slot:.upper)
+        let cut=erase(canvas.drawing,from:CGPoint(x:215,y:377),to:CGPoint(x:253,y:377),width:19)
+        try await write(cut)
+        let kept=original.filter{$0.cell != upper}
+        expect(unchanged(kept) && session.page.parts.count==kept.count &&
+               !text(7).contains("234") && text(7).contains("90"),"erase mass number without erasing atomic number")
+        expect(try proof().ink(in:grid.frame(upper.at,slot:.upper))==0,"erased mass leaves no ghost in exported PDF")
+        paper.undo();try await settled()
+        expect(unchanged(original) && text(7)=="$"+expected[7]!+"$","undo restores nuclear equation exactly")
+    }
+
+    func verifyPersistence(_ original:[Fragment])async throws {
+        let pageID=paper.pageID
+        paper.save()
+        paper.addPage()
+        try await settled()
+        expect(paper.bands.isEmpty && !paper.hasInk && session.page.empty,"local layouts do not leak onto next page")
+        let isotope=FormulaBand(start:.init(row:7,col:1),kind:.isotope)
+        try paper.insertBand(isotope)
+        try await settled()
+        try await write(ink.drawing{$0.row==7 && $0.col==1})
+        let indices=session.page.parts
+        expect(indices.count==2 && !text(7).contains("U"),"numbers written first do not fabricate an element")
+        try await write(ink.drawing{$0.row==7 && $0.col<=2})
+        expect(unchanged(indices) && text(7)=="$"+#"{}_{92}^{238}\mathrm{U}$"#,
+               "adding uranium after its left indices keeps both numbers in place")
+        paper.go(0);try await settled()
+        expect(paper.pageID==pageID && paper.bands==bands && unchanged(original),"return to page restores layout and locks")
+        paper.save()
+        let reopened=BoardSession()
+        reopened.connect();try await settled(reopened)
+        expect(reopened.paper.pageID==pageID && reopened.paper.bands==bands &&
+               unchanged(original,in:reopened.page.parts),"new session restores the same layouts, identities and geometry")
+        reopened.interrupt()
+        try await write(PKDrawing())
+        let clear=try proof()
+        expect(session.page.empty && !paper.hasInk && clear.inkBox()==nil,"clear all handwriting without printing guides")
+        paper.undo();try await settled()
+        expect(unchanged(original) && session.page.parts.count==original.count,"undo restores the complete science sheet")
+    }
+
+    // Simulate the transformed strokes returned by a native lasso drag. The
+    // brush, drawing, canvas delegates, history, recognition, lock store and PDFs
+    // are real. No pointing device, UIKit hit testing or selection UI is driven.
+    typealias Origin=InkBinding.Source
+    func shifted(_ drawing:PKDrawing,_ selection:Set<Origin>,dx:CGFloat,dy:CGFloat)->PKDrawing {
+        let transform=CGAffineTransform(translationX:dx,y:dy)
+        return PKDrawing(strokes:drawing.strokes.map { stroke in
+            guard selection.contains(Origin(stroke)) else {return stroke}
+            var copy=stroke
+            copy.transform=copy.transform.concatenating(transform)
+            return copy
+        })
+    }
+    func sameStrokes(_ before:PKDrawing,_ after:PKDrawing,excluding:Set<Origin>=[])->Bool {
+        let a=before.strokes.filter{!excluding.contains(Origin($0))}
+        let b=after.strokes.filter{!excluding.contains(Origin($0))}
+        // PencilKit quantizes UIColor components when reloading a drawing.
+        // Compare the actual 8-bit colors used for the exported content.
+        let beforeColors=StrokeMap(drawing:before,size:paper.size).colors
+        let afterColors=StrokeMap(drawing:after,size:paper.size).colors
+        return a.count==b.count && a.allSatisfy { original in
+            let key=Origin(original)
+            return beforeColors[key]==afterColors[key] && b.contains { other in
+                key==Origin(other) && original.transform==other.transform &&
+                original.path.count==other.path.count && original.ink.inkType==other.ink.inkType
+            }
+        }
+    }
+
+    func simulate(_ targets:[PKDrawing],denialAllowed:Bool=false) async throws {
+        let canvas=paper.canvas
+        session.select(.lasso)
+        expect(session.lasso && canvas.tool is PKLassoTool && canvas.layer.mask==nil,
+               "native lasso shows selectable original strokes")
+        paper.canvasViewDidBeginUsingTool(canvas)
+        for target in targets {
+            canvas.drawing=target
+            paper.canvasViewDrawingDidChange(canvas)
+        }
+        paper.canvasViewDidEndUsingTool(canvas)
+        print("Notice",paper.lassoNotice ?? "-")
+        if denialAllowed {
+            expect(paper.lassoNotice != nil && session.errorMessage==nil,"move feedback stays inline")
+        }
+        try await settled()
+        session.select(.writing)
+        try await settled()
+        expect(!session.lasso && canvas.tool is PKInkingTool && canvas.layer.mask != nil,
+               "returning to pen restores typeset overlay")
+    }
+    func matched(_ old:[Fragment],_ new:[Fragment],integral:FormulaBand)->Bool {
+        let original=bands[0].start,target=integral.start
+        let dx=target.col-original.col,dy=target.row-original.row
+        let grid=CellGrid(size:paper.size,step:paper.gridStep,bands:[integral])
+        let w=paper.size.width,h=paper.size.height
+        guard new.count==old.count else {return false}
+        return old.allSatisfy { a in
+            guard let source=a.cell,let b=new.first(where:{$0.id==a.id}),let dest=b.cell,
+                  a.kind==b.kind,a.value==b.value,a.inkColor==b.inkColor,source.slot==dest.slot else {return false}
+            if source.at.row != original.row {return unchanged([a],in:new)}
+            let expected=CellAddress(row:source.at.row+dy,col:source.at.col+dx)
+            let box=grid.frame(expected,slot:source.slot)
+            return dest.at==expected && abs(b.frame.midX-box.midX)*w<0.01 &&
+                abs(b.frame.midY-box.midY)*h<0.01 &&
+                abs(a.frame.width-b.frame.width)*w<0.01 && abs(a.frame.height-b.frame.height)*h<0.01 &&
+                abs((b.originalFrame.midX-a.originalFrame.midX)*w-CGFloat(dx)*52)<0.55 &&
+                abs((b.originalFrame.midY-a.originalFrame.midY)*h-CGFloat(dy)*52)<0.55
+        }
+    }
+    func lassoProof(_ name:String,integral:FormulaBand,empty:Int,save:Bool=false)throws {
+        let start=integral.start
+        let line=session.page.parts.filter{$0.cell?.at.row==start.row}
+        let clean=try proof(save:save),raw=try proof(raw:true,save:save)
+        let gap=CGRect(x:0,y:CGFloat(empty*52)/paper.size.height,width:1,height:52/paper.size.height)
+        // A thin native colored pen can be much lighter than a typeset glyph.
+        // Inspect the raw export at the source-ink threshold, never the clean one.
+        let visible=line.count==7 && line.allSatisfy{clean.ink(in:$0.frame)>8 && raw.ink(in:$0.originalFrame,below:235)>2}
+        for part in line where raw.ink(in:part.originalFrame)<3 || clean.ink(in:part.frame)<9 {
+            let pixels=raw.crop(LockedInk.pixelBox(part.originalFrame,in:raw)).pixels
+            print("Inspect color",name,part.value,part.inkColor ?? "-",pixels.min() ?? 0,
+                  "ink pixels under 235",pixels.filter{$0<235}.count,"typeset",clean.ink(in:part.frame))
+        }
+        expect(visible && clean.ink(in:gap)==0 && raw.ink(in:gap)==0 && clean.pixels != raw.pixels,
+               name+" PDF has seven integral symbols and no ghost row")
+        let source=try paper.snapshot()
+        expect(source.ink(in:gap)==0 && line.allSatisfy{source.ink(in:$0.originalFrame)>2},
+               name+" handwriting snapshot and adjusted mask agree")
+        guard let provider=CGDataProvider(data:try paper.exportPDF() as CFData),
+              let doc=CGPDFDocument(provider),let page=doc.page(at:1),
+              let image=PDFSheet.raster(page,size:paper.size),let data=image.dataProvider?.data else {
+            throw InkError.problem("Cannot read lasso color proof")
+        }
+        let rgba=data as Data
+        var counts=[0,0,0]
+        for y in (start.row*52)..<(start.row*52+52) {
+            for x in (start.col*52)..<(start.col*52+52) {
+                let k=y*image.bytesPerRow+4*x
+                let r=Int(rgba[k]),g=Int(rgba[k+1]),b=Int(rgba[k+2])
+                if b>r+50 && b>g+25 {counts[0]+=1}
+                if g>r+35 && b>r+25 {counts[1]+=1}
+                if r>g+50 && r>b+35 {counts[2]+=1}
+            }
+        }
+        print("Integral RGB evidence",name,counts)
+        expect(counts.allSatisfy{$0>5},name+" exported integral and two bounds retain blue, green and red")
+    }
+    func splitChineseCharacter()async throws {
+        // A character can cover the whole cell, even if its detached stroke
+        // is read as a math operator in the new location.
+        paper.addPage()
+        session.cellMode = .chinese
+        let cross=PKDrawing(strokes:Array(PenFixture.gridSample().strokes.suffix(2)))
+        try await write(cross)
+        let old=session.page.parts
+        expect(old.count==1 && old[0].cell?.slot == .whole && old[0].value=="十",
+               "Chinese two-stroke character occupies a whole cell")
+        session.cellMode = .physics
+        try await settled()
+        let selected:Set<Origin>=[Origin(cross.strokes[0])]
+        let moved=shifted(cross,selected,dx:208,dy:104)
+        try await simulate([moved],denialAllowed:true)
+        print("Detached bar",session.page.parts.map{$0.value+":"+($0.cell?.slot.rawValue ?? "?")})
+        expect(LockedInk.load(pageID:paper.pageID).current.count==1 && session.page.parts.filter{$0.kind != .ink}.count==1,
+               "detached stroke remains source ink with no extra minus sign lock")
+        expect(unchanged(old) && sameStrokes(cross,paper.canvas.drawing,excluding:selected),
+               "detached bar keeps the rest of 十 in place")
+        if !sameStrokes(cross,paper.canvas.drawing) {paper.undo();try await settled()}
+        let locks=LockedInk.load(pageID:paper.pageID).current
+        print("Reunited character",session.page.parts.map{$0.value+":"+($0.cell?.slot.rawValue ?? "?")},locks.count)
+        expect(session.page.parts.count==1 && unchanged(old) && locks.count==1 && sameStrokes(cross,paper.canvas.drawing),
+               "undo detached horizontal bar leaves no superimposed minus in Chinese cell")
+    }
+    func lasso()async throws {
+        print("Simulated PKStroke translations in native PKLassoTool mode")
+        let first=bands[0],second=first.at(.init(row:2,col:3))
+        let shiftedBands=[second]+Array(bands.dropFirst())
+        let keys=Set(ink.groups.filter{$0.row==1}.flatMap(\.strokes).map(Origin.init))
+        let strokes=ink.groups.flatMap{ group -> [PKStroke] in
+            let index=group.label=="∫" ? 1 : group.label=="0" ? 2 : 3
+            return group.strokes.map { s in
+                var copy=s
+                if group.row==1 && group.col==1 {copy.ink=PKInk(.pen,color:InkSwatch.writing[index].color)}
+                return copy
+            }
+        }
+        // Additional ordinary unbanded handwriting for a distinct collision test.
+        var unbanded=PenFixture.gridSample().strokes[0]
+        unbanded.transform=CGAffineTransform(translationX:8*52,y:2*52)
+        let initial=PKDrawing(strokes:strokes+[unbanded])
+        try await write(initial)
+        let parts=session.page.parts,baseID=paper.pageID
+        report("before simulated selection")
+        let fixed=LockedInk.load(pageID:baseID).current
+        let inkIDs=Set(initial.strokes.map(Origin.init))
+        func validate(_ title:String,_ band:FormulaBand,_ layout:[FormulaBand],_ input:PKDrawing) {
+            let now=LockedInk.load(pageID:baseID).current
+            let intact=now.count==fixed.count && fixed.allSatisfy{a in
+                now.contains{b in a.fragment.id==b.fragment.id && a.paths==b.paths}
+            }
+            expect(paper.bands==layout && sameStrokes(input,paper.canvas.drawing),
+                   title+" actual strokes and whole formula layout move together")
+            expect(text(band.start.row)=="$"+expected[1]!+"$" && matched(parts,session.page.parts,integral:band),
+                   title+" cell addresses, colors, values and all identities match")
+            expect(intact && matched(parts,now.map(\.fragment),integral:band),
+                   title+" persisted source bindings retain exact stroke ownership")
+        }
+        expect(parts.count==ink.groups.count+1 && parts.allSatisfy{$0.kind == .formula} && fixed.count==parts.count,
+               "recognized colored integral, other expressions and one ordinary variable")
+        validate("before",first,bands,initial)
+        let moved=shifted(initial,keys,dx:104,dy:52)
+        let preview=shifted(initial,keys,dx:57,dy:31)
+        let released=shifted(initial,keys,dx:107,dy:50)
+        try await simulate([preview,released])
+        report("released 107,50 pt")
+        print("Actual integral band",paper.bands.first(where:{$0.kind == .integral})?.start as Any)
+        print("First stroke transform",paper.canvas.drawing.strokes.first?.transform as Any)
+        validate("snapped 104,52 pt",second,shiftedBands,moved)
+        try lassoProof("snapped",integral:second,empty:1,save:true)
+        paper.undo();try await settled()
+        validate("single undo",first,bands,initial)
+        try lassoProof("undo",integral:first,empty:2)
+        paper.redo();try await settled()
+        validate("single redo",second,shiftedBands,moved)
+        try lassoProof("redo",integral:second,empty:1)
+        paper.save()
+        paper.addPage();try await settled()
+        expect(session.page.empty && !paper.hasInk && paper.bands.isEmpty,"second page starts clean")
+        paper.go(0);try await settled()
+        validate("page switch",second,shiftedBands,moved)
+        try lassoProof("page switch",integral:second,empty:1)
+        paper.save()
+        let reopened=BoardSession()
+        reopened.connect();try await settled(reopened)
+        expect(reopened.paper.bands==shiftedBands && sameStrokes(moved,reopened.paper.canvas.drawing) &&
+               matched(parts,reopened.page.parts,integral:second),"reopened session preserves snapped identity and coordinates")
+        let cold=try proof(from:reopened)
+        let emptyRow=CGRect(x:0,y:52/paper.size.height,width:1,height:52/paper.size.height)
+        expect(cold.ink(in:emptyRow)==0 && reopened.page.parts.allSatisfy{cold.ink(in:$0.frame)>4},
+               "cold PDF shows every glyph in its current frame only")
+        reopened.interrupt()
+        // Select the same source paths after serialization. No simulated native
+        // event is allowed to translate an unrelated formula or lose source ink.
+        for (label,dx,dy) in [("occupied band",-104,156),("occupied handwriting",364,104),
+                              ("empty reserved cells",-104,572),("below half a cell",12,-9),("outside paper",884,0)] {
+            let before=paper.canvas.drawing
+            let proposal=shifted(before,keys,dx:CGFloat(dx),dy:CGFloat(dy))
+            try await simulate([proposal],denialAllowed:true)
+            expect(sameStrokes(before,paper.canvas.drawing) && paper.bands==shiftedBands &&
+                   matched(parts,session.page.parts,integral:second),
+                   label+" blocks whole move and preserves all ink and locks")
+            if !sameStrokes(before,paper.canvas.drawing) {paper.undo();try await settled()}
+        }
+        let exponent=ink.groups.first{$0.row==1 && $0.label=="2"}!.strokes[0]
+        let diagonal=ink.groups.first{$0.row==1 && $0.label=="x"}!.strokes[0]
+        for (name,symbol) in [("one superscript",exponent),("one of two x strokes",diagonal)] {
+            let selected:Set<Origin>=[Origin(symbol)]
+            let before=paper.canvas.drawing
+            try await simulate([shifted(before,selected,dx:310,dy:52)],denialAllowed:true)
+            let result=paper.canvas.drawing
+            expect(paper.bands==shiftedBands && result.strokes.count==before.strokes.count &&
+                   Set(result.strokes.map(Origin.init))==inkIDs && sameStrokes(before,result,excluding:selected),
+                   name+" cannot move a whole band, touch unrelated strokes or lose ink")
+            let unaffected=fixed.filter{$0.paths.isDisjoint(with:selected)}.map(\.fragment)
+            let retained=session.page.parts.filter{f in unaffected.contains{$0.id==f.id}}
+            expect(matched(unaffected,retained,integral:second),name+" leaves the other lock identities undisturbed")
+            let interim=LockedInk.load(pageID:baseID).current
+            print("Before undo partial",name,session.page.parts.count,interim.count,text(2))
+            expect(interim.count==fixed.count && session.page.parts.filter{$0.kind != .ink}.count==fixed.count,
+                   name+" does not create an extra recognized glyph or lock")
+            if !sameStrokes(before,result) {paper.undo();try await settled()}
+            print("After undo partial",name,session.page.parts.count,text(2))
+            expect(matched(parts,session.page.parts,integral:second) && sameStrokes(before,paper.canvas.drawing),
+                   name+" undo leaves no duplicate, displaced or missing glyph")
+            let extras=session.page.parts.filter{item in !parts.contains{$0.id==item.id}}
+            for f in extras {print("Ghost fragment",f.value,f.cell as Any,f.kind,f.note)}
+            let remaining=LockedInk.load(pageID:baseID).current.filter{binding in !parts.contains{$0.id==binding.fragment.id}}
+            for f in remaining {print("Ghost binding",f.fragment.value,f.fragment.cell as Any,f.paths.count)}
+        }
+        validate("after guarded moves",second,shiftedBands,moved)
+        try lassoProof("after guarded moves",integral:second,empty:1)
+        try await splitChineseCharacter()
+        print("Lasso checks",checks,"failures",failures.count)
+        if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+    }
+
+    func switches() async throws {
+        session.toggle(.chinese)
+        expect(session.englishEnabled && !session.chineseEnabled && !session.formulaEnabled,
+               "English without global script boxes")
+        session.toggle(.integral)
+        let point=CGPoint(x:130,y:130)
+        let start=CellAddress(row:2,col:2)
+        try paper.place(at:point)
+        expect(paper.integralEnabled && !paper.showsScriptGuides && paper.recognitionGrid.role(start) == .integral,
+               "single integral placed on plain paper")
+        let strokes=PenFixture.gridSample().strokes
+        let canvas=paper.canvas
+        func lift(_ drawing:PKDrawing) {
+            paper.canvasViewDidBeginUsingTool(canvas)
+            canvas.drawing=drawing
+            paper.canvasViewDrawingDidChange(canvas)
+            paper.canvasViewDidEndUsingTool(canvas)
+        }
+        lift(PKDrawing(strokes:[strokes[0]]))
+        paper.configureGrid(visible:false)
+        expect(session.pending,"pen lift waiting for the off switch")
+        session.toggle(.integral)
+        try await settled()
+        let base=session.page.parts
+        expect(!paper.integralEnabled && !paper.gridVisible && base.map(\.value)==[#"\int"#],
+               "switching off before the pause keeps the integral and grid visibility")
+        try await write(PKDrawing(strokes:Array(strokes.prefix(3))))
+        let printed=session.page.parts
+        expect(unchanged(base) && printed.map(\.value)==[#"\int"#,"0","2"],
+               "late limits keep the selected integral after closing")
+        paper.save()
+        let reopened=BoardSession()
+        reopened.connect();try await settled(reopened)
+        expect(!reopened.paper.integralEnabled && !reopened.paper.gridVisible &&
+               unchanged(printed,in:reopened.page.parts) && reopened.paper.recognitionGrid.role(start) == .integral,
+               "closed integral survives a reopen with exact IDs and geometry")
+        reopened.interrupt()
+        session.toggle(.integral)
+        try paper.place(at:CGPoint(x:234,y:130))
+        expect(paper.integralEnabled && paper.bands.count==2,"a second quick integral can be placed independently")
+        session.toggle(.integral)
+        expect(!paper.integralEnabled && paper.bands.count==1,"unused integral leaves no reserved square")
+        try await write(PKDrawing())
+        expect(paper.bands.isEmpty && paper.canChangeGrid && paper.recognitionGrid.role(start)==nil,
+               "complete erasure returns the integral to a plain square")
+        paper.undo();try await settled()
+        expect(unchanged(printed) && session.page.parts.count==3 && !paper.integralEnabled,
+               "undo restores closed integral and its identities")
+        paper.addPage()
+        session.toggle(.formula)
+        expect(paper.showsScriptGuides && session.englishEnabled && session.formulaEnabled,"mixed scripts without Chinese")
+        lift(PKDrawing(strokes:[strokes[2]]))
+        session.toggle(.formula)
+        try await settled()
+        expect(!paper.showsScriptGuides && session.page.parts.first?.cell?.slot == .upper &&
+               session.page.parts.map(\.value)==["2"],"closing script guide before pause preserves a top-first exponent")
+    }
+    func fontCheck() async throws {
+        let size=paper.size
+        func item(_ s:String,_ x:Int,_ w:Int,col:Int?=nil,math:Bool=false,y:Int=60,h:Int=60)->Fragment {
+            let box=CGRect(x:x,y:y,width:w,height:h).applying(.init(scaleX:1/size.width,y:1/size.height))
+            return Fragment(kind:math ? .formula:.text,text:s,latex:math ? s:"",note:"",source:Data(),
+                frame:box,cell:col.map{CellMark(at:.init(row:1,col:$0),slot:.whole)},inkColor:"#153334")
+        }
+        func page(_ data:Data)throws->CGPDFPage {
+            guard let src=CGDataProvider(data:data as CFData),let pdf=CGPDFDocument(src),let sheet=pdf.page(at:1)
+            else {throw InkError.problem("Missing PDF")}
+            return sheet
+        }
+        let grid="Speed".enumerated().map{item(String($1),552+60*$0,60,col:$0)}
+        let row=[item("Initial velocity",32,466)]+grid+[item("v_{0}^{2}",922,88,math:true),item("速度",1040,122)]
+        let details=[item("Energy and motion",32,662,y:215,h:72),item("I l 1   O 0   g j y",724,438,y:215,h:72)]
+        let sample=InkPage(rows:[row,details])
+        let file=Assets.root.appendingPathComponent("Web/ZhiMangXing-Regular.ttf")
+        let chinese=try Data(contentsOf:file)
+        let previous=try Assets.userFolder().appendingPathComponent("Chinese.font")
+        try chinese.write(to:previous)
+        let renderer=InkRenderer()
+        expect(!renderer.hasPersonalFont && renderer.english==NoteFace.standard,"ignore legacy import, use open default")
+        expect(NoteFace.named("Baskerville-Italic")==NoteFace.standard,"unknown preference falls back to A")
+        expect(NoteFace.all.count==12 && NoteFace.licenses.count==11,"12 styles, 11 English families")
+        NoteFace.preparePreviews()
+        var common:[UInt8]?
+        var styles=Set<Data>()
+        for face in NoteFace.all {
+            renderer.english=face
+            expect(UIFont(name:face.id,size:30) != nil,face.code+" native picker registration")
+            let result=try await renderer.render(sample,size:size)
+            let sheet=try page(result.pdf)
+            if !PDFSheet.canEmbed(sheet,personal:false) {
+                var resources:CGPDFDictionaryRef?,fonts:CGPDFDictionaryRef?
+                if let dict=sheet.dictionary,CGPDFDictionaryGetDictionary(dict,"Resources",&resources),let resources,
+                   CGPDFDictionaryGetDictionary(resources,"Font",&fonts),let fonts {
+                    CGPDFDictionaryApplyBlock(fonts, {key,_,_ in
+                        var faceDict:CGPDFDictionaryRef?,name:UnsafePointer<CChar>?
+                        if CGPDFDictionaryGetDictionary(fonts,key,&faceDict),let faceDict,
+                           CGPDFDictionaryGetName(faceDict,"BaseFont",&name),let name {print("PDF face",String(cString:name))}
+                        return true
+                    },nil)
+                }
+            }
+            expect(result.items==sample.parts && result.failed.isEmpty && !result.personalTypeface,face.code+" all ink visible")
+            let state=try await renderer.web.evaluateJavaScript("document.fonts.check('100px Note"+face.code+"','Speed') && getComputedStyle(document.querySelector('.latin')).fontFamily.includes('Note"+face.code+"')")
+            expect(state as? Bool==true,face.code+" active local face")
+            expect(PDFSheet.canEmbed(sheet,personal:false),face.code+" approved PDF resources")
+            paper.show(result,raw:false)
+            let pdf=try paper.exportPDF()
+            try pdf.write(to:root.appendingPathComponent("font-"+face.code+".pdf"))
+            let exported=try page(pdf)
+            guard let gray=PDFSheet.proof(exported,width:1194,height:834) else {throw InkError.problem("No proof")}
+            let pixels=gray.crop(Box(905,48,1173,134),margin:0).pixels
+            if common==nil {common=pixels}
+            expect(common==pixels && pixels.contains(where:{$0<160}),face.code+" math and Chinese unchanged")
+            styles.insert(Data(gray.crop(Box(28,50,500,132),margin:0).pixels))
+        }
+        expect(styles.count==12,"12 distinct Latin runs on exported pages")
+        session.chooseEnglish(NoteFace.all[2])
+        expect(BoardSession().englishFace==NoteFace.all[2],"local preference restored on a new session")
+        let flags:[UInt16]=[2,4,0x100,0x200,0x108,0x20,0xffff]
+        expect(flags.allSatisfy{!InkRenderer.permitsLocalFont($0)} && InkRenderer.embeddingFlags(chinese)==0,
+               "restricted metadata rejected")
+        expect(InkRenderer.embeddingFlags(Data(chinese.prefix(100)))==nil,"truncated font rejected")
+        let latin=try Data(contentsOf:NoteFace.standard.url(in:Assets.root))
+        expect((try? InkRenderer.nameOfFont(latin))==nil,"non-Chinese input rejected")
+        do {
+            try await renderer.useFont(chinese,rightsConfirmed:false)
+            expect(false,"missing confirmation")
+        } catch {expect(!renderer.hasPersonalFont,"missing confirmation has no effect")}
+        let unknown=UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:120,height:120)).pdfData {ctx in
+            ctx.beginPage()
+            ("Unknown" as NSString).draw(at:.zero,withAttributes:[.font:UIFont.systemFont(ofSize:15)])
+        }
+        expect(!PDFSheet.canEmbed(try page(unknown),personal:false),"reject an unlisted system fallback")
+        // Reuse only our OFL test face as an explicit local import. A name
+        // match with the built-in font must not bypass raster export.
+        try await renderer.useFont(chinese,rightsConfirmed:true)
+        let personal=try await renderer.render(sample,size:size)
+        expect(personal.personalTypeface && InkRenderer().hasPersonalFont,"confirmed copy persists")
+        expect(!PDFSheet.canEmbed(try page(personal.pdf),personal:true),"private layer cannot embed even with identical name")
+        paper.show(personal,raw:false)
+        let raster=try paper.exportPDF()
+        try raster.write(to:root.appendingPathComponent("personal.pdf"))
+        guard let probe=PDFSheet.proof(try page(raster),width:1194,height:834) else {throw InkError.problem("No raster")}
+        expect(row.allSatisfy{probe.ink(in:$0.frame)>25},"raster export retains every region")
+        try renderer.removePersonalFont()
+        expect(!renderer.hasPersonalFont && !InkRenderer().hasPersonalFont && FileManager.default.fileExists(atPath:previous.path),
+               "only the approved app copy removed")
+        let final=try await renderer.render(sample,size:size)
+        expect(!final.personalTypeface && final.failed.isEmpty,"restored bundled fonts after removal")
+        paper.show(nil,raw:false)
+        session.cellMode = .english
+        let original=ink.drawing{$0.row==5 && $0.label=="H"}
+        try await write(original)
+        let locked=session.page.parts
+        let initial=try proof()
+        expect(locked.count==1 && locked[0].kind == .text && locked[0].value=="H","handwritten H recognized as English")
+        session.chooseEnglish(NoteFace.all[10])
+        try await settled()
+        let script=try proof()
+        expect(unchanged(locked) && paper.canvas.drawing==original && initial.pixels != script.pixels,
+               "switching fonts redraws an existing English letter without changing its identity, cell or strokes")
+        session.chooseEnglish(NoteFace.all[6])
+        session.chooseEnglish(NoteFace.all[7])
+        session.chooseEnglish(NoteFace.all[2])
+        try await settled()
+        let back=try proof()
+        expect(unchanged(locked) && session.englishFace==NoteFace.all[2] && initial.pixels==back.pixels,
+               "latest choice wins, switching back restores the exact original PDF raster")
+    }
+    func run()async throws {
+        session.delay=0.45
+        session.cellMode=flags.contains("--physics") ? .physics:.auto
+        session.connect()
+        expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
+               "fresh empty 52-point paper")
+        if flags.contains("--fonts") {
+            try await fontCheck()
+            print("Font checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+            return
+        }
+        if flags.contains("--ink-check") || flags.contains("--switches") {
+            if flags.contains("--ink-check") {
+                let file=root.appendingPathComponent("InkCheck.json")
+                for _ in 0..<900 {
+                    if FileManager.default.fileExists(atPath:file.path) {break}
+                    try await Task.sleep(nanoseconds:50_000_000)
+                }
+                let report=try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:Any]
+                expect(report?["integralGrid"] as? Bool == true,"on-device integral check in English mode")
+                expect(report?["success"] as? Bool == true,"all launch checks")
+                if report?["success"] as? Bool != true {print("Synthetic checks",report ?? [:])}
+            }
+            if flags.contains("--switches") {try await switches()}
+            print("Switch checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+            return
+        }
+        if flags.contains("--scan"){try ink.scan()}
+        for band in bands {try paper.insertBand(band)}
+        try await settled()
+        expect(paper.bands==bands,"all local layouts persisted in order")
+        let grid=CellGrid(size:paper.size,step:paper.gridStep,bands:paper.bands)
+        let emptyPDF=try proof(),emptyInk=try paper.snapshot()
+        expect(session.page.empty && emptyPDF.inkBox()==nil && emptyInk.inkBox()==nil,
+               "blank layouts make no expressions or printed labels")
+        if flags.contains("--lasso") {try await lasso();return}
+        let first=ink.drawing{["∫","v","H","U"].contains($0.label)}
+        try await write(first)
+        report("four base symbols")
+        let placed=session.page.parts
+        expect(placed.count==4 && placed.allSatisfy{$0.cell?.slot == .base},
+               "no generated limits, d, x, arrow, reactants or products")
+        let full=ink.drawing()
+        try await write(full)
+        report("complete")
+        expect(unchanged(placed),"adding limits, powers and left indices preserves the first pen lifts")
+        expect(paper.canvas.drawing==full,"recognition never rewrites source strokes")
+        try verifyComplete(grid)
+        let original=session.page.parts
+        if #available(iOS 27.0,macCatalyst 27.0,*) {try await verifyErasing(original,grid:grid)}
+        else {print("SKIP bitmap eraser unavailable on this host")}
+        try await verifyPersistence(original)
+        print("Science checks",checks,"failures",failures.count)
+        if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+    }
+}
+
+@main struct ScienceBoardProbe {
+    @MainActor static func main() async {
+        do {
+            guard let folder=ProcessInfo.processInfo.environment["SCIENCE_PROBE_FOLDER"],
+                  try Assets.userFolder().path.hasPrefix(folder+"/") else {throw InkError.problem("Storage isolation failed")}
+            let check=ScienceCheck(folder:URL(fileURLWithPath:folder,isDirectory:true))
+            try await check.run()
+            exit(0)
+        } catch {
+            print("FAILED",error.localizedDescription)
+            exit(1)
+        }
+    }
+}
+#endif

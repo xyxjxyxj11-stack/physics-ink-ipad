@@ -35,7 +35,15 @@ extension Paper {
         let sourceDir = try directory("original")
         let destDir = try directory("receiver")
         let a = Paper(testFolder: sourceDir)
+        let privateCopy=Data("Private font bytes must remain local".utf8)
+        for filename in ["UserAuthorizedChinese-v1.font","Chinese.font"] {
+            try privateCopy.write(to:sourceDir.appendingPathComponent(filename))
+        }
         a.configureGrid(step: 64, visible: false, enabled: true)
+        let bands=[FormulaBand(start:.init(row:0,col:1),kind:.integral,count:2,variable:.t),
+                   FormulaBand(start:.init(row:2,col:5),kind:.decay)]
+        for band in bands { try a.insertBand(band) }
+        a.configureGrid(visible:false)
         let base = PenFixture.sample()
         let marker = PKStroke(ink: PKInk(.marker, color: .systemYellow), path: base.strokes[0].path, randomSeed: 32)
         let ink = PKDrawing(strokes: base.strokes + [marker])
@@ -76,6 +84,8 @@ extension Paper {
         let backup = root.appendingPathComponent("lesson.physicsink")
         try a.backup(to:backup)
         let archive = try Data(contentsOf:backup)
+        try check(archive.range(of:privateCopy)==nil && archive.range(of:Data(".font".utf8))==nil,
+                  "neither personal font copy nor legacy font enters an editable backup")
         try needFailure("refuses to replace an existing export") { try a.backup(to:backup) }
         try check(try Data(contentsOf:backup) == archive, "existing export untouched")
         let b=Paper(testFolder:destDir)
@@ -97,6 +107,7 @@ extension Paper {
         try check(Set(b.book.pages.map(\.id)).isDisjoint(with:oldNames), "all pages remapped to fresh identities")
         try check(copy.grid == first.grid && copy.portrait == first.portrait && copy.grid?.visible==false,
                   "page geometry and hidden grid restored")
+        try check(copy.bands == bands && a.book.pages[1].bands == nil,"formula layout survives backup without changing the next blank page")
         let copyFixed=destDir.appendingPathComponent("fixed-" + copy.id.uuidString + ".json")
         let copyCheck=destDir.appendingPathComponent("check-" + copy.id.uuidString + ".json")
         let restored=LockedInk(file:copyFixed).current
@@ -203,6 +214,26 @@ extension Paper {
             pages[1]["grid"]=["step":0,"enabled":true,"visible":true] as [String:Any]
             $0["pages"]=pages
         },"invalid grid pitch")
+        try rejects(malformed{
+            var pages=$0["pages"] as! [[String:Any]]
+            var bands=pages[0]["bands"] as! [[String:Any]]
+            bands[0]["count"]=Int.max
+            pages[0]["bands"]=bands
+            $0["pages"]=pages
+        },"oversize formula layout")
+        try rejects(malformed{
+            var pages=$0["pages"] as! [[String:Any]]
+            let bands=pages[0]["bands"] as! [[String:Any]]
+            pages[0]["bands"]=bands+bands
+            $0["pages"]=pages
+        },"overlapping formula guides")
+        try rejects(malformed{
+            var pages=$0["pages"] as! [[String:Any]]
+            var bands=pages[0]["bands"] as! [[String:Any]]
+            bands[0]["start"]=["row":1,"col":Int.max]
+            pages[0]["bands"]=bands
+            $0["pages"]=pages
+        },"out-of-bounds start of a formula")
         try rejects(malformed{
             var pages=$0["pages"] as! [[String:Any]]
             pages[2]["number"]=250

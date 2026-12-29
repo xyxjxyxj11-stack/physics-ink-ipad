@@ -15,8 +15,15 @@ actor PageEngine {
         if lines==nil {lines=try LineReader(assets)}
         if equations==nil {equations=try FormulaReader(assets)}
     }
+    // The page can already accept ink while the local models are opening.
+    // A failure here is retried and reported by the actual recognition call.
+    func prepareForWriting() {
+        guard !Task.isCancelled else {return}
+        do {try load()} catch {return}
+        if !Task.isCancelled {_ = library}
+    }
     func release() { results.removeAll();readings.removeAll();lines=nil;equations=nil }
-    func reset() {results.removeAll();readings.removeAll()}
+    func reset() {results.removeAll();readings.removeAll();lines?.reset();equations?.reset()}
     private func text(_ g:Gray) throws -> Reading {
         let key=Key(width:g.width,bytes:Data(g.pixels),assist:false)
         if let found=readings[key] {return found}

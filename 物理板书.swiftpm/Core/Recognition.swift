@@ -26,7 +26,44 @@ private func run(_ model:MLModel,_ input:[String:MLMultiArray]) throws -> MLFeat
     try model.prediction(from: MLDictionaryFeatureProvider(dictionary:input))
 }
 
+/// Cache only exact, small recognition inputs. Language, layout, formulas and
+/// manual corrections are still resolved for the current cell on every read.
+/// The reader is owned by PageEngine and released on a memory warning.
+private final class GlyphReadings {
+    private struct Key:Hashable { let width:Int, margin:Int, pixels:Data }
+    private struct Entry {let reading:Reading;var access:UInt64}
+    private var memo=[Key:Entry]()
+    private var counter:UInt64=0
+    private var bytes=0
+    func lookup(_ ink:Gray,margin:Int=0,compute:() throws -> Reading)throws->Reading {
+        try Task.checkCancellation()
+        guard ink.width<=192,ink.height<=192 else {return try compute()}
+        let key=Key(width:ink.width,margin:margin,pixels:Data(ink.pixels))
+        counter &+= 1
+        if var hit=memo[key] {
+            hit.access=counter
+            memo[key]=hit
+            return hit.reading
+        }
+        let value=try compute()
+        if memo.count>=384 || bytes+key.pixels.count>2_000_000 {
+            // Trim a group of cold glyphs instead of dropping hot symbols
+            // when a large worksheet fills the cache.
+            for (k,_) in memo.sorted(by:{$0.value.access<$1.value.access}) {
+                memo.removeValue(forKey:k)
+                bytes-=k.pixels.count
+                if memo.count<=288 && bytes<=1_500_000 {break}
+            }
+        }
+        bytes+=key.pixels.count
+        memo[key]=Entry(reading:value,access:counter)
+        return value
+    }
+    func reset() {memo.removeAll();bytes=0}
+}
 final class FormulaReader {
+    private let cache=GlyphReadings()
+    func reset(){cache.reset()}
     private let enc:MLModel, dec:MLModel, weights:Data, pieces:[String]
     private struct Vocab:Decodable {let pieces:[String]}
     init(_ assets:URL) throws {
@@ -53,6 +90,9 @@ final class FormulaReader {
         return String(decoding:codes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
     }
     func read(_ ink:Gray, margin:Int=0) throws -> Reading {
+        try cache.lookup(ink,margin:margin) {try predict(ink,margin:margin)}
+    }
+    private func predict(_ ink:Gray,margin:Int) throws -> Reading {
         let src=ink.normalized(cleanPaper:false)
         guard let inkBox=src.inkBox(below:200),inkBox.area>=15 else {return .empty}
         let clip=src.crop(inkBox,margin:margin)
@@ -122,6 +162,8 @@ final class FormulaReader {
 }
 
 final class LineReader {
+    private let cache=GlyphReadings()
+    func reset(){cache.reset()}
     private let model:MLModel, alphabet:[String]
     init(_ assets:URL) throws {
         let root=assets.appendingPathComponent("Text")
@@ -130,6 +172,9 @@ final class LineReader {
         guard alphabet.count==18710 else {throw InkError.problem("中英文字典不完整。")}
     }
     func read(_ ink:Gray) throws -> Reading {
+        try cache.lookup(ink) {try predict(ink)}
+    }
+    private func predict(_ ink:Gray) throws -> Reading {
         let w=max(1,min(1536,Int(ceil(Double(ink.width)*48/Double(ink.height)))))
         let W=[160,320,640,960,1536].first{$0>=w} ?? 1536
         let resized=try ink.resized(w,48)

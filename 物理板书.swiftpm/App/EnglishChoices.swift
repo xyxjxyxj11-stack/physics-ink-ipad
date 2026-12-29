@@ -1,0 +1,64 @@
+import SwiftUI
+
+struct EnglishChoices: View {
+    @ObservedObject var model: BoardSession
+    @State private var group=0
+    @State private var ready=false
+
+    var body: some View {
+        VStack(spacing:0) {
+            Picker("字形", selection:$group) {
+                ForEach(NoteFace.groups.indices,id:\.self) { index in
+                    Text(NoteFace.groups[index]).tag(index)
+                }
+            }.pickerStyle(.segmented).padding(.horizontal,18).padding(.vertical,12)
+            ScrollView {
+                VStack(alignment:.leading,spacing:10) {
+                    if ready {
+                        ForEach(Array(NoteFace.all.dropFirst(4*group).prefix(4))) { face in
+                            row(face)
+                        }
+                    }
+                    Text(group==2 ? "连笔花体适合无格整词书写，方格会逐字排版。":"点选即应用到英文。中文、公式和原笔迹保持不变。")
+                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        .padding(.top,6)
+                }.padding(.horizontal,18).padding(.bottom,20)
+                    .frame(maxWidth:640,alignment:.leading).frame(maxWidth:.infinity)
+            }
+        }.background(Color.mist)
+        .navigationTitle("英文字体").navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            NoteFace.preparePreviews()
+            group=(NoteFace.all.firstIndex(of:model.englishFace) ?? 0)/4
+            ready=true
+        }
+    }
+    private func row(_ face:NoteFace)->some View {
+        let selected=face==model.englishFace
+        return Button {model.chooseEnglish(face)} label:{
+            VStack(alignment:.leading,spacing:6) {
+                HStack(spacing:7) {
+                    Text(face.code).font(.caption.monospaced().bold()).foregroundStyle(Color.pine)
+                    Text(face.title).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                    Spacer(minLength:3)
+                    if selected {
+                        Image(systemName:"checkmark.circle.fill").font(.system(size:20)).foregroundStyle(Color.pine)
+                    } else {
+                        Text(face.hint).font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                }
+                Text("Initial velocity").font(.custom(face.id,size:group==2 ? 34:29))
+                    .fontWeight(.regular)
+                    .lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(Color.ink)
+                    .frame(minHeight:42,alignment:.leading)
+            }.padding(.horizontal,16).padding(.vertical,13).frame(maxWidth:.infinity,alignment:.leading)
+                .background(selected ? Color.pine.opacity(0.048):Color.white,in:RoundedRectangle(cornerRadius:15))
+                .overlay(RoundedRectangle(cornerRadius:15).strokeBorder(
+                    selected ? Color.pine:Color.ink.opacity(0.09),lineWidth:selected ? 1.6:0.6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(face.title+"，"+face.hint)
+            .accessibilityAddTraits(selected ? .isSelected:[])
+    }
+}

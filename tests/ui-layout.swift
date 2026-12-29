@@ -87,7 +87,8 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             paper.canvasViewDrawingDidChange(paper.canvas)
             paper.canvasViewDidEndUsingTool(paper.canvas)
             for _ in 0..<400 where model.pending {try await Task.sleep(nanoseconds:50_000_000)}
-            guard model.page.parts.count==14 else {throw InkError.problem(model.errorMessage ?? model.status)}
+            guard model.page.parts.count==14,model.page.parts.allSatisfy({$0.kind != .ink && !$0.note.contains("未能排版")})
+                else {throw InkError.problem(model.errorMessage ?? model.status)}
         }
         try await capture("blank",1194,834)
         model.cellMode = .physics
@@ -105,6 +106,134 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         guard paper.size==CGSize(width:834,height:1194) else {throw InkError.problem("New page did not use portrait layout")}
         try await sample()
         try await capture("portrait",834,1194)
+        let portraitPage=model.page
+        try await capture("board-395",395,730)
+        try await capture("board-464",464,740)
+        try await capture("board-540",540,740)
+        // Exercise placement, the real picker, and rendering on a new board.
+        try await capture("rotated",1194,834)
+        paper.addPage()
+        model.cellMode = .auto
+        let science=ScienceInk(narrow:2.5)
+        let offset=CGFloat(5)*paper.gridStep
+        for band in ScienceInk.bands.prefix(6) {
+            paper.beginPlacement(.add(band))
+            guard !paper.canvas.isUserInteractionEnabled else {throw InkError.problem("Tap would draw during placement")}
+            try paper.place(at:CGPoint(x:CGFloat(band.start.col)*52+offset+16,y:CGFloat(band.start.row)*52+20))
+        }
+        guard paper.placement==nil,paper.canvas.isUserInteractionEnabled,paper.bands.count==6,
+              !paper.hasInk,try paper.snapshot().inkBox()==nil else {throw InkError.problem("Guide generated ink")}
+        try await capture("science-guides",1194,834)
+        paper.canvasViewDidBeginUsingTool(paper.canvas)
+        paper.canvas.drawing=science.drawing().transformed(using:.init(translationX:offset,y:0))
+        paper.canvasViewDrawingDidChange(paper.canvas)
+        paper.canvasViewDidEndUsingTool(paper.canvas)
+        for _ in 0..<400 where model.pending {try await Task.sleep(nanoseconds:50_000_000)}
+        let missed=model.page.parts.filter{$0.kind == .ink || $0.note.contains("未能排版")}
+        print("Missing renders",missed.map{[$0.value,$0.note,String(describing:$0.cell)]})
+        guard model.page.parts.count==28,missed.isEmpty else {
+            throw InkError.problem(model.errorMessage ?? model.status+" "+model.page.plain)
+        }
+        print("Scientific board",model.page.plain)
+        // Each fresh renderer first sees a portrait page with ordinary math,
+        // then the larger integral fonts for the first time after rotation.
+        // Check the actual PDF proof, not just the recognized string.
+        for pass in 1...8 {
+            let other=InkRenderer()
+            let old=try await other.render(portraitPage,size:CGSize(width:834,height:1194))
+            let new=try await other.render(model.page,size:paper.size)
+            let same=try await other.render(model.page,size:paper.size)
+            guard old.failed.isEmpty,old.items.count==14,new.failed.isEmpty,new.items.count==28,
+                  new.items==same.items,same.failed.isEmpty else {
+                throw InkError.problem("Missing PDF paint in rotation pass \(pass), \(old.items.count), \(new.items.count), \(same.items.count)")
+            }
+        }
+        print("PASS eight new renderers with portrait, landscape integral and cached redraw")
+        try await capture("science",1194,834)
+        model.select(.lasso)
+        try await capture("science-lasso",1194,834)
+        model.select(.writing)
+        func options<V:View>(_ dialog:V,_ name:String,width:Int=386,height:Int=606) async throws {
+            let menu=UIHostingController(rootView:dialog.environment(\.locale,Locale(identifier:"zh-Hans")).preferredColorScheme(.light))
+            menu.overrideUserInterfaceStyle = .light
+            menu.view.overrideUserInterfaceStyle = .light
+            container.addChild(menu)
+            let box=CGRect(x:0,y:46,width:width,height:height)
+            menu.view.frame=box
+            container.view.addSubview(menu.view)
+            menu.didMove(toParent:container)
+            menu.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds:260_000_000)
+            let format=UIGraphicsImageRendererFormat()
+            format.scale=2;format.opaque=true
+            let image=UIGraphicsImageRenderer(bounds:menu.view.bounds,format:format).image { _ in
+                menu.view.drawHierarchy(in:menu.view.bounds,afterScreenUpdates:true)
+            }
+            guard let bytes=image.pngData(),let cg=image.cgImage,try Gray(image:cg).inkBox() != nil else {throw InkError.problem("No formula choices")}
+            try bytes.write(to:dir.appendingPathComponent("choices-"+name+".png"))
+            menu.willMove(toParent:nil);menu.view.removeFromSuperview();menu.removeFromParent()
+        }
+        for kind in [FormulaBand.Kind.integral,.decay] {
+            try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),
+                                            lengths:.constant([:])),kind.rawValue)
+        }
+        model.controlsExpanded=true
+        try await capture("expanded",1194,834)
+        paper.addPage()
+        for index in [0,6,10] {
+            let face=NoteFace.all[index]
+            model.chooseEnglish(face)
+            try await options(NavigationStack{EnglishChoices(model:model)},"fonts-"+face.code,
+                              width:index==6 ? 350:500,height:672)
+        }
+        model.chooseEnglish(.standard)
+        model.toggle(.chinese)
+        model.toggle(.integral)
+        let start=CellAddress(row:3,col:7)
+        try paper.place(at:CGPoint(x:(CGFloat(start.col)+0.4)*52,y:(CGFloat(start.row)+0.3)*52))
+        guard model.englishEnabled,!model.chineseEnabled,!model.formulaEnabled,!paper.showsScriptGuides,
+              paper.bands.count==1,paper.bands[0].roles==[.integral],
+              paper.recognitionGrid.role(start) == .integral,
+              paper.recognitionGrid.role(CellAddress(row:3,col:8))==nil else {
+            throw InkError.problem("English and integral switches were not independent")
+        }
+        try await capture("english-integral",1194,834)
+        model.controlsExpanded=false
+        try await capture("collapsed",1194,834)
+        model.controlsExpanded=true
+        model.toggle(.formula)
+        guard model.formulaEnabled,model.englishEnabled,paper.integralEnabled,paper.showsScriptGuides else {
+            throw InkError.problem("Mixed formula and English preferences unavailable")
+        }
+        try await capture("english-formula",834,1194)
+        try await capture("switches-320",320,720)
+        model.toggle(.formula)
+        model.toggle(.integral)
+        model.toggle(.chinese)
+        guard paper.bands.isEmpty,!paper.showsScriptGuides,model.cellMode == .auto,model.controlsExpanded else {
+            throw InkError.problem("Turning off an integral changed unrelated controls")
+        }
+        model.controlsExpanded=false
+        let lesson=dir.appendingPathComponent("lesson.pdf")
+        try UIDocumentSample.handout().write(to:lesson)
+        try paper.importPDF(lesson)
+        guard let pdf=paper.document,pdf.rows.count==4 else {throw InkError.problem("PDF not ready")}
+        let reader=DocumentReader(url:pdf.url)
+        let chapters=try await reader.chapters(),paragraphs=try await reader.paragraphs(on:1)
+        guard chapters.count==4,paragraphs.count>=4 else {throw InkError.problem("Incomplete PDF navigation")}
+        model.browsingPDF=true
+        try await capture("pdf-thumbnails",1194,834)
+        model.documentTab = .chapters
+        try await capture("pdf-chapters",1194,834)
+        model.documentTab = .paragraphs
+        try await capture("pdf-paragraphs",1194,834)
+        let target=paragraphs.first(where:{$0.title.contains("scale")}) ?? paragraphs[2]
+        paper.jump(in:pdf.id,page:target.page,area:target.area)
+        try await capture("pdf-focus",1194,834)
+        try await capture("pdf-narrow",355,720)
+        print("PASS four independent switches and three PDF browser tabs")
+        print("PASS all three English typeface panels")
         print("PASS 11 widths, 14 fixed glyphs, portrait and landscape")
+        print("PASS 3 additional threshold widths, guided science board, lasso and two formula options")
     }
 }

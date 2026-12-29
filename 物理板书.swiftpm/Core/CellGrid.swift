@@ -39,15 +39,46 @@ struct CellMark:Hashable,Codable,Sendable {
 struct CellGrid:Sendable {
     let size:CGSize
     let step:CGFloat
+    private var placement:[CellAddress:FormulaRole]
+    var mixedScripts=false
     var cols:Int {Int(size.width/step)}
     var rows:Int {Int(size.height/step)}
-    init(size:CGSize,step:CGFloat) {
+    init(size:CGSize,step:CGFloat,bands:[FormulaBand]=[]) {
         self.size=size
         self.step=max(10,step)
+        placement=FormulaBand.mapping(bands,cols:Int(size.width/self.step),rows:Int(size.height/self.step)) ?? [:]
+    }
+    func role(_ at:CellAddress)->FormulaRole? {placement[at]}
+    /// With language and formula switches both on, a centered full-size
+    /// letter remains text. The left writing area and its two small boxes
+    /// carry the math preference. Local templates always take precedence.
+    func resolving(_ tiles:[Tile],on page:Gray,mathOnly:Bool=false)->Self {
+        guard mixedScripts || mathOnly else {return self}
+        var copy=self
+        for tile in tiles where role(tile.at)==nil {
+            let p=tile.ink,q=tile.box
+            if mathOnly {
+                if tile.fixed.isEmpty,(p.l-q.l)*100>=q.width*60,
+                   guided(tile,on:page,role:.math).contains(where:{$0.slot.isScript}) {
+                    copy.placement[tile.at] = .math
+                }
+                continue
+            }
+            let inMain=(p.r-q.l)*100<=q.width*62 && (p.cx-q.l)*100<=q.width*42
+            let inBoxes=(p.l-q.l)*100>=q.width*60 || p.width*100>=q.width*53
+            if inMain || !tile.fixed.isEmpty || (inBoxes && guided(tile,on:page,role:.math).contains(where:{$0.slot.isScript})) {
+                copy.placement[tile.at] = .math
+            }
+        }
+        return copy
     }
     func frame(_ at:CellAddress,slot:CellSlot)->CGRect {
         let x=CGFloat(at.col),y=CGFloat(at.row)
         let unit:CGRect
+        if let role=role(at),slot != .whole {
+            return role.unit(slot).offsetBy(dx:x,dy:y)
+                .applying(.init(scaleX:step/size.width,y:step/size.height))
+        }
         switch slot {
         case .whole: unit=CGRect(x:x+0.11,y:y+0.11,width:0.78,height:0.78)
         case .base: unit=CGRect(x:x+0.075,y:y+0.185,width:0.57,height:0.63)
@@ -112,7 +143,7 @@ struct CellGrid:Sendable {
     }
     func scan(_ g:Gray,fixed:Set<CellMark>)->(tiles:[Tile],skipped:Int) {
         guard cols>0,rows>0 else {return ([],1)}
-        var occupied=Set(fixed.map(\.at)), found=[Tile](), rejected=0
+        var occupied=Set(fixed.map(\.at).filter{role($0)==nil}), found=[Tile](), rejected=0
         let prior=Dictionary(grouping:fixed,by:{$0.at})
         let extent=box(CellAddress(row:rows-1,col:cols-1),in:g)
         if g.inkBox(Box(extent.r,0,g.width,g.height),below:185) != nil ||
@@ -121,21 +152,55 @@ struct CellGrid:Sendable {
             for col in 0..<cols {
                 let at=CellAddress(row:row,col:col)
                 let region=box(at,in:g)
-                guard let ink=g.inkBox(region,below:185) else {continue}
+                guard let ink=g.inkBox(region,below:role(at) == .numbers ? 235:185) else {continue}
                 let locked=Set((prior[at] ?? []).map(\.slot))
                 guard !locked.contains(.whole), !touchesEdge(g,region),
                       max(ink.width,ink.height)>=max(4,region.width/12) else {rejected+=1;continue}
                 found.append(Tile(at:at,box:region,ink:ink,fixed:locked))
-                occupied.insert(at)
+                if role(at)==nil {occupied.insert(at)}
             }
         }
         // An edit in a partially occupied cell belongs to that existing cell.
-        let legal=found.filter{!$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
+        let legal=found.filter{role($0.at) != nil || !$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
         return (legal,rejected+found.count-legal.count)
+    }
+    /// The user selected a layout for this cell. Split by that layout even
+    /// when an index was written first. Never split an uninterrupted stroke
+    /// through a border into two separate, potentially locked, characters.
+    private func guided(_ tile:Tile,on page:Gray,role:FormulaRole)->[Sample] {
+        let q=tile.box
+        let cutoff:UInt8 = role == .numbers ? 235:185
+        var samples=[Sample]()
+        func add(_ slot:CellSlot,_ region:Box){
+            guard !tile.fixed.contains(slot),let p=page.inkBox(region,below:cutoff),
+                  max(p.width,p.height)>=max(3,q.width/(slot.isScript ? 16:12)) else {return}
+            samples.append(Sample(slot:slot,box:p))
+        }
+        func indices(_ left:Int){
+            let half=q.cy
+            guard page.inkBox(Box(left,half-1,q.r,half+1),below:cutoff)==nil else {return}
+            add(.upper,Box(left,q.t,q.r,half))
+            add(.lower,Box(left,half,q.r,q.b))
+        }
+        if role == .numbers {indices(q.l)}
+        else if role.scripts {
+            let center=q.l+q.width*62/100
+            let tolerance=max(1,q.width/16)
+            let cuts=(0...tolerance).flatMap{[center+$0,center-$0]}
+            if let split=cuts.first(where:{page.inkBox(Box($0,q.t,$0+1,q.b),below:185)==nil}) {
+                add(.base,Box(q.l,q.t,split,q.b))
+                indices(split)
+            } else if tile.ink.cx<q.l+q.width/2 && tile.ink.r<=q.l+q.width*74/100 {
+                // A slightly wide main symbol may graze an empty script box.
+                add(.base,q)
+            }
+        } else {add(.base,q)}
+        return samples
     }
     /// Find a white gap between a main glyph and its small, high or low
     /// attachments. No decision relies on whether a character looks italic.
     func samples(_ tile:Tile,on page:Gray,mode:CellMode)->[Sample] {
+        if let role=role(tile.at) {return guided(tile,on:page,role:role)}
         let q=tile.box,p=tile.ink,locked=tile.fixed
         func x(_ f:Double)->Int {q.l+Int((Double(q.width)*f).rounded())}
         func y(_ f:Double)->Int {q.t+Int((Double(q.height)*f).rounded())}

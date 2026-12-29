@@ -132,7 +132,7 @@ def prepare(folder,build,commit):
     extract_payload(payload,folder)
     del payload
     for name in ['Info.plist','Signing.xcconfig','PhysicsInk.xcodeproj/project.pbxproj',
-                 'tools/build.zsh','tools/ipad_status.py']:
+                 'tools/build.zsh','tools/ipad_status.py','tools/check_fonts.py','tools/font_inventory.json']:
         dest=folder/name
         dest.parent.mkdir(exist_ok=True,parents=True)
         shutil.copyfile(BASE/name,dest)

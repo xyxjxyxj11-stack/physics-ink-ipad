@@ -48,6 +48,11 @@ struct Corrections:Codable {
     }
 }
 
+enum DocumentTab: String, CaseIterable, Identifiable {
+    case thumbnails = "缩略图", chapters = "章节", paragraphs = "段落"
+    var id: String { rawValue }
+}
+
 @MainActor final class BoardSession:ObservableObject {
     let paper=Paper()
     let engine=PageEngine(assets:Assets.root)
@@ -55,17 +60,53 @@ struct Corrections:Codable {
     @Published var page=InkPage(rows:[])
     @Published var checking=false
     @Published var waiting=false
-    @Published var raw=false {didSet {if raw != oldValue {paper.show(printed,raw:raw)}}}
+    @Published var raw=false {didSet {if raw != oldValue {paper.show(printed,raw:raw || lasso)}}}
     @Published var errorMessage:String?
     @Published var quickEdit:Fragment?
     @Published var status="直接书写，停笔后自动排版"
     @Published var fontLabel=""
+    @Published private(set) var englishFace=NoteFace.standard
+    @Published var controlsExpanded=false
+    @Published var browsingPDF=false
+    @Published var documentTab=DocumentTab.thumbnails
     @Published var delay:Double=0.85 {didSet {UserDefaults.standard.set(delay,forKey:"pause")}}
     @Published var cellMode=CellMode.auto {didSet {
         UserDefaults.standard.set(cellMode.rawValue,forKey:"cellMode")
-        paper.showsScriptGuides=cellMode.math
+        paper.showsScriptGuides=formulaEnabled
         if cellMode != oldValue && paper.usesGrid && paper.hasInk {changed(immediate:true)}
     }}
+    @Published private(set) var mixedScripts=false
+    var chineseEnabled:Bool {cellMode == .chinese || cellMode == .auto}
+    var englishEnabled:Bool {cellMode == .english || cellMode == .auto}
+    var formulaEnabled:Bool {cellMode.math || mixedScripts}
+    enum RecognitionSwitch {case chinese,english,formula,integral}
+    func toggle(_ item:RecognitionSwitch) {
+        if !paper.usesGrid && paper.canChangeGrid {paper.configureGrid(enabled:true)}
+        guard paper.usesGrid else {errorMessage="本页已有无格笔迹。请新建空白页后再使用识别开关。";return}
+        if item == .integral {
+            if !paper.integralEnabled {select(.writing)}
+            paper.toggleIntegral()
+            return
+        }
+        var cn=chineseEnabled,en=englishEnabled,math=formulaEnabled
+        switch item {
+        case .chinese: cn.toggle()
+        case .english: en.toggle()
+        case .formula: math.toggle()
+        case .integral: return
+        }
+        // Keep ordinary writing available if the final switch is turned off.
+        if !cn && !en && !math {cn=true;en=true}
+        mixedScripts=math && (cn || en)
+        UserDefaults.standard.set(mixedScripts,forKey:"mixedScripts")
+        if math && !paper.gridVisible {paper.configureGrid(visible:true)}
+        cellMode=cn && en ? .auto:cn ? .chinese:en ? .english:.physics
+    }
+    func preferGreek(_ value:Bool) {
+        mixedScripts=false
+        UserDefaults.standard.set(false,forKey:"mixedScripts")
+        cellMode=value ? .greek:.auto
+    }
     @Published var assist=true {didSet {
         UserDefaults.standard.set(assist,forKey:"assist")
         if assist != oldValue {changed(immediate:true)}
@@ -76,30 +117,42 @@ struct Corrections:Codable {
     }}
     @Published var eraser=false {didSet {paper.eraser=eraser}}
     @Published var marker=false {didSet {paper.marker=marker}}
-    enum Tool {case writing,marker,eraser}
+    @Published private(set) var lasso=false
+    enum Tool {case writing,marker,eraser,lasso}
     func select(_ tool:Tool) {
+        paper.cancelPlacement()
+        let switching = lasso != (tool == .lasso)
+        lasso = tool == .lasso
+        paper.lasso = lasso
         eraser=tool == .eraser
         marker=tool == .marker
+        if switching { paper.show(printed,raw:raw || lasso) }
         if !pending {status=marker ? "记号笔不参与识别":eraser ? "完全擦掉原笔画才删除":"停笔后原位排版"}
     }
     private var job:Task<Void,Never>?
+    private var preparation:Task<Void,Never>?
     private var pageID=""
     private var edits=Corrections()
     private var fixed=LockedInk()
     private var printed:RenderResult?
     private var generation=0
     private var lastWriting:PKDrawing?
+    private var justMoved=false
     private var connected=false
     var pending:Bool {checking || waiting}
     init(){
         let defaults=UserDefaults.standard
         defaults.register(defaults:["pause":0.85,"assist":true,"pencilOnly":true])
         cellMode=CellMode(rawValue:defaults.string(forKey:"cellMode") ?? "") ?? .auto
-        paper.showsScriptGuides=cellMode.math
+        mixedScripts=defaults.bool(forKey:"mixedScripts") && !cellMode.math
+        paper.showsScriptGuides=formulaEnabled
         delay=max(0.45,min(2.5,defaults.double(forKey:"pause")))
         assist=defaults.bool(forKey:"assist")
         pencilOnly=defaults.bool(forKey:"pencilOnly")
         paper.pencilOnly=pencilOnly
+        englishFace=NoteFace.named(defaults.string(forKey:"englishNoteFace"))
+        englishFace.register()
+        renderer.english=englishFace
         fontLabel=renderer.fontLabel
     }
     func connect(){
@@ -119,10 +172,34 @@ struct Corrections:Codable {
                 return abs(first.frame.midY-point.y)<abs(second.frame.midY-point.y)
             }
         }
-        paper.onChange={ [weak self] in self?.changed() }
+        paper.onMove={ [weak self] strokes,delta in
+            guard let self, self.pageID==self.paper.pageID else {return}
+            self.fixed.move(strokes,by:delta,grid:self.paper.recognitionGrid)
+            self.justMoved=true
+            self.lastWriting=nil
+            self.printed=nil
+            self.paper.show(nil,raw:self.raw || self.lasso)
+        }
+        paper.onChange={ [weak self] in
+            guard let self else {return}
+            let now=self.justMoved
+            self.justMoved=false
+            self.changed(immediate:now)
+        }
         paper.onError={ [weak self] message in self?.errorMessage=message }
         changed(immediate:true)
-        if !paper.hasInk {runCheck()}
+        if !paper.hasInk {
+            runCheck()
+            // The initial self-check already warms both engines. On later
+            // launches prepare them during the time spent opening the tools.
+            if completedCheck {
+                preparation=Task(priority:.utility) { [engine,renderer] in
+                    async let opening:Void=engine.prepareForWriting()
+                    await renderer.prepareForWriting()
+                    await opening
+                }
+            }
+        }
     }
     func interrupt(){
         generation += 1
@@ -130,12 +207,13 @@ struct Corrections:Codable {
     }
     private func resetPage(){
         page=InkPage(rows:[]);printed=nil
-        paper.show(nil,raw:raw)
+        paper.show(nil,raw:raw || lasso)
     }
     func changed(immediate:Bool=false){
         interrupt()
         let id=paper.pageID
         if id != pageID {
+            if paper.document == nil { browsingPDF=false }
             pageID=id
             lastWriting=nil
             fixed=LockedInk.load(pageID:id)
@@ -156,6 +234,7 @@ struct Corrections:Codable {
         }
         waiting=true; status=immediate ? "准备排版" : "等待停笔"
         let ticket=generation
+        let scriptsAtPenLift=mixedScripts
         job=Task { [weak self] in
             guard let self else {return}
             do {
@@ -169,14 +248,15 @@ struct Corrections:Codable {
                 let result:InkPage
                 if fresh.inkBox(below:195)==nil {result=InkPage(rows:[])}
                 else if paper.usesGrid {
-                    let grid=CellGrid(size:paper.size,step:paper.gridStep)
+                    var grid=paper.recognitionGrid
+                    grid.mixedScripts=scriptsAtPenLift
                     let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
                     result=try await engine.parseCells(fresh,grid:grid,mode:cellMode,fixed:occupied,assist:assist)
                 } else {result=try await engine.parse(fresh,assist:assist)}
                 try Task.checkCancellation()
                 guard ticket==generation,id==paper.pageID else {return}
                 let retained=fixed.merge(result,source:fresh)
-                try await present(strokes.colored(edits.apply(to:retained)),ticket:ticket)
+                try await present(strokes.colored(edits.apply(to:retained)),ticket:ticket,strokes:strokes)
                 if ticket==generation {runCheck()}
             } catch is CancellationError {
                 if ticket==generation {checking=false;waiting=false;status="笔迹已保留"}
@@ -188,8 +268,15 @@ struct Corrections:Codable {
             }
         }
     }
-    private func present(_ next:InkPage,ticket:Int) async throws {
+    private func present(_ next:InkPage,ticket:Int,strokes:StrokeMap?=nil) async throws {
         guard ticket==generation else {return}
+        // A partial erasure can leave every locked letter untouched.
+        // Keep the displayed PDF and its mask in that case.
+        if let printed,printed.failed.isEmpty,next.rows==page.rows,fontLabel==renderer.fontLabel {
+            page=next;lastWriting=paper.handwriting
+            checking=false;waiting=false;status="已保留原位排版"
+            return
+        }
         let result:RenderResult?
         if next.parts.contains(where:{$0.kind != .ink}) {
             result=try await renderer.render(next,size:paper.size)
@@ -198,9 +285,9 @@ struct Corrections:Codable {
         guard ticket==generation else {return}
         lastWriting=paper.handwriting
         printed=result;page=result.map{next.markingFailures($0)} ?? next
-        paper.show(result,raw:raw)
+        paper.show(result,raw:raw || lasso)
         if let result {
-            fixed.accept(result.items,strokes:StrokeMap(drawing:paper.handwriting,size:paper.size))
+            fixed.accept(result.items,strokes:strokes ?? StrokeMap(drawing:paper.handwriting,size:paper.size))
             do {try fixed.save()} catch {errorMessage=error.localizedDescription}
         }
         fontLabel=renderer.fontLabel
@@ -233,7 +320,34 @@ struct Corrections:Codable {
             }
         }
     }
-    func importFont(_ file:URL) {
+    func chooseEnglish(_ choice:NoteFace) {
+        guard choice != englishFace, NoteFace.all.contains(choice) else {return}
+        choice.register()
+        englishFace=choice
+        UserDefaults.standard.set(choice.id,forKey:"englishNoteFace")
+        renderer.english=choice
+        guard paper.hasInk else {
+            if !completedCheck {interrupt();runCheck()}
+            return
+        }
+        // A typeface change must never create a new recognition decision.
+        // Redraw the retained fragments in place. Pending ink is handled by
+        // the normal path, which only reads the still-unlocked strokes.
+        printed=nil
+        if pending || page.parts.isEmpty {changed(immediate:true);return}
+        interrupt()
+        let ticket=generation,source=page
+        checking=true;status="切换英文字体"
+        job=Task { [weak self] in
+            guard let self else {return}
+            do {try await present(source,ticket:ticket)}
+            catch {
+                if ticket==generation {checking=false;errorMessage=error.localizedDescription}
+            }
+        }
+    }
+    func importFont(_ file:URL,rightsConfirmed:Bool) {
+        guard rightsConfirmed else {errorMessage="请先确认字体授权。";return}
         Task {
             do {
                 let access=file.startAccessingSecurityScopedResource()
@@ -241,17 +355,30 @@ struct Corrections:Codable {
                 let size=try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
                 guard size<36_000_000 else {throw InkError.problem("请选择小于 36 MB 的字体文件。")}
                 let data=try Data(contentsOf:file)
-                try await renderer.useFont(data)
+                try await renderer.useFont(data,rightsConfirmed: rightsConfirmed)
+                printed=nil
                 fontLabel=renderer.fontLabel;changed(immediate:true)
             } catch {errorMessage=error.localizedDescription}
         }
+    }
+    func removePersonalFont() {
+        do {
+            try renderer.removePersonalFont()
+            printed=nil
+            fontLabel=renderer.fontLabel
+            changed(immediate:true)
+        } catch {errorMessage=error.localizedDescription}
     }
     func acceptPDF(_ url:URL){
         do {try paper.importPDF(url)}
         catch {errorMessage=error.localizedDescription}
     }
     func inactive(){paper.save()}
-    func memoryPressure(){Task {await engine.release()}}
+    func memoryPressure(){
+        preparation?.cancel();preparation=nil
+        paper.releaseSnapshot()
+        Task {await engine.release()}
+    }
     // This reads only a bundled artificial worksheet. No user strokes are part of the report.
     private var completedCheck=false
     private func runCheck() {
@@ -259,7 +386,7 @@ struct Corrections:Codable {
         let report=URL.documentsDirectory.appendingPathComponent("InkCheck.json")
         let build=Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "dev"
         guard ProcessInfo.processInfo.arguments.contains("--ink-check") ||
-              (UserDefaults.standard.string(forKey:"checkedBuild") != build) else {return}
+              (UserDefaults.standard.string(forKey:"checkedBuild") != build) else {completedCheck=true;return}
         let ticket=generation
         job=Task { [weak self] in
             guard let self else {return}
@@ -291,7 +418,7 @@ struct Corrections:Codable {
                 checks["bilingual"]=strings.contains("初速度") && strings.contains("Initial velocity")
                 checks["scripts"]=strings.contains{$0.contains("_{0}") && $0.contains("^{2}")}
                 checks["negativeExponent"]=strings.contains{$0.contains("^{-2}")}
-                checks["latinFont"]=UIFont(name:"Baskerville-Italic",size:18) != nil
+                checks["latinFont"]=UIFont(name:Assets.latinPostScript,size:18) != nil
                 checks["rows"]=p.rows.count;checks["typeset"]=r.items.count;checks["failed"]=r.failed.count
                 checks["seconds"]=measured
                 try Task.checkCancellation()
@@ -321,9 +448,28 @@ struct Corrections:Codable {
                     }
                 checks["grid"]=gridPass
                 checks["gridSymbols"]=gridValues
+                try Task.checkCancellation()
+                // Use exactly the same v₀² strokes, including an intentionally
+                // ambiguous stem. Only the selected cell gains an integral role.
+                let sign=FormulaBand(start:CellAddress(row:2,col:2),kind:.integralSign)
+                let local=CellGrid(size:gridSize,step:52,bands:[sign])
+                let selected=PKDrawing(strokes:Array(PenFixture.gridSample().strokes.prefix(3)))
+                UITraitCollection(userInterfaceStyle:.light).performAsCurrent {
+                    bitmap=selected.image(from:CGRect(origin:.zero,size:gridSize),scale:2304/1194)
+                }
+                guard let selectedCG=bitmap.cgImage else {throw InkError.problem("无法生成积分格自检。")}
+                let signPage=try await engine.parseCells(Gray(image:selectedCG),grid:local,mode:.english,assist:false)
+                let signPrint=try await renderer.render(signPage,size:gridSize)
+                let integralPass=signPrint.items.map(\.value)==[#"\int"#,"0","2"] && signPrint.failed.isEmpty &&
+                    signPrint.items.allSatisfy { f in
+                        guard let cell=f.cell,cell.at==sign.start else {return false}
+                        return f.frame==local.frame(cell.at,slot:cell.slot)
+                    }
+                checks["integralGrid"]=integralPass
                 let verified=["bilingual","scripts","negativeExponent","latinFont"].allSatisfy{checks[$0] as? Bool==true}
                 checks["success"]=r.items.count==13 && r.failed.isEmpty && verified &&
-                    !sheetChecks.values.contains(false) && !pins.values.contains(false) && headers && gridPass && penPDF.items.count==5 && exact==5
+                    !sheetChecks.values.contains(false) && !pins.values.contains(false) && headers &&
+                    gridPass && integralPass && penPDF.items.count==5 && exact==5
             } catch is CancellationError {return}
             catch {checks["failure"]=error.localizedDescription;checks["success"]=false}
             guard generation==ticket else {return}

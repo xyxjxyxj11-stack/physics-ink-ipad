@@ -2,7 +2,7 @@ import Foundation
 
 enum ContentKind:String, Codable, Sendable {case text, formula, ink}
 
-struct Fragment:Codable, Identifiable, Sendable {
+struct Fragment:Codable, Identifiable, Sendable, Equatable {
     var id=UUID()
     var kind:ContentKind
     var text:String
@@ -14,6 +14,7 @@ struct Fragment:Codable, Identifiable, Sendable {
     var cell:CellMark? = nil
     var inkFrame:CGRect? = nil
     var inkColor:String? = nil
+    var role:FormulaRole? = nil
     var originalFrame:CGRect {inkFrame ?? frame}
     var value:String {kind == .formula ? latex : text}
     var showCheck:Bool { !note.isEmpty }

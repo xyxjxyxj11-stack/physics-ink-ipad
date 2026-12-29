@@ -1,7 +1,12 @@
 import AppKit
 import CoreText
 
-// Mark composed of the two italic glyphs used throughout the notebook.
+// Resolve the reviewed OFL asset directly. No installed font may replace it.
+let asset=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("物理板书.swiftpm/Assets/Web/LibreBaskerville-Italic.ttf")
+let source=CGFont(CGDataProvider(url:asset as CFURL)!)!
+precondition(source.postScriptName as String? == "LibreBaskerville-Italic")
+let font=CTFontCreateWithGraphicsFont(source,720,nil,nil)
 let n=1024
 let box=CGRect(x:0,y:0,width:n,height:n)
 let cs=CGColorSpace(name:CGColorSpace.sRGB)!
@@ -18,7 +23,6 @@ for i in stride(from:32,through:1024,by:96) {
 }
 ctx.strokePath()
 func letter(_ s:String,_ x:CGFloat,_ y:CGFloat,_ h:CGFloat,_ color:CGColor) {
-    let font=CTFontCreateWithName("Baskerville-Italic" as CFString,720,nil)
     var ch=s.utf16.first!,glyph:CGGlyph=0
     CTFontGetGlyphsForCharacters(font,&ch,&glyph,1)
     let path=CTFontCreatePathForGlyph(font,glyph,nil)!

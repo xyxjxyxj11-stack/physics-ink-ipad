@@ -73,17 +73,17 @@ extension Paper {
         let scripts = layer.sublayers!.first as! CAShapeLayer
         try check(!paper.showsScriptGuides && scripts.isHidden, "script cues default off")
         paper.showsScriptGuides = true
-        var corners = [CGPoint]()
+        var corners = [CGPoint](), closes = 0
         scripts.path?.applyWithBlock { item in
-            corners.append(item.pointee.points[0])
+            if item.pointee.type == .closeSubpath { closes += 1 }
+            else { corners.append(item.pointee.points[0]) }
         }
         let cells = Int(paper.size.width/52) * Int(paper.size.height/52)
-        try check(!scripts.isHidden && scripts.frame == guides.bounds && corners.count == 6*cells &&
-                  corners[0] == CGPoint(x:0.66*52.0, y:0.40*52.0) &&
-                  corners[3] == CGPoint(x:0.66*52.0, y:0.60*52.0) &&
-                  corners[1].y < corners[0].y && corners[4].y > corners[3].y &&
-                  corners[2].x > corners[1].x && corners[5].x > corners[4].x,
-                  "paired upper and lower script corners in complete cells only")
+        try check(!scripts.isHidden && scripts.frame == guides.bounds && corners.count == 8*cells &&
+                  closes == 2*cells && corners[0] == CGPoint(x:0.632*52.0,y:0.041*52.0) &&
+                  corners[4] == CGPoint(x:0.632*52.0,y:0.625*52.0) &&
+                  corners[2].y < corners[4].y && corners[2].x > corners[0].x && corners[6].y < 52,
+                  "paired closed right-hand script squares cover complete cells only")
         let before = projected(52,52).x - projected(0,52).x
         scroll.setZoomScale(scroll.minimumZoomScale * 1.8, animated: false)
         scroll.layoutIfNeeded()
@@ -111,6 +111,11 @@ extension Paper {
         paper.canvas.drawing = original
         paper.canvasViewDrawingDidChange(paper.canvas)
         let source = try paper.snapshot()
+        let bitmap = paper.inkImage(scale: 2304/max(paper.size.width,paper.size.height),drawing: original).cgImage!
+        let reference = try Gray(image: bitmap)
+        let mismatch = zip(source.pixels,reference.pixels).filter { $0 != $1 }.count
+        try check(source.width==reference.width && source.height==reference.height && mismatch==0,
+                  "black ink fast path matches full raster at every pixel (\(mismatch) differences)")
         let printed = UIGraphicsPDFRenderer(bounds: paper.rect).pdfData { ctx in
             ctx.beginPage()
             ctx.cgContext.setFillColor(UIColor.black.cgColor)

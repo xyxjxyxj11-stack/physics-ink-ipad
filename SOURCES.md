@@ -9,5 +9,22 @@
 ## 离线资源
 
 - [PP-FormulaNet_plus-S Core ML](https://huggingface.co/bitsbyteslab/PP-FormulaNet_plus-S-CoreML) 和 [PP-OCRv6 small Core ML](https://huggingface.co/QuincySx/pp-ocrv6-small-coreml) 的原项目为 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)。随附 Apache 2.0 许可及文本模型声明，见 [Text](物理板书.swiftpm/Assets/Text)。版本和校验规则见 [模型准备脚本](tools/model_assets.py)。
-- [KaTeX](https://github.com/KaTeX/KaTeX) 用于本地排版，版本 0.19.4。中文默认回退字体为 [志莽行](https://github.com/google/fonts/tree/main/ofl/zhimangxing)。许可见 [Licenses](物理板书.swiftpm/Assets/Licenses)。
-- 英文排版使用设备提供的 Baskerville Italic。应用可读取用户有权使用的王羲之行书字体文件。仓库不包含该商业字体，也不附带 Apple 系统字体文件。
+- [KaTeX](https://github.com/KaTeX/KaTeX) 0.19.4 用于本地排版。[程序的 MIT 许可](物理板书.swiftpm/Assets/Licenses/KaTeX-LICENSE.txt)与[数学字体的 SIL OFL 1.1 声明](物理板书.swiftpm/Assets/Licenses/KaTeX-Fonts-OFL.txt)分别保留。20 个原始 WOFF2 来自同一版本的 npm 发布包。按 12 个字体家族保留文件内部的原始版权、保留名称及许可声明。
+
+## 字体与输出
+
+应用附带的字体采用 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/)。允许随软件分发，需保留字体版权及许可，字体本身不可作为单独商品出售。文档内使用和软件捆绑的具体范围参见 [OFL 官方问答](https://openfontlicense.org/ofl-faq/)。这项许可适用于字体文件，应用代码和识别模型另按各自许可处理。
+
+| 用途 | 来源 |
+| --- | --- |
+| 默认中文 | [志莽行](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/zhimangxing) |
+| 默认英文、图标字形 | [Libre Baskerville Italic](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/librebaskerville) |
+| 古典斜体 | EB Garamond、Cormorant Garamond、Playfair Display |
+| 正体与等宽 | Libre Baskerville、Lora、Atkinson Hyperlegible、IBM Plex Mono |
+| 手写与花体 | Kalam、Caveat、Dancing Script、Allura |
+
+- 中英文共 13 份 TTF，来自固定版本的 [Google Fonts 仓库](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl)。应用内资源文件名取自字体内部的 PostScript 名称。未修改字体数据，原样保留 [各家族的版权及许可文件](物理板书.swiftpm/Assets/Licenses)。[逐份来源与校验值](tools/font_inventory.json)中也记录了原始上游地址和版本。
+- 仓库没有附送 Apple 系统字库或名为王羲之的商业字库。界面可使用系统提供的文字样式。识别器在本机比较笔形时也可使用操作系统已提供的字形。这些系统文件不打入包中。
+- 应用内 **更多 → 更新与反馈 → 离线资源与许可** 可以离线查看声明。脚本构建时，`tools/check_fonts.py` 在编译前和生成实际安装包后各核查一次。Mac 更新工具沿用本机审核过的清单。新增字体时应先独立核实许可，再更新本机清单。直接通过 Xcode 或 Swift 包编译时，需另跑核查脚本。
+- `node tests/font-audit.cjs` 还核对内部名称、许可记录、OS/2 嵌入标记和选择器。文件校验和技术标记只用于核查源文件一致性与限制，不能替代授权。不得随意改写保留字体名、删减声明或改动字库后沿用原名。
+- 本机导入的中文字体须确认有相应许可，应用拒绝嵌入设置受限、缺失或无法识别的文件。个人字体文件不进入可编辑备份。涉及个人字体、未知回退字形或无法核对的嵌套资源时，分享 PDF 会把应用新增的排版层绘制成图像。这不会扩大任何授权范围。导入题纸内原有的字体和内容不会被清理，备份、分享或公开教学使用仍需具备相应权利。

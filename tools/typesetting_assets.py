@@ -1,4 +1,7 @@
-"""Take the MIT-licensed browser distribution and font files only. No install scripts."""
+"""KaTeX program (MIT) and original WOFF2 (SIL OFL 1.1). No install scripts.
+Retain the SFNT notices and license in Assets/Licenses/KaTeX-Fonts-OFL.txt.
+Run tools/check_fonts.py and tests/font-audit.cjs before releasing a new revision.
+"""
 from pathlib import Path
 import hashlib,base64,io,tarfile,subprocess
 root=Path(__file__).resolve().parents[1]/'物理板书.swiftpm/Assets'

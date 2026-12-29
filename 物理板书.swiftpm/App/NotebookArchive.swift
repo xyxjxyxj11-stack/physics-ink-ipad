@@ -86,6 +86,12 @@ enum NotebookArchive {
             if let grid = page.grid {
                 guard (32...96).contains(grid.step), grid.step.truncatingRemainder(dividingBy: 4) == 0 else { throw invalid }
             }
+            if let bands = page.bands, !bands.isEmpty {
+                guard let grid = page.grid, grid.enabled else { throw invalid }
+                let w: CGFloat = page.source == nil && page.portrait == true ? 834 : 1194
+                let h: CGFloat = page.source == nil && page.portrait != true ? 834 : 1194
+                guard FormulaBand.mapping(bands, cols: Int(w/grid.step), rows: Int(h/grid.step)) != nil else { throw invalid }
+            }
         }
         var total = marker.count + 4 + bytes + trailerSize
         var names = Set<String>(), sources = Set<UUID>()
@@ -257,6 +263,10 @@ enum NotebookArchive {
                 guard (1...100_000).contains(box.width), (1...100_000).contains(box.height) else { throw invalid }
                 let ratio = page.rotationAngle % 180 == 0 ? box.width / box.height : box.height / box.width
                 guard (0.15...6).contains(ratio) else { throw invalid }
+                if let bands=leaf.bands, !bands.isEmpty {
+                    guard let grid=leaf.grid, FormulaBand.mapping(bands,cols:Int(1194 * min(1,ratio)/grid.step),
+                        rows:Int(1194 * min(1,1/ratio)/grid.step)) != nil else {throw invalid}
+                }
             }
         case .drawing:
             let drawing = try PKDrawing(data: Data(contentsOf: url, options: .mappedIfSafe))

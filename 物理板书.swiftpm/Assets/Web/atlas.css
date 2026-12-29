@@ -1,3 +1,4 @@
+@font-face {font-family:EnglishNote;src:url('LibreBaskerville-Italic.ttf') format('truetype');font-style:italic;font-weight:400}
 :root { color-scheme:light; --pine:#0b584f; --ink:#172b38; --muted:#526568; }
 * { box-sizing:border-box; }
 body { margin:0; color:var(--ink); font: -apple-system-body; font-family:-apple-system,system-ui,sans-serif; background:transparent; -webkit-text-size-adjust:100%; }
@@ -11,7 +12,7 @@ section:first-child h2 { margin-top:14px; }
 .card:active { background:#edf9f5; border-color:#78aa9e; }
 .card:focus-visible { outline:3px solid var(--pine); }
 .title { font-size:16px; font-weight:600; line-height:1.35; overflow-wrap:anywhere; }
-.english { font:italic 17px/1.2 Baskerville,serif; color:var(--muted); overflow-wrap:anywhere; }
+.english { font:italic 17px/1.2 EnglishNote,serif; color:var(--muted); overflow-wrap:anywhere; }
 .eq { display:flex; align-items:center; width:100%; min-height:61px; flex:1; overflow:auto; padding:10px 0; line-height:1.4; font-size:20px; }
 .eq > span { flex:none; display:block; margin:auto; }
 .eq .katex-display { margin:0; }

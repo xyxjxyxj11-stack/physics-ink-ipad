@@ -75,40 +75,92 @@ struct BoardHome:View {
     @State private var goodnotes=false
     @State private var demo=false
     @State private var importing=false
+    @State private var fontRightsConfirmed=false
     @State private var kind=ImportWhat.pdf
     @State private var share:ExportFile?
     @State private var position=ScreenPosition()
+    private func sidebar(_ document:PaperDocument,compact:Bool)->some View {
+        DocumentSidebar(document:document,tab:$model.documentTab) { page,area in
+            paper.jump(in:document.id,page:page,area:area)
+            if compact {model.browsingPDF=false}
+        } close:{
+            model.browsingPDF=false
+        }.id(document.id)
+    }
+    private var sheetSurface:some View {
+        ZStack {
+            Color.mist
+            PaperView(paper:paper)
+            if !paper.hasInk && !paper.isPDF && paper.count==1 && paper.bands.isEmpty && paper.placement==nil {
+                VStack(spacing:12) {
+                    Image(systemName:"pencil.and.scribble").font(.system(size:31,weight:.light))
+                    Text(model.pencilOnly ? "用 Apple Pencil 直接写":"用手指或 Apple Pencil 直接写").font(.headline.weight(.medium))
+                    Text(paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后在原处排版，双指缩放").font(.subheadline)
+                }.foregroundStyle(Color.ink.opacity(0.38)).allowsHitTesting(false)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+    @ViewBuilder private func indicator(width: CGFloat) -> some View {
+        if let placement=paper.placement {
+            Button("取消"){paper.cancelPlacement()}.frame(minWidth:44,minHeight:44)
+            switch placement {
+            case .add(let value):
+                Text(width>590 ? "点空白起点，向右放置 \(value.roles.count) 格\(value.kind.title)" : "点起点 · \(value.roles.count) 格")
+                    .font(.footnote.weight(.medium)).lineLimit(1).foregroundStyle(Color.pine)
+            case .remove:
+                Text(width>590 ? "点要移除的空公式格，撤销可恢复":"点空公式格").font(.footnote).lineLimit(1)
+            }
+        } else if model.lasso {
+            Button("完成"){model.select(.writing)}.fontWeight(.semibold).frame(minWidth:44,minHeight:44)
+            Text(paper.lassoNotice ?? (width>590 ? "圈选原笔迹并拖动，完成后显示排版" : "圈选拖动")).font(.footnote).lineLimit(1)
+        } else {
+            if model.checking {ProgressView().controlSize(.small)}
+            else if width>455 {Image(systemName:model.raw ? "pencil.and.outline":"checkmark.circle").foregroundStyle(Color.pine)}
+            if width>390 {
+                Text(model.raw ? "原笔迹":model.status).lineLimit(1).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
     private var board:some View {
         GeometryReader { proxy in
             let wide=proxy.size.width>1080
             let regular=proxy.size.width>865
+            let compact=proxy.size.width<760
             VStack(spacing:0){
-                HStack(spacing:4) {
+                HStack(spacing:proxy.size.width<=354 ? 0:4) {
                     if wide {
                         HStack(spacing:9){
-                            Text("v₀").font(.custom("Baskerville-Italic",size:31)).foregroundStyle(Color.pine)
+                            Text("v₀").font(.custom(Assets.latinPostScript,size:28)).foregroundStyle(Color.pine)
                             Text("物理板书").font(.headline.weight(.semibold))
                         }.padding(.trailing,12)
                     }
-                    RoundTool(name:"书写",symbol:"pencil.tip",selected:!model.eraser && !model.marker){model.select(.writing)}
+                    RoundTool(name:"书写",symbol:"pencil.tip",selected:!model.eraser && !model.marker && !model.lasso){model.select(.writing)}
                     RoundTool(name:"记号笔",symbol:"highlighter",selected:model.marker){model.select(.marker)}
                     ToneButton(paper:paper,model:model)
                     RoundTool(name:"橡皮",symbol:"eraser",selected:model.eraser){model.select(.eraser)}
-                    if proxy.size.width>410 {Divider().frame(height:22).padding(.horizontal,4)}
-                    RoundTool(name:"撤销",symbol:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo).opacity(paper.canUndo ? 1:0.3)
-                    if proxy.size.width>490 {
+                    RoundTool(name:"套索",symbol:"lasso",selected:model.lasso){model.select(model.lasso ? .writing:.lasso)}
+                    if proxy.size.width>442 {Divider().frame(height:22).padding(.horizontal,4)}
+                    if proxy.size.width>394 {
+                        RoundTool(name:"撤销",symbol:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo).opacity(paper.canUndo ? 1:0.3)
+                    }
+                    if proxy.size.width>539 {
                         RoundTool(name:"重做",symbol:"arrow.uturn.forward"){paper.redo()}.disabled(!paper.canRedo).opacity(paper.canRedo ? 1:0.3)
                     }
                     Spacer(minLength:0)
-                    if proxy.size.width>354 {GridButton(model:model,paper:paper,title:proxy.size.width>700)}
+                    GridButton(model:model,paper:paper,title:proxy.size.width>740)
                     if regular {
-                        Picker("显示方式",selection:$model.raw) {
+                        Picker("显示方式",selection:Binding(get:{model.raw || model.lasso},set:{
+                            if model.lasso {model.select(.writing)}
+                            model.raw=$0
+                        })) {
                             Text("自动排版").tag(false)
                             Text("原笔迹").tag(true)
                         }.pickerStyle(.segmented).frame(width:195)
                         Spacer(minLength:0)
-                    } else if proxy.size.width>415 {
-                        RoundTool(name:model.raw ? "显示排版":"显示原笔迹",symbol:model.raw ? "textformat":"pencil.and.outline",selected:model.raw){model.raw.toggle()}
+                    } else if proxy.size.width>463 {
+                        RoundTool(name:model.raw || model.lasso ? "显示排版":"显示原笔迹",symbol:model.raw || model.lasso ? "textformat":"pencil.and.outline",selected:model.raw || model.lasso){
+                            if model.lasso {model.select(.writing);model.raw=false} else {model.raw.toggle()}
+                        }
                     }
                     if regular {
                         Button {review=true} label:{
@@ -119,18 +171,21 @@ struct BoardHome:View {
                     if proxy.size.width>990 {
                         RoundTool(name:"爱德思公式库",symbol:"function"){formulas=true}
                     }
-                    if proxy.size.width>580 {
+                    if proxy.size.width>630 {
                         RoundTool(name:"导出本页 PDF",symbol:"square.and.arrow.up"){export()}.disabled(model.pending)
                     }
                     Menu {
-                        if proxy.size.width<=354 {
+                        if proxy.size.width<=394 {
+                            Button("撤销",systemImage:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo)
+                        }
+                        if proxy.size.width<=394 {
                             Button("方格与识别",systemImage:"square.grid.3x3"){smallGrid=true}
                         }
                         Button("爱德思物理公式库",systemImage:"function"){formulas=true}
                         Button("导入 PDF 题纸",systemImage:"doc.badge.plus"){pick(.pdf)}
                         Button("新建空白页",systemImage:"plus"){paper.addPage()}
                         Button("导出本页 PDF",systemImage:"square.and.arrow.up"){export()}.disabled(model.pending)
-                        if proxy.size.width<=415 {
+                        if proxy.size.width<=463 {
                             Button(model.raw ? "显示排版":"显示原笔迹",systemImage:"textformat"){model.raw.toggle()}
                         }
                         if !regular {
@@ -152,25 +207,39 @@ struct BoardHome:View {
                     .accessibilityLabel("更多")
                 }.foregroundStyle(Color.ink).padding(.horizontal,regular ? 14:4).frame(height:60)
                 Divider()
-                ZStack {
-                    Color.mist
-                    PaperView(paper:paper)
-                    if !paper.hasInk && !paper.isPDF && paper.count==1 {
-                        VStack(spacing:12) {
-                            Image(systemName:"pencil.and.scribble").font(.system(size:31,weight:.light))
-                            Text(model.pencilOnly ? "用 Apple Pencil 直接写":"用手指或 Apple Pencil 直接写").font(.headline.weight(.medium))
-                            Text(paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后在原处排版，双指缩放").font(.subheadline)
-                        }.foregroundStyle(Color.ink.opacity(0.38)).allowsHitTesting(false)
+                if model.controlsExpanded {
+                    RecognitionStrip(model:model,paper:paper,width:proxy.size.width)
+                    Divider()
+                }
+                HStack(spacing:0) {
+                    if model.browsingPDF,!compact,let doc=paper.document {
+                        sidebar(doc,compact:false).frame(width:min(320,proxy.size.width*0.35))
+                        Divider()
                     }
+                    sheetSurface
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .overlay(alignment:.leading) {
+                    if model.browsingPDF,compact,let doc=paper.document {
+                        ZStack(alignment:.leading) {
+                            Color.black.opacity(0.13).onTapGesture {model.browsingPDF=false}
+                            sidebar(doc,compact:true).frame(width:min(314,proxy.size.width-36))
+                        }
+                    }
+                }
                 Divider()
                 HStack(spacing:5) {
-                    if model.checking {ProgressView().controlSize(.small)}
-                    else {Image(systemName:model.raw ? "pencil.and.outline":"checkmark.circle").foregroundStyle(Color.pine)}
-                    Text(model.raw ? "原笔迹":model.status).lineLimit(1).font(.footnote).foregroundStyle(.secondary)
+                    if paper.document != nil {
+                        Button {model.browsingPDF.toggle()} label:{
+                            HStack(spacing:6) {
+                                Image(systemName:"sidebar.left")
+                                if proxy.size.width>560 {Text("PDF 浏览").font(.subheadline.weight(.medium))}
+                            }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44)
+                        }.accessibilityLabel(model.browsingPDF ? "收起 PDF 浏览":"浏览 PDF 缩略图、章节和段落")
+                    }
+                    indicator(width:proxy.size.width)
                     Spacer(minLength:0)
                     if wide {
-                        Text(model.fontLabel+"  ·  Baskerville Italic").lineLimit(1).font(.footnote).foregroundStyle(.secondary)
+                        Text(model.fontLabel+"  ·  "+model.englishFace.title).lineLimit(1).font(.footnote).foregroundStyle(.secondary)
                         Spacer(minLength:0)
                     }
                     Button {paper.go(paper.index-1)}label:{Image(systemName:"chevron.left").frame(width:36,height:42)}.disabled(paper.index<=0).accessibilityLabel("上一页")
@@ -199,6 +268,7 @@ struct BoardHome:View {
             }
         }
         .onAppear{updates.activate(true);model.connect()}
+        .onChange(of:paper.document?.id){_,_ in model.documentTab = .thumbnails}
         .onChange(of:phase){_,next in
             if next != .active {model.inactive()}
             let idle = next == .background && archiveWork==nil && model.quickEdit==nil &&
@@ -208,7 +278,9 @@ struct BoardHome:View {
         .sheet(isPresented:$support){SupportPanel(updates:updates)}
         .sheet(isPresented:$smallGrid){GridOptions(model:model,paper:paper)}
         .sheet(isPresented:$formulas){FormulaBrowser(items:EquationBook.shared.entries)}
-        .sheet(isPresented:$prefs) { Preferences(model:model){pick(.font)} }
+        .sheet(isPresented:$prefs) { Preferences(model:model){ confirmed in
+            if confirmed {fontRightsConfirmed=true;pick(.font)}
+        } }
         .sheet(isPresented:$review) {ReviewList(model:model)}
         .sheet(item:$model.quickEdit){ chosen in
             NavigationStack {
@@ -231,11 +303,12 @@ struct BoardHome:View {
         }
     }
     private func handleImport(_ result:Result<URL,Error>){
+        defer {fontRightsConfirmed=false}
         do {
             let url=try result.get()
             switch kind {
             case .pdf:model.acceptPDF(url)
-            case .font:model.importFont(url)
+            case .font:model.importFont(url,rightsConfirmed:fontRightsConfirmed)
             case .archive:archive(url)
             }
         } catch {

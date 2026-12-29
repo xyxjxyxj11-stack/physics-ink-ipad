@@ -1,11 +1,13 @@
-"""Pack unaltered crops from tests/board-grid.swift as an offline, interactive comparison.
+"""Pack native PencilKit PDF crops as a standalone offline comparison.
 First run zsh tools/board-grid-probe.zsh --regular --proof.
-Run python3 tests/ui-layout.py before packing to include native layout captures.
+Also run zsh tools/science-board-probe.zsh --proof and repeat with --lasso.
+Run python3 tests/ui-layout.py for native captures. Requires pdftoppm.
 """
 from pathlib import Path
 import base64
 import json
 import struct
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 labels = [
@@ -16,30 +18,54 @@ labels = [
     ('removed', '只擦上标', '擦掉上标 2 的全部原笔画后，只留下原位置的 v 和下标 0。', 80, 86),
     ('marker', '只留记号笔', '移除书写笔迹后，纸面只保留黄色标记。', 80, 86),
 ]
+science = [
+    ('science','积分','∫ 的右上写上限 1，右下写下限 0。下一格给 x 加平方，最后两格分开写 d 和 x。',34,28,244,100),
+    ('science','微分和偏微分','上行是 dx，下行是 ∂x。微分符号和变量各占一格，排版后靠近。',34,446,140,188),
+    ('science','化学式','H 右下角的 2 表示原子个数，O 在相邻主格里。元素符号用正体。',34,238,140,96),
+    ('science','核衰变','元素左侧上格写质量数，下格写原子序数。U、Th 和 He 各占一个元素格。',32,338,456,104),
+    ('science-lasso','套索移动后','向右移动两格、向下移动一格。拖动后，积分号、上下限、变量和微分保持原配色。',135,82,252,86),
+]
 scenes=[]
-for name,title,caption,x,y in labels:
+for name,title,caption,x,y,*size in science + labels:
     item = dict(title=title,caption=caption,x=x,y=y)
     for side in ('raw','clean'):
-        p = ROOT/'tmp/grid-proof'/(name+'-'+side+'.png')
-        png = p.read_bytes()
+        if size:
+            pdf = ROOT/'tmp/science-proof'/(name+'-'+side+'.pdf')
+            png = subprocess.check_output(['pdftoppm','-f','1','-l','1','-singlefile','-r','216',
+                '-x',str(x*3),'-y',str(y*3),'-W',str(size[0]*3),'-H',str(size[1]*3),'-png',pdf])
+        else:
+            png = (ROOT/'tmp/grid-proof'/(name+'-'+side+'.png')).read_bytes()
         assert png[:8]==b'\x89PNG\r\n\x1a\n'
         w,h = struct.unpack('>II',png[16:24])
         if side=='raw':
             item.update(w=w//3,h=h//3)
         assert (w,h)==(item['w']*3,item['h']*3)
+        assert not size or size==[item['w'],item['h']]
         item[side] = 'data:image/png;base64,'+base64.b64encode(png).decode('ascii')
     scenes.append(item)
 screens=[]
 for filename,title,caption in [
-    ('board-1194','横屏','书写、记号笔、选色和橡皮在左侧，公式库、分享和更多在右侧。'),
+    ('english-integral','英文和 ∫','点开顶部方格按钮，勾选英文和 ∫，再点纸上的一格。只有选中的格子显示积分号和上下限。'),
+    ('expanded','展开开关','中文、英文、公式和 ∫ 可以组合。再点一次方格按钮即可收起这一排。'),
+    ('science-guides','落笔前','浅色框提示下笔的位置。空着的格子不会生成公式，格线和提示不会导出。'),
+    ('science','排版后','同一页写积分、角标、化学式、核衰变、微分和偏微分。'),
+    ('choices-integral','积分模板','选好被积式格数和微分变量，点选起点，再在纸面落笔。'),
+    ('choices-decay','衰变模板','左上质量数，左下原子序数。反应箭头和加号也有各自的位置。'),
+    ('science-lasso','套索','套索模式先露出原笔迹。圈选后拖动，完成时恢复排版。'),
+    ('pdf-thumbnails','缩略图','从左侧浏览整份 PDF。没有文字层的扫描页也可以按图翻页。'),
+    ('pdf-chapters','章节','沿 PDF 自带的目录跳转。没有目录时不会猜测章节。'),
+    ('pdf-paragraphs','段落','本机读取当前页的文字层。点一段回到它在题纸上的位置。'),
+    ('pdf-focus','定位原文','选择段落后定位到原文，手写批注随纸面一起缩放。'),
+    ('board-1194','横屏','书写、记号笔、选色、橡皮和套索集中在工具栏。'),
     ('portrait','竖屏','竖屏新建的空白页会使用竖版纸张。已经写过的纸张保持原方向。'),
-    ('board-320','窄分屏','更多工具收入右上角的菜单。双指放大纸面后，可以继续按格书写。'),
-    ('blank','新建页','第一笔前可设置格距，也可以切换到无格模式写分式。')
+    ('switches-320','窄分屏','极窄分屏中四个开关保持同排。用双指放大纸面，可以继续按格书写。'),
+    ('pdf-narrow','窄屏 PDF','窄屏时侧栏浮在页面上方，选好位置就收起。'),
+    ('blank','新建页','第一笔前可设置格距，也可以切换到无格模式写分式。'),
+    ('choices-fonts-A','古典斜体','在「更多 → 书写与字体 → 英文」点选 A 至 D。默认使用 Libre Baskerville Italic。'),
+    ('choices-fonts-G','正体与等宽','E 至 H 适合正文与逐格书写。G 便于区分大写 I、小写 l、数字 1 和 0。'),
+    ('choices-fonts-K','手写与花体','I、J 有手写感。K、L 在无格英文词里更连贯。更换英文不改变数学公式和中文。')
 ]:
     file=ROOT/'tmp/ui-layout'/(filename+'.png')
-    if not file.exists():
-        screens=[]
-        break
     png=file.read_bytes()
     assert png.startswith(b'\x89PNG\r\n\x1a\n')
     screens.append(dict(title=title,caption=caption,uri='data:image/png;base64,'+base64.b64encode(png).decode('ascii')))
@@ -58,7 +84,7 @@ header,.identity,.bar,nav,footer,.tools,figcaption{display:flex;align-items:cent
 header,.bar,footer{justify-content:space-between}
 header{padding-bottom:18px;border-bottom:1px solid #d6dfd9}
 .identity{gap:10px;font-size:18px;font-weight:660}
-.mark{background:#07574f;color:white;border-radius:12px;display:inline-grid;place-items:center;width:40px;height:40px;font:italic 28px Baskerville,Georgia,serif}
+.mark{background:#07574f;color:white;border-radius:12px;display:inline-grid;place-items:center;width:40px;height:40px;font:italic 28px ui-serif,serif}
 .mark sub{font-size:53%;font-style:normal}
 small,footer{font-size:13px;color:#58706d;line-height:1.6}
 h1{font-weight:650;letter-spacing:-.03em;font-size:clamp(24px,3.2vw,34px);margin:24px 0 12px}
@@ -66,6 +92,8 @@ button{color:#335450;font:inherit;cursor:pointer;touch-action:manipulation}
 button:focus-visible{outline:3px solid #cf9145;outline-offset:3px}
 nav,.choices{display:flex;gap:6px;flex-wrap:wrap}
 nav button,.choices button,#swap{background:none;border:1px solid transparent;border-radius:9px;font-size:15px;padding:9px 13px;min-height:44px}
+@media(min-width:981px){nav button{padding-inline:7px}.choices{display:grid;grid-template-columns:repeat(8,1fr)}.choices button{padding-inline:3px}}
+@media(min-width:681px) and (max-width:980px){nav,.choices{display:grid;grid-template-columns:repeat(6,1fr)}nav button,.choices button{padding-inline:3px}}
 nav button[aria-pressed=true],.choices button[aria-pressed=true]{background:var(--pine);color:white}
 nav button:hover:not([aria-pressed=true]),.choices button:hover:not([aria-pressed=true]){background:#e4ece9}
 #swap{border-color:#c1d3ca;color:var(--pine);background:white}
@@ -81,7 +109,7 @@ figure{margin:0;background:white;border:1px solid #dbe3de;border-radius:16px;min
 figcaption{height:54px;padding:0 21px;gap:10px;font-weight:560;color:#4a5f5b;background:#fbfcfb;border-bottom:1px solid #ecf0eb}
 figcaption span{font:600 12px ui-monospace,monospace;letter-spacing:.08em}
 figure+figure figcaption{background:#e4f1eb;color:var(--pine)}
-.view{height:clamp(256px,49vh,480px);display:grid;place-items:center;padding:0 10px}
+.view{height:clamp(238px,40vh,392px);display:grid;place-items:center;padding:0 10px}
 svg{display:block;height:100%;width:100%;min-width:0;min-height:0;max-height:clamp(256px,49vh,480px)}
 .grid{visibility:hidden}
 body.lines .grid{visibility:visible}
@@ -91,6 +119,7 @@ footer span:last-child{white-space:nowrap}
  main{padding-top:18px}header{padding-bottom:12px}h1{margin-top:18px}
  nav button{padding:7px 10px;font-size:14px}
  .frames{gap:8px}.view{padding:0;height:clamp(210px,56vw,360px)}svg{max-height:clamp(210px,56vw,360px)}
+ .frames.long{grid-template-columns:1fr}.frames.long .view{padding:0 7px;height:clamp(96px,36vw,210px)}
  figcaption{height:44px;font-size:14px;gap:6px;padding:0 12px}.tools{align-items:center}p,small,footer{font-size:12px}
  footer{flex-wrap:wrap}#guide{padding:7px 9px}footer span:last-child{display:none}
 }
@@ -107,11 +136,11 @@ footer span:last-child{white-space:nowrap}
 <figure><figcaption><span>01</span>原笔迹</figcaption><div class="view" id="raw"></div></figure>
 <figure><figcaption><span>02</span>停笔后</figcaption><div class="view" id="clean"></div></figure>
 </div>
-<footer><span>左、右均取自应用的 PDF 导出。模拟笔迹在 Mac 上使用 PencilKit 测试，格线仅供对位。</span><span>交互对照 · 不接收书写</span></footer>
+<footer><span>两图均取自应用导出的 PDF。模拟笔迹在 Mac 上用 PencilKit 测试，格线仅供对位。</span><span>交互对照 · 不接收书写</span></footer>
 </section>
 <section id="native" hidden>
-<h1>书写界面</h1>
-<div class="choices" role="group" aria-label="选择界面尺寸"></div>
+<h1>书写与阅读</h1>
+<div class="choices" role="group" aria-label="选择应用界面"></div>
 <p aria-live="polite"></p>
 <img alt="物理板书界面">
 <small>同一套界面在 Mac Catalyst 上运行的静态截图，使用模拟笔迹。实际 iPad 系统控件可能略有差异。</small>
@@ -120,6 +149,7 @@ footer span:last-child{white-space:nowrap}
 const scenes=__SCENES__,nav=document.querySelector("nav"),guide=document.querySelector("#guide");
 function choose(i){
  const s=scenes[i];
+ document.querySelector(".frames").classList.toggle("long",s.w>1.75*s.h);
  [...nav.children].forEach((button,n)=>button.setAttribute('aria-pressed',i===n));
  document.getElementById("caption").textContent=s.caption;
  for(const id of ["raw","clean"]){

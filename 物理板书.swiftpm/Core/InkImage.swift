@@ -42,6 +42,35 @@ struct Gray: Sendable {
             g.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
         }
     }
+    /// For PencilKit's black-only, transparent snapshot the coverage channel
+    /// already contains the grayscale information. Other sources (PDFs,
+    /// screenshots, opaque images or wide color) keep the full conversion.
+    init(blackInk image:CGImage) throws {
+        let first = image.alphaInfo == .premultipliedFirst || image.alphaInfo == .first
+        let order = image.bitmapInfo.intersection(.byteOrderMask)
+        guard image.bitsPerComponent==8,image.bitsPerPixel==32,
+              max(image.width,image.height)<=2304,image.bytesPerRow>=4*image.width,
+              first || image.alphaInfo == .premultipliedLast || image.alphaInfo == .last,
+              order == .byteOrder32Little || order == .byteOrder32Big || order.isEmpty,
+              let data=image.dataProvider?.data,CFDataGetLength(data)>=image.bytesPerRow*image.height,
+              let raw=CFDataGetBytePtr(data) else {
+            try self.init(image:image)
+            return
+        }
+        let w=image.width,h=image.height,stride=image.bytesPerRow
+        let alpha = first == (order == .byteOrder32Little) ? 3:0
+        self.init(w,h)
+        withExtendedLifetime(data) {
+            pixels.withUnsafeMutableBufferPointer { output in
+                guard let pixels=output.baseAddress else {return}
+                for y in 0..<h {
+                    let src=raw.advanced(by:y*stride+alpha)
+                    let dst=pixels.advanced(by:y*w)
+                    for x in 0..<w {dst[x] = 255 &- src[4*x]}
+                }
+            }
+        }
+    }
     static func decode(_ data: Data) throws -> Gray {
         guard let s=CGImageSourceCreateWithData(data as CFData,nil),
               let i=CGImageSourceCreateThumbnailAtIndex(s,0,[
@@ -92,14 +121,30 @@ struct Gray: Sendable {
     func inkBox(_ region: Box? = nil, below: UInt8 = 198) -> Box? {
         let z=(region ?? bounds).shared(bounds)
         guard z.area>0 else {return nil}
-        var lx=z.r, rx=z.l, ty=z.b, by=z.t
-        for y in z.t..<z.b {
-            let i=y*width
-            for x in z.l..<z.r where pixels[i+x] < below {
-                lx=min(lx,x);rx=max(rx,x+1);ty=min(ty,y);by=y+1
+        return pixels.withUnsafeBytes { raw -> Box? in
+            var lx=z.r, rx=z.l, ty=z.b, by=z.t
+            let stride=width
+            for y in z.t..<z.b {
+                let i=y*stride
+                var x=z.l
+                // Empty space is by far the common case on a writing page.
+                // Never read across a row or over the end of a subregion.
+                while x+16<=z.r {
+                    let block=raw.loadUnaligned(fromByteOffset:i+x,as:SIMD16<UInt8>.self)
+                    if block.min()<below {
+                        for j in 0..<16 where block[j]<below {
+                            lx=min(lx,x+j);rx=max(rx,x+j+1);ty=min(ty,y);by=y+1
+                        }
+                    }
+                    x+=16
+                }
+                while x<z.r {
+                    if raw[i+x]<below {lx=min(lx,x);rx=max(rx,x+1);ty=min(ty,y);by=y+1}
+                    x+=1
+                }
             }
+            return rx>lx ? Box(lx,ty,rx,by) : nil
         }
-        return rx>lx ? Box(lx,ty,rx,by) : nil
     }
     /// Invert dark paper, whiten faint rulings, keep sharp edges of small indices.
     func normalized(cleanPaper: Bool = true) -> Gray {

@@ -1,0 +1,13 @@
+/* Load only the selected local face. The italic files already carry their own slant. */
+@font-face{font-family:NoteA;src:url('LibreBaskerville-Italic.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteB;src:url('EBGaramond-Italic.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteC;src:url('CormorantGaramond-LightItalic.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteD;src:url('PlayfairDisplay-Italic.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteE;src:url('LibreBaskerville-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteF;src:url('Lora-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteG;src:url('AtkinsonHyperlegible-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteH;src:url('IBMPlexMono-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteI;src:url('Kalam-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteJ;src:url('Caveat-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteK;src:url('DancingScript-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}
+@font-face{font-family:NoteL;src:url('Allura-Regular.ttf') format('truetype');font-style:normal;font-weight:400;font-display:block}

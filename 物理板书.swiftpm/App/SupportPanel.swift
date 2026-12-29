@@ -68,7 +68,7 @@ struct SupportPanel:View {
             Form {
                 Section {
                     HStack(spacing:16) {
-                        Text("v₀").font(.custom("Baskerville-Italic",size:38)).foregroundStyle(.white)
+                        Text("v₀").font(.custom(Assets.latinPostScript,size:36)).foregroundStyle(.white)
                             .frame(width:64,height:64).background(Color.pine,in:RoundedRectangle(cornerRadius:16))
                         VStack(alignment:.leading,spacing:4){
                             Text("物理板书").font(.headline)
@@ -177,9 +177,11 @@ private struct WritingGuide:View {
             Section("方格笔记"){
                 Text("一格一个字，从左到右或从上到下书写。斜排或穿过格线的部分会保留手写。格线只在书写时辅助定位。")
                 Text("主符号稍靠左。把 2 写在右上，把 0 写在右下，就能排出 v₀²。已经排好的格子也能补角标。")
-                Text("写 ν、ρ、ω 时可在方格菜单选「希腊」。写完切回「自动」。手指点排好的字可核对或替换。")
+                Text("点九宫格可展开中文、英文、公式和 ∫。开 ∫ 后，点空格放一个积分号，右上写上限、右下写下限。需要微分或化学式时点「模板」。")
+                Text("写 ν、ρ、ω 时可在「方格」里勾选「优先识别希腊字母」。写完后关闭。手指点排好的字可核对或替换。")
             }
             Section("上课时"){
+                Text("在「书写与字体 → 英文」中可以换字形。只勾英文时，单个字母也按英文字体排。公式格仍用数学字体。")
                 Text("记号笔可以在字上标重点。去掉最后一笔时，对应符号才会消失。选择「原笔迹」可对照还没擦掉的笔画。")
                 Text("较长的分式和推导可以用无格页。在新空白页写第一笔前关闭「按格识别」。")
             }
@@ -207,8 +209,9 @@ private struct LicensesView:View {
     var body:some View {
         List {
             Text("公式参考 Pearson Edexcel IAL Physics 2018 Issue 3 和 WPH15/01 公式表。题名及检索词独立整理。其他课程与课堂延伸另列。本应用与考试局无隶属关系。")
-            Text("文字识别采用 PP-OCRv6，公式识别采用 PP-FormulaNet Plus-S，均以 Core ML 运行。英文使用设备上的 Baskerville Italic。中文备用字体为志莽行。")
-            ForEach(["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt","Licenses/KaTeX-LICENSE.txt","Licenses/ZhiMangXing-OFL.txt"],id:\.self){ item in
+            Text("文字识别采用 PP-OCRv6，公式识别采用 PP-FormulaNet Plus-S，均以 Core ML 运行。KaTeX 排版程序使用 MIT 许可。")
+            Text("志莽行、12 款英文字体和 KaTeX 数学字体均随附 SIL 开放字体许可 1.1。个人导入的字体与原始 PDF 中的字体适用各自许可。分享前请确认使用范围。")
+            ForEach(notices,id:\.self){ item in
                 NavigationLink {
                     ScrollView {
                         Text((try? String(contentsOf:Assets.root.appendingPathComponent(item),encoding:.utf8)) ?? "许可文件暂时不可用。")
@@ -217,5 +220,9 @@ private struct LicensesView:View {
                 } label:{Text(URL(fileURLWithPath:item).lastPathComponent)}
             }
         }.navigationTitle("离线资源与许可")
+    }
+    private var notices:[String] {
+        ["Licenses/ZhiMangXing-OFL.txt","Licenses/KaTeX-Fonts-OFL.txt","Licenses/KaTeX-LICENSE.txt"] +
+        NoteFace.licenses.map{"Licenses/"+$0} + ["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt"]
     }
 }

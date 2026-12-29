@@ -29,10 +29,10 @@ with tempfile.TemporaryDirectory(prefix='InkUI-') as folder:
     subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
         '-module-name','BoardUI','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
         '-I',support/'usr/include','-F',support/'System/Library/Frameworks','-L',support/'usr/lib',
-        '-o',exe,*files,'tests/ui-layout.swift'],check=True)
+        '-o',exe,*files,'tests/science-fixture.swift','tests/ui-document.swift','tests/ui-layout.swift'],check=True)
     env=dict(os.environ,TMPDIR=str(tmp)+'/',HOME=str(tmp),CFFIXED_USER_HOME=str(tmp),TEST_DIR=str(tmp))
-    res=subprocess.run([exe],env=env,timeout=75)
+    res=subprocess.run([exe],env=env,timeout=180)
     if res.returncode:sys.exit(res.returncode)
     images=sorted(tmp.glob('*.png'))
-    if len(images)!=14:raise RuntimeError('Incomplete native scene captures')
+    if len(images)!=36:raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
     for image in images:shutil.copyfile(image,out/image.name)

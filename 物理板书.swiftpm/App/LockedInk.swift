@@ -128,6 +128,40 @@ struct LockedInk {
         current.removeAll()
         collect(old)
     }
+    /// Move a locked glyph only if all of its source strokes went with it.
+    /// A partly selected letter keeps its surviving ink in the old cell.
+    mutating func move(_ strokes:[PKStroke],by delta:CGPoint,grid:CellGrid) {
+        let paths=Set(strokes.map(InkBinding.Source.init))
+        guard !paths.isEmpty else {return}
+        let dx=delta.x/grid.size.width,dy=delta.y/grid.size.height
+        let stationary=current.filter{!$0.paths.isSubset(of:paths)}
+        var reunited=Set<UUID>()
+        for i in current.indices where current[i].paths.isSubset(of:paths) {
+            var v=current[i].fragment
+            let ink=v.originalFrame.offsetBy(dx:dx,dy:dy)
+            if let cell=v.cell {
+                let dest=CellAddress(row:cell.at.row+Int((delta.y/grid.step).rounded()),
+                                     col:cell.at.col+Int((delta.x/grid.step).rounded()))
+                guard (0..<grid.cols).contains(dest.col),(0..<grid.rows).contains(dest.row) else {continue}
+                v.cell=CellMark(at:dest,slot:cell.slot)
+                v.frame=grid.frame(dest,slot:cell.slot)
+            } else {v.frame=v.frame.offsetBy(dx:dx,dy:dy)}
+            v.inkFrame=ink
+            // Undoing a move that split a multi-stroke character can return
+            // a newly recognized individual stroke to its original owner.
+            // Restore only the original binding, never both at the same slot.
+            if stationary.contains(where:{ prior in
+                guard !prior.paths.isDisjoint(with:current[i].paths) else {return false}
+                if let a=prior.fragment.cell,let b=v.cell {
+                    return a.at==b.at && (a.slot==b.slot || a.slot == .whole || b.slot == .whole)
+                }
+                return prior.fragment.originalFrame.intersects(ink)
+            }) {reunited.insert(v.id)}
+            current[i].fragment=v
+            changed=true
+        }
+        if !reunited.isEmpty {current.removeAll{reunited.contains($0.fragment.id)}}
+    }
     static func pixelBox(_ rect:CGRect,in page:Gray)->Box {
         let scaled=rect.applying(.init(scaleX:CGFloat(page.width),y:CGFloat(page.height)))
         return page.bounds.shared(Box(Int(scaled.minX.rounded()),Int(scaled.minY.rounded()),
@@ -158,13 +192,30 @@ struct LockedInk {
         }) {keep.append(r)}
         current=keep
         var fresh=page
-        for v in current {
-            let box=page.bounds.shared(Self.pixelBox(v.fragment.originalFrame,in:page).expanded(1,1))
-            guard box.area>0 else {continue}
+        func hide(_ area:CGRect) {
+            let box=page.bounds.shared(Self.pixelBox(area,in:page).expanded(1,1))
+            guard box.area>0 else {return}
             let stride=page.width
             fresh.pixels.withUnsafeMutableBufferPointer { pixels in
                 for y in box.t..<box.b {
                     pixels.baseAddress!.advanced(by:y*stride+box.l).update(repeating:255,count:box.width)
+                }
+            }
+        }
+        for v in current {
+            let original=v.fragment.originalFrame
+            hide(original)
+            // A lasso can detach one stroke from a locked character. Keep it
+            // visible as raw ink, but don't manufacture a second character
+            // while the rest of its original owner still survives.
+            if v.paths.count>1 {
+                for source in v.paths where !strokes.touches(source,original) {
+                    for area in strokes.areas[source] ?? [] {
+                        let isolated = !strokes.areas.contains { key,other in
+                            !v.paths.contains(key) && other.contains(where:{$0.intersects(area)})
+                        }
+                        if isolated {hide(area)}
+                    }
                 }
             }
         }

@@ -19,7 +19,7 @@ struct ToneButton:View {
                 HStack(spacing:2){
                     ForEach(palette){ item in
                         Button {
-                            if model.eraser {model.select(.writing)}
+                            if model.eraser || model.lasso {model.select(.writing)}
                             paper.choose(item);show=false
                         } label:{
                             Circle().fill(Color(uiColor:item.color))
@@ -38,28 +38,92 @@ struct ToneButton:View {
     }
 }
 
-struct GridButton:View {
-    @ObservedObject var model:BoardSession
-    @ObservedObject var paper:Paper
-    @State private var showing=false
-    let title:Bool
-    var body:some View {
-        Button {showing.toggle()} label:{
-            HStack(spacing:6) {
-                Image(systemName:"square.grid.3x3").font(.system(size:19,weight:.medium))
+struct GridButton: View {
+    @ObservedObject var model: BoardSession
+    @ObservedObject var paper: Paper
+    let title: Bool
+    private var summary: String {
+        if !paper.usesGrid { return "纸张" }
+        if model.formulaEnabled { return model.cellMode == .greek ? "希腊" : "公式" }
+        return model.cellMode == .auto ? "中英" : model.cellMode.label
+    }
+    var body: some View {
+        Button { model.controlsExpanded.toggle() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "square.grid.3x3").font(.system(size: 18, weight: .medium))
                 if title {
-                    Text(paper.usesGrid ? model.cellMode.label:"纸张").font(.subheadline.weight(.medium))
-                    Image(systemName:"chevron.down").font(.caption2.bold())
+                    Text(summary).font(.subheadline.weight(.medium))
+                    Image(systemName: model.controlsExpanded ? "chevron.up" : "chevron.down").font(.caption2.bold())
                 }
             }
-            .foregroundStyle(paper.usesGrid ? Color.pine:Color.ink)
-            .padding(.horizontal,title ? 9:0).frame(minWidth:44,minHeight:44)
-            .background(paper.usesGrid && title ? Color.pine.opacity(0.075):.clear,in:Capsule())
-        }.accessibilityLabel("方格与识别").accessibilityValue(paper.usesGrid ? model.cellMode.label:"无格")
-        .popover(isPresented:$showing,arrowEdge:.top) {
-            GridOptions(model:model,paper:paper)
-                .frame(idealWidth:374,idealHeight:495).presentationCompactAdaptation(.popover)
-        }
+            .foregroundStyle(model.controlsExpanded ? Color.white : Color.pine)
+            .padding(.horizontal, title ? 10 : 0).frame(minWidth: 44, minHeight: 44)
+            .background(model.controlsExpanded ? Color.pine : (title ? Color.pine.opacity(0.075) : .clear), in: Capsule())
+        }.accessibilityLabel(model.controlsExpanded ? "收起识别开关" : "展开识别开关").accessibilityValue(summary)
+    }
+}
+
+/// The only extra toolbar is opt-in. The checkboxes also fit in compact
+/// split view, with templates and paper settings one tap away.
+struct RecognitionStrip: View {
+    @ObservedObject var model: BoardSession
+    @ObservedObject var paper: Paper
+    let width: CGFloat
+    @State private var choosing = false
+    @State private var settings = false
+    @State private var template = FormulaBand.Kind.math
+    @State private var variable = FormulaBand.Variable.x
+    @State private var lengths = [FormulaBand.Kind:Int]()
+    private var narrow: Bool { width < 495 }
+    private func check(_ title: String, value: Bool, action: BoardSession.RecognitionSwitch) -> some View {
+        Button { model.toggle(action) } label: {
+            HStack(spacing: narrow ? 2 : 6) {
+                Image(systemName: value ? "checkmark.square.fill" : "square")
+                    .font(.system(size: narrow ? 14:17,weight:.medium))
+                Text(title).font(action == .integral ? .system(size:24,design:.serif) :
+                    .system(size:narrow ? 13:15,weight:.medium)).lineLimit(1).minimumScaleFactor(0.76)
+            }
+            .frame(minWidth:44,maxWidth:narrow ? 59:94,minHeight:44)
+            .foregroundStyle(value ? Color.pine : Color.ink.opacity(0.68))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(action == .integral ? "积分号" : title)
+            .accessibilityValue(value ? "已勾选":"未勾选")
+            .accessibilityAddTraits(value ? .isSelected:[])
+    }
+    var body: some View {
+        HStack(spacing: narrow ? 0:6) {
+            if width>825 {
+                Text("识别").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.trailing,10)
+            }
+            check("中文",value:model.chineseEnabled,action:.chinese)
+            check("英文",value:model.englishEnabled,action:.english)
+            check("公式",value:model.formulaEnabled,action:.formula)
+            check("∫",value:paper.integralEnabled,action:.integral)
+            if !narrow {Divider().frame(height:19)}
+            Button {choosing=true} label:{
+                HStack(spacing:5) {
+                    Text("x²").font(.custom(Assets.latinPostScript,size:21))
+                    if width>610 {Text("模板").font(.subheadline.weight(.medium))}
+                }.fixedSize().padding(.horizontal,narrow ? 0:7).frame(minWidth:44,minHeight:44)
+            }.accessibilityLabel("公式、化学和核衰变模板")
+                .popover(isPresented:$choosing,arrowEdge:.top) {
+                    FormulaOptions(paper:paper,model:model,kind:$template,variable:$variable,lengths:$lengths)
+                        .frame(idealWidth:386,idealHeight:600).presentationCompactAdaptation(.popover)
+                }
+            Button {settings=true} label:{
+                HStack(spacing:5) {
+                    Image(systemName:"slider.horizontal.3").font(.system(size:18))
+                    if width>680 {Text("方格").font(.subheadline.weight(.medium))}
+                }.fixedSize().padding(.horizontal,narrow ? 0:7).frame(minWidth:44,minHeight:44)
+            }.accessibilityLabel("方格和希腊字母设置")
+                .popover(isPresented:$settings,arrowEdge:.top) {
+                    GridOptions(model:model,paper:paper).frame(idealWidth:374,idealHeight:474)
+                        .presentationCompactAdaptation(.popover)
+                }
+        }.frame(maxWidth:.infinity,minHeight:50).foregroundStyle(Color.pine)
+            .background(Color.pine.opacity(0.025))
     }
 }
 
@@ -73,7 +137,7 @@ struct GridOptions:View {
         case .physics:return "一格一个主符号。指数写右上，下标写右下，可以稍后补。"
         case .greek:return "优先识别希腊字母。写完后切回自动，避免把 v 当作 ν。"
         case .chinese:return "一格一个汉字。适合写“一、二、十”等容易看成运算符的字。"
-        case .english:return "逐格写英文字母。英文采用 Baskerville Italic。"
+        case .english:return "逐格写英文字母。当前英文使用 "+model.englishFace.title+"。"
         }
     }
     var body:some View {
@@ -85,9 +149,7 @@ struct GridOptions:View {
                     Button("完成"){dismiss()}.fontWeight(.semibold)
                 }
                 if paper.usesGrid {
-                    Picker("识别偏好",selection:$model.cellMode) {
-                        ForEach(CellMode.allCases){m in Text(m.label).tag(m)}
-                    }.pickerStyle(.segmented)
+                    Toggle("优先识别希腊字母",isOn:Binding(get:{model.cellMode == .greek},set:{model.preferGreek($0)}))
                     HStack(spacing:14) {
                         ScriptSample()
                         Text(modeInfo).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -95,7 +157,7 @@ struct GridOptions:View {
                     Toggle("显示浅色格线",isOn:Binding(get:{paper.gridVisible},set:{paper.configureGrid(visible:$0)}))
                     Text("隐藏后仍按格识别。格线不会导出。").font(.footnote).foregroundStyle(.secondary)
                     Divider()
-                    if !paper.hasInk {
+                    if paper.canChangeGrid {
                         HStack {
                             Text("方格大小")
                             Slider(value:Binding(get:{Double(paper.gridStep)},set:{paper.configureGrid(step:CGFloat($0))}),in:32...96,step:4)
@@ -112,7 +174,7 @@ struct GridOptions:View {
                     Button {paper.zoom(by:1.25)}label:{Image(systemName:"plus").frame(width:44,height:44)}
                         .accessibilityLabel("放大纸面")
                 }
-                if paper.hasInk {
+                if !paper.canChangeGrid {
                     Text("双指可以一起缩放纸张和笔迹。新建空白页时可以重新选择格距。")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
@@ -137,9 +199,9 @@ private struct ScriptSample:View {
                     p.addLine(to:CGPoint(x:78,y:y==0 ? 31:47))
                 }
             }.stroke(.secondary.opacity(0.28),lineWidth:0.7)
-            Text("v").font(.custom("Baskerville-Italic",size:51)).position(x:29,y:37)
-            Text("2").font(.custom("Baskerville",size:22)).position(x:64,y:15)
-            Text("0").font(.custom("Baskerville",size:22)).position(x:64,y:62)
+            Text("v").font(.custom(Assets.latinPostScript,size:48)).position(x:29,y:37)
+            Text("2").font(.system(size:22,design:.serif)).position(x:64,y:15)
+            Text("0").font(.system(size:22,design:.serif)).position(x:64,y:62)
         }.frame(width:78,height:78).foregroundStyle(Color.pine).background(Color.pine.opacity(0.025))
          .accessibilityElement(children:.ignore).accessibilityLabel("示例。v 在主格，右上角写二，右下角写零。")
     }

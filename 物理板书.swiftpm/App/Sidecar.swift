@@ -66,7 +66,11 @@ import UniformTypeIdentifiers
         else { throw InkError.problem("这页暂时没有排版内容。") }
         let data = UIGraphicsPDFRenderer(bounds:frame).pdfData { ctx in
             ctx.beginPage()
-            Self.draw(original,in:frame,items:result.items,layer:layer,context:ctx.cgContext)
+            if PDFSheet.canEmbed(layer,personal:result.personalTypeface) {
+                Self.draw(original,in:frame,items:result.items,layer:layer,context:ctx.cgContext)
+            } else {
+                composed.draw(in:frame)
+            }
         }
         return try ExportFile(data:data,name:"物理板书 · 排版稿")
     }
@@ -123,6 +127,7 @@ import UniformTypeIdentifiers
                 try Task.checkCancellation()
                 var rendered: RenderResult?
                 if recognized.rows.joined().contains(where:{$0.kind != .ink}) {
+                    renderer.english=NoteFace.named(UserDefaults.standard.string(forKey:"englishNoteFace"))
                     rendered = try await renderer.render(recognized,size:CGSize(width:image.width,height:image.height))
                 }
                 try Task.checkCancellation()

@@ -3,6 +3,8 @@
 *.mil -text
 *.woff2 binary
 *.ttf binary
+# Preserve upstream license files verbatim, including their original line endings.
+**/Assets/Licenses/* -text whitespace=-trailing-space,-blank-at-eof
 *.png binary
 *.swift text eol=lf
 *.sh text eol=lf

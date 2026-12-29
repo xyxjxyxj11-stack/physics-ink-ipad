@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
 mkdir -p tmp/work
+python3 tools/check_fonts.py 物理板书.swiftpm
 if [[ ! -f LocalSigning.xcconfig ]]; then touch LocalSigning.xcconfig; fi
 target='generic/platform=iOS'
 typeset -a cfg
@@ -24,5 +25,6 @@ xcodebuild -project PhysicsInk.xcodeproj -scheme PhysicsInk -configuration Relea
    grep -E 'error:|BUILD FAILED|[Ee]rror [Dd]omain|failed to|^xcodebuild:|Ineligible destinations' tmp/work/build.log | cut -c1-380 | tail -25
    exit 1
  }
+python3 tools/check_fonts.py tmp/derived/Build/Products/Release-iphoneos/PhysicsInk.app
 echo "构建完成"
 du -sh tmp/derived/Build/Products/Release-iphoneos/PhysicsInk.app

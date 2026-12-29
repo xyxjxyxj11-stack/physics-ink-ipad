@@ -207,6 +207,11 @@ struct GridReader {
         return (.formula,selected,ambiguous ? "核对符号和大小写":"")
     }
     private func read(_ g:Gray,mode:CellMode,script:Bool,tall:Bool,prior:Reading?=nil)throws->Answer? {
+        // In a math cell, choose() gives a clear operator precedence over
+        // both models. Resolve that same case before doing two predictions.
+        if !script,mode.math,let b=g.inkBox(below:185),let op=Self.operatorSign(g,b) {
+            return (.formula,op,"")
+        }
         let ocr=try prior ?? words.read(g)
         if !script && mode == .auto && ocr.value.count==1 && ocr.value.hasHan &&
             !"一二十口工人入大于了米又丁八日中".contains(ocr.value) && ocr.score>0.64 {
@@ -217,13 +222,18 @@ struct GridReader {
     }
     func parse(_ page:Gray,grid:CellGrid,mode:CellMode,locked:Set<CellMark>,assist:Bool) throws -> InkPage {
         let scan=grid.scan(page,fixed:locked)
-        let hints=try GridWords.hints(page,tiles:Array(scan.tiles.prefix(180)),reader:words,mode:mode)
-        let relations=Set(scan.tiles.filter { Self.operatorSign(page,$0.ink)=="=" }.map{$0.at.row})
+        let grid=grid.resolving(scan.tiles,on:page,mathOnly:mode.math)
+        let ordinary=scan.tiles.filter{grid.role($0.at)==nil}
+        let hints=try GridWords.hints(page,tiles:scan.tiles.prefix(180).filter{grid.role($0.at)==nil},reader:words,mode:mode)
+        let relations=Set(ordinary.filter { Self.operatorSign(page,$0.ink)=="=" }.map{$0.at.row})
         var list=[Fragment](),skipped=scan.skipped
         for tile in scan.tiles.prefix(180) {
             try Task.checkCancellation()
             let out:[Fragment]=try autoreleasepool {
-                let contextual:CellMode = mode == .auto && relations.contains(tile.at.row) ? .physics : mode
+                let role=grid.role(tile.at)
+                let contextual:CellMode
+                if let role {contextual = role == .math && mode == .greek ? .greek:.physics}
+                else {contextual = mode == .auto && relations.contains(tile.at.row) ? .physics:mode}
                 var samples=grid.samples(tile,on:page,mode:contextual)
                 let hint=hints[tile.at]
                 if hint != nil {samples=[CellGrid.Sample(slot:.whole,box:tile.ink)]}
@@ -246,8 +256,10 @@ struct GridReader {
                     let symbolMode=sample.slot == .base && (contextual == .auto || (replacingBase && contextual != .greek))
                     let type:CellMode=script || symbolMode ? .physics:contextual
                     let answer:Answer?
-                    if let hint {answer=(.text,hint,"")}
-                    else {answer=try read(crop,mode:type,script:script,tall:b.height*100>=tile.box.height*58,prior:initial)}
+                    let tall=b.height*100>=tile.box.height*58
+                    if let role {answer=try scientific(crop,role:role,slot:sample.slot,mode:type,tall:tall)}
+                    else if let hint {answer=(.text,hint,"")}
+                    else {answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)}
                     let kind=answer?.kind ?? .ink
                     let value=answer?.value ?? ""
                     let slot:CellSlot = sample.slot == .whole && kind == .formula ? .base:sample.slot
@@ -256,12 +268,16 @@ struct GridReader {
                     let mark=CellMark(at:tile.at,slot:slot)
                     parts.append(Fragment(kind:kind,text:kind == .text ? value:"",latex:kind == .formula ? value:"",
                         note:answer?.note ?? "此格未辨清，留原笔迹",source:crop.png() ?? Data(),
-                        frame:frame,cell:mark,inkFrame:box))
+                        frame:frame,cell:mark,inkFrame:box,role:role))
                 }
-                if assist && mode != .greek,let j=parts.firstIndex(where:{$0.cell?.slot == .base && $0.kind == .formula}),
+                if assist && contextual != .greek && (role==nil || role == .math),let j=parts.firstIndex(where:{$0.cell?.slot == .base && $0.kind == .formula}),
                    parts.contains(where:{$0.cell?.slot == .upper && $0.latex=="2"}) {
                     let v=parts[j].latex
-                    if (v=="X" || v == #"\times"#) && parts[j].originalFrame.height*grid.size.height < 0.59*grid.step {
+                    var capital=false
+                    if role == .math && v=="X",let b=samples.first(where:{$0.slot == .base})?.box {
+                        capital=GreekSymbols.distinctShape(page,b,"Xx")=="X"
+                    }
+                    if !capital && (v=="X" || v == #"\times"#) && parts[j].originalFrame.height*grid.size.height < 0.59*grid.step {
                         parts[j].latex="x";parts[j].note="核对 x 或 X 的平方"
                     }
                     let frame=parts[j].originalFrame
@@ -284,7 +300,21 @@ struct GridReader {
         }
         var result=InkPage.gridded(list,skipped:skipped,truncated:scan.tiles.count>180)
         if assist && mode != .english && mode != .chinese && mode != .greek {
-            for i in result.rows.indices {improve(&result.rows[i],grid:grid)}
+            for i in result.rows.indices {
+                // A band must neither enter nor suppress a neighbouring
+                // ordinary relation. Keep the catalogue on its own side.
+                let row=result.rows[i]
+                var start=0
+                for j in 0...row.count {
+                    if j<row.count,let mark=row[j].cell,grid.role(mark.at)==nil {continue}
+                    if j-start>=4 {
+                        var region=Array(row[start..<j])
+                        improve(&region,grid:grid)
+                        result.rows[i].replaceSubrange(start..<j,with:region)
+                    }
+                    start=j+1
+                }
+            }
         }
         return result
     }

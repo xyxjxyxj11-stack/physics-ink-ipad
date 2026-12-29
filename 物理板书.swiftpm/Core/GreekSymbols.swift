@@ -147,7 +147,7 @@ enum GreekSymbols {
     // A focused second reading for characters that lose their case or
     // alphabet in an isolated cell. Use only fonts already on the device.
     private static let pairs:[(String,Shape)] = {
-        let symbols=Set("0OoΟοκΚΦφϕΠπuUvVsSνυ".map(String.init))
+        let symbols=Set("0OoΟοκΚΦφϕΠπuUvVsSνυxXyYzZ".map(String.init))
         var shapes=bank.filter{symbols.contains($0.0)}
         for name in ["Baskerville-Italic","HelveticaNeue","Palatino-Italic","Georgia-Italic","STIXGeneral-Italic"] {
             let font=CTFontCreateWithName(name as CFString,74,nil)

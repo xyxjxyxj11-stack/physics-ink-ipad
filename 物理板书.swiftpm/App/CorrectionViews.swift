@@ -2,7 +2,9 @@ import SwiftUI
 
 struct Preferences:View {
     @ObservedObject var model:BoardSession
-    var importFont:()->Void
+    var importFont:(Bool)->Void
+    @State private var confirmRights=false
+    @State private var confirmRemove=false
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
@@ -17,13 +19,38 @@ struct Preferences:View {
                     Toggle("爱德思公式辅助校正",isOn:$model.assist)
                 } footer:{Text("随笔迹比对 IAL 公式与常用写法，帮助区分速度 v、电压 V 和下标。可能影响含义的改动会标记供核对。")}
                 Section {
-                    LabeledContent("中文",value:model.fontLabel)
-                    LabeledContent("英文"){Text("Baskerville Italic").font(.custom("Baskerville-Italic",size:22))}
+                    LabeledContent("中文行书",value:model.fontLabel)
+                    NavigationLink {
+                        EnglishChoices(model:model)
+                    } label:{
+                        LabeledContent("英文"){
+                            Text(model.englishFace.title).foregroundStyle(Color.pine).lineLimit(1).minimumScaleFactor(0.74)
+                        }
+                    }
                     LabeledContent("物理公式",value:"KaTeX 数学字体")
-                    Button("导入本地中文字体",systemImage:"textformat"){dismiss();Task {try? await Task.sleep(nanoseconds:440_000_000);importFont()}}
-                } footer:{Text("有获授权的王羲之行书 TTF 或 OTF 时，可在这里导入。字体只保存在本机应用内，缺字自动回退。")}
+                    Button("导入已授权的中文字体",systemImage:"textformat"){confirmRights=true}
+                        .alert("确认字体使用范围",isPresented:$confirmRights){
+                            Button("我有授权，选择文件"){
+                                dismiss()
+                                Task {try? await Task.sleep(nanoseconds:440_000_000);importFont(true)}
+                            }
+                            Button("取消",role:.cancel){}
+                        } message:{
+                            Text("请确认许可覆盖在本应用中加载字体、排版和导出文档。用于授课、公开分享或商业用途时，也需有相应授权。仅安装或购买字体并不能说明获准全部用途。")
+                        }
+                    if model.renderer.hasPersonalFont {
+                        Button("恢复内置志莽行"){confirmRemove=true}
+                            .alert("移除应用中的字体副本？",isPresented:$confirmRemove){
+                                Button("恢复志莽行",role:.destructive){model.removePersonalFont()}
+                                Button("取消",role:.cancel){}
+                            } message:{Text("保留你选取的原文件和所有笔迹。排版将使用默认行书。")}
+                    }
+                } header:{Text("免费默认字体")}
+                footer:{Text("志莽行和 12 款英文字体均可免费离线使用。个人字体文件不会进入笔记备份，导出时会把使用个人字体的排版层转为图像。")}
                 Section("上课时使用"){
                     Text("每格只写一个字或主符号。右上放指数，右下放下标。擦掉最后一笔才会删除对应的字或角标。")
+                    Text("点顶部方格按钮，勾选中文、英文、公式或 ∫。只开 ∫ 时点纸面放一个积分号格。完整积分、微分、化学式和核衰变在“模板”中。提示不会导出。")
+                    Text("用套索圈选原笔迹并拖动，点“完成”回到排版。")
                     Text("记号笔只作标注。书写和记号笔的颜色分别保存。")
                     Text("用 Apple Pencil 写完后，手指点一下排版结果就能改字、改角标或保留原笔迹。开启手指书写时，从顶部“校对”进入。")
                     Text("在“更多”中导入 PDF 题纸。书写时只识别新写的笔迹，题目和原图保持原样。选“原笔迹”可以随时对照。")
