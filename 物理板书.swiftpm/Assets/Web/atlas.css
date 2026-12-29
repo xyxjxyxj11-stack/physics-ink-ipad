@@ -1,0 +1,23 @@
+:root { color-scheme:light; --pine:#0b584f; --ink:#172b38; --muted:#526568; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); font: -apple-system-body; font-family:-apple-system,system-ui,sans-serif; background:transparent; -webkit-text-size-adjust:100%; }
+main { padding:0 16px 38px; }
+h2 { display:flex; align-items:center; gap:9px; margin:20px 1px 9px; color:var(--ink); font-size:15px; line-height:1.35; font-weight:600; }
+section:first-child h2 { margin-top:14px; }
+.unit { font:600 12px/1.2 ui-monospace,monospace; color:var(--pine); background:#d7e9e3; padding:4px 7px; border-radius:6px; }
+.count { font:500 13px/1 -apple-system,sans-serif; color:var(--muted); margin-left:auto; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(285px,100%),1fr)); gap:11px; }
+.card { display:flex; flex-direction:column; box-sizing:border-box; min-width:0; width:100%; align-items:stretch; padding:14px 15px 12px; gap:5px; text-align:left; font-family:inherit; color:inherit; appearance:none; -webkit-appearance:none; -webkit-tap-highlight-color:transparent; background:#fff; border:1px solid #dbe4e1; border-radius:15px; box-shadow:0 1px 2px #123a3005; cursor:pointer; touch-action:manipulation; }
+.card:active { background:#edf9f5; border-color:#78aa9e; }
+.card:focus-visible { outline:3px solid var(--pine); }
+.title { font-size:16px; font-weight:600; line-height:1.35; overflow-wrap:anywhere; }
+.english { font:italic 17px/1.2 Baskerville,serif; color:var(--muted); overflow-wrap:anywhere; }
+.eq { display:flex; align-items:center; width:100%; min-height:61px; flex:1; overflow:auto; padding:10px 0; line-height:1.4; font-size:20px; }
+.eq > span { flex:none; display:block; margin:auto; }
+.eq .katex-display { margin:0; }
+.eq .katex { font-size:1.12em; }
+.eq.plain { font:14px/1.45 ui-monospace,monospace; overflow-wrap:anywhere; white-space:normal; }
+.meta { display:flex; justify-content:space-between; gap:7px; align-items:center; color:var(--muted); font:13px/1.35 -apple-system,sans-serif; }
+.topic { min-width:0; overflow-wrap:anywhere; }
+.action { color:var(--pine); font-weight:600; flex:none; }
+@media(max-width:389px){main{padding-left:11px;padding-right:11px}.card{padding:12px 13px}.grid{gap:9px}}

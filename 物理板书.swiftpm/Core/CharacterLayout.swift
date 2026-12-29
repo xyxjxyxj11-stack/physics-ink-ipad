@@ -1,0 +1,95 @@
+import Foundation
+
+/// Locate valleys between glyphs on the original page. Pixel coordinates are
+/// never rotated and no recognized position is inferred from page orientation.
+enum CharacterLayout {
+    static func cells(_ g:Gray, _ box:Box, count:Int, vertical:Bool)->[Box] {
+        guard count>=2,count<=64,box.width>0,box.height>0 else {return []}
+        let start=vertical ? box.t:box.l, length=vertical ? box.height:box.width
+        let span=vertical ? box.width:box.height
+        let pitch=Double(length)/Double(count)
+        guard pitch>5 else {return []}
+        var density=[Int](repeating:0,count:length)
+        for y in box.t..<box.b {
+            let offset=y*g.width
+            for x in box.l..<box.r where g.pixels[offset+x]<185 {
+                density[(vertical ? y:x)-start]+=1
+            }
+        }
+        var breaks=[0]
+        for i in 1..<count {
+            let ideal=Double(i)*pitch
+            let lo=max((breaks.last ?? 0)+max(3,Int(pitch*0.47)),Int(ideal-pitch*0.32))
+            let hi=min(length-2,Int(ideal+pitch*0.32))
+            guard lo<=hi else {return []}
+            var best=Double.greatestFiniteMagnitude,edge=lo
+            for j in lo...hi {
+                let densityCost=Double(2*density[j]+density[j-1]+density[j+1])/Double(span*4)
+                let posCost=abs(Double(j)-ideal)/pitch
+                let cost=densityCost+0.19*posCost
+                if cost<best {edge=j;best=cost}
+            }
+            guard density[edge]*10<=max(span*3,30) else {return []}
+            breaks.append(edge)
+        }
+        breaks.append(length)
+        var tiles=[Box]()
+        for i in 0..<count {
+            let p=start+breaks[i],q=start+breaks[i+1]
+            let region=vertical ? Box(box.l,p,box.r,q):Box(p,box.t,q,box.b)
+            guard let ink=g.inkBox(region,below:185),ink.area>5 else {return []}
+            tiles.append(region)
+        }
+        return tiles
+    }
+
+    /// Build a horizontal recognition-only strip from top-to-bottom glyphs.
+    /// This never becomes the output frame.
+    static func columnStrips(_ g:Gray,_ box:Box) throws -> [(Int,Gray)] {
+        let ratio=Double(box.height)/Double(max(box.width,1))
+        guard ratio>=1.48,ratio<28,box.width>=12 else {return []}
+        let n=max(2,Int(ratio.rounded()))
+        var samples=[(Int,Gray)]()
+        for count in [n,n-1,n+1] where count>=2 && count<=24 {
+            let shape=ratio/Double(count)
+            guard shape>0.66,shape<1.48 else {continue}
+            let tiles=cells(g,box,count:count,vertical:true)
+            if tiles.count != count {continue}
+            var strip=Gray(count*54+6,60),valid=true
+            for (k,tile) in tiles.enumerated() {
+                guard let ink=g.inkBox(tile,below:185),ink.height>=max(3,Int(Double(tile.height)*0.22)),
+                    ink.width>=max(3,Int(Double(tile.width)*0.22)) else {valid=false;break}
+                let f=48.0/Double(max(ink.width,ink.height))
+                let w=max(1,Int(Double(ink.width)*f)),h=max(1,Int(Double(ink.height)*f))
+                let crop=try g.crop(ink).resized(w,h)
+                let a=k*54+(54-w)/2+3,b=(60-h)/2
+                for y in 0..<h {for x in 0..<w {
+                    strip.pixels[(y+b)*strip.width+a+x]=crop.pixels[y*w+x]
+                }}
+            }
+            if valid {samples.append((count,strip))}
+        }
+        return samples
+    }
+    static func glyphs(_ f:Fragment,on page:Gray)->[Fragment] {
+        let vertical=f.vertical==true
+        guard f.kind == .text, (2...42).contains(f.text.count),
+              (vertical || f.text.allSatisfy({String($0).hasHan})) else {return [f]}
+        let logical=f.frame.applying(.init(scaleX:CGFloat(page.width),y:CGFloat(page.height)))
+        let box=page.bounds.shared(Box(Int(logical.minX.rounded()),Int(logical.minY.rounded()),
+                                       Int(logical.maxX.rounded()),Int(logical.maxY.rounded())))
+        let array=Array(f.text)
+        let tiles=cells(page,box,count:array.count,vertical:vertical)
+        guard tiles.count==array.count else {return [f]}
+        var result=[Fragment]()
+        for (ch,cell) in zip(array,tiles) {
+            guard let tight=page.inkBox(cell,below:193) else {return [f]}
+            var part=f;part.id=UUID()
+            part.text=String(ch);part.vertical=nil
+            part.frame=cell.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
+            part.source=page.crop(tight,margin:max(2,min(tight.width,tight.height)/9)).png() ?? Data()
+            result.append(part)
+        }
+        return result
+    }
+}

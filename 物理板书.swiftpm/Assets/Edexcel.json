@@ -1,0 +1,1956 @@
+[
+ {
+  "id": "U1-01",
+  "unit": "U1",
+  "topic": "匀加速运动",
+  "zh": "平均速度求位移",
+  "en": "SUVAT displacement from mean velocity",
+  "tex": "s=\\frac{(u+v)t}{2}",
+  "aliases": [
+   "s=\\frac{u+v}{2}t",
+   "s=\\frac{1}{2}(u+v)t"
+  ]
+ },
+ {
+  "id": "U1-02",
+  "unit": "U1",
+  "topic": "匀加速运动",
+  "zh": "速度与时间",
+  "en": "SUVAT final velocity",
+  "tex": "v=u+at",
+  "aliases": [
+   "v=v_{0}+at"
+  ]
+ },
+ {
+  "id": "U1-03",
+  "unit": "U1",
+  "topic": "匀加速运动",
+  "zh": "位移与时间",
+  "en": "SUVAT displacement and time",
+  "tex": "s=ut+\\frac{1}{2}at^{2}",
+  "aliases": [
+   "s=v_{0}t+\\frac{1}{2}at^{2}",
+   "x=x_{0}+v_{0}t+\\frac{1}{2}at^{2}"
+  ]
+ },
+ {
+  "id": "U1-04",
+  "unit": "U1",
+  "topic": "匀加速运动",
+  "zh": "速度与位移",
+  "en": "SUVAT velocity and displacement",
+  "tex": "v^{2}=u^{2}+2as",
+  "aliases": [
+   "v^{2}=v_{0}^{2}+2as",
+   "v^{2}=v_{0}^{2}+2ax"
+  ]
+ },
+ {
+  "id": "U1-05",
+  "unit": "U1",
+  "topic": "力与动量",
+  "zh": "牛顿第二定律",
+  "en": "Newton's second law resultant force",
+  "tex": "\\sum F=ma",
+  "aliases": [
+   "F=ma",
+   "\\Sigma F=ma",
+   "F_{\\mathrm{net}}=ma"
+  ]
+ },
+ {
+  "id": "U1-06",
+  "unit": "U1",
+  "topic": "力与动量",
+  "zh": "重力场强的定义",
+  "en": "Gravitational field strength",
+  "tex": "g=\\frac{F}{m}",
+  "aliases": []
+ },
+ {
+  "id": "U1-07",
+  "unit": "U1",
+  "topic": "力与动量",
+  "zh": "重力",
+  "en": "Weight",
+  "tex": "W=mg",
+  "aliases": []
+ },
+ {
+  "id": "U1-08",
+  "unit": "U1",
+  "topic": "力与动量",
+  "zh": "动量",
+  "en": "Momentum",
+  "tex": "p=mv",
+  "aliases": []
+ },
+ {
+  "id": "U1-09",
+  "unit": "U1",
+  "topic": "力与动量",
+  "zh": "力矩与垂直力臂",
+  "en": "Moment of a force",
+  "tex": "M=Fx",
+  "aliases": [
+   "\\tau=Fx",
+   "\\tau=Fd",
+   "M=Fd"
+  ]
+ },
+ {
+  "id": "U1-10",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "沿力方向做功",
+  "en": "Work and displacement",
+  "tex": "\\Delta W=F\\Delta s",
+  "aliases": [
+   "W=Fs",
+   "W=Fd"
+  ]
+ },
+ {
+  "id": "U1-11",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "动能",
+  "en": "Kinetic energy",
+  "tex": "E_{k}=\\frac{1}{2}mv^{2}",
+  "aliases": [
+   "E_{\\mathrm{k}}=\\frac{1}{2}mv^{2}",
+   "\\mathrm{KE}=\\frac{1}{2}mv^{2}",
+   "K=\\frac{1}{2}mv^{2}"
+  ]
+ },
+ {
+  "id": "U1-12",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "重力势能变化",
+  "en": "Gravitational potential energy",
+  "tex": "\\Delta E_{\\mathrm{grav}}=mg\\Delta h",
+  "aliases": [
+   "E_{p}=mgh",
+   "E_{g}=mgh",
+   "\\mathrm{GPE}=mgh",
+   "\\Delta E_{p}=mg\\Delta h",
+   "E_{\\mathrm{grav}}=mgh"
+  ]
+ },
+ {
+  "id": "U1-13",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "能量与平均功率",
+  "en": "Mean power from energy",
+  "tex": "P=\\frac{E}{t}",
+  "aliases": [
+   "P=\\frac{\\Delta E}{\\Delta t}"
+  ]
+ },
+ {
+  "id": "U1-14",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "功与平均功率",
+  "en": "Mean power from work",
+  "tex": "P=\\frac{W}{t}",
+  "aliases": [
+   "P=\\frac{\\Delta W}{\\Delta t}"
+  ]
+ },
+ {
+  "id": "U1-15",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "能量效率（分子为有用输出）",
+  "en": "Efficiency by energy",
+  "tex": "\\eta=\\frac{E_{\\mathrm{useful}}}{E_{\\mathrm{in}}}",
+  "aliases": [
+   "\\eta=\\frac{E_{\\mathrm{out}}}{E_{\\mathrm{in}}}"
+  ]
+ },
+ {
+  "id": "U1-16",
+  "unit": "U1",
+  "topic": "功、能量与功率",
+  "zh": "功率效率（分子为有用输出）",
+  "en": "Efficiency by power",
+  "tex": "\\eta=\\frac{P_{\\mathrm{useful}}}{P_{\\mathrm{in}}}",
+  "aliases": [
+   "\\eta=\\frac{P_{\\mathrm{out}}}{P_{\\mathrm{in}}}"
+  ]
+ },
+ {
+  "id": "U1-17",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "密度",
+  "en": "Density",
+  "tex": "\\rho=\\frac{m}{V}",
+  "aliases": []
+ },
+ {
+  "id": "U1-18",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "斯托克斯阻力",
+  "en": "Stokes drag",
+  "tex": "F=6\\pi\\eta rv",
+  "aliases": [
+   "F_{d}=6\\pi\\eta rv",
+   "F=6\\pi r\\eta v"
+  ]
+ },
+ {
+  "id": "U1-19",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "胡克定律",
+  "en": "Hooke's law",
+  "tex": "\\Delta F=k\\Delta x",
+  "aliases": [
+   "F=kx",
+   "F=k\\Delta x"
+  ]
+ },
+ {
+  "id": "U1-20",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "弹性势能变化",
+  "en": "Elastic strain energy",
+  "tex": "\\Delta E_{\\mathrm{el}}=\\frac{1}{2}F\\Delta x",
+  "aliases": [
+   "E_{\\mathrm{el}}=\\frac{1}{2}Fx"
+  ]
+ },
+ {
+  "id": "U1-21",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "杨氏模量",
+  "en": "Young modulus",
+  "tex": "E=\\frac{\\sigma}{\\varepsilon}",
+  "aliases": [
+   "E=\\frac{\\sigma}{\\epsilon}"
+  ]
+ },
+ {
+  "id": "U1-22",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "拉应力",
+  "en": "Tensile stress",
+  "tex": "\\sigma=\\frac{F}{A}",
+  "aliases": []
+ },
+ {
+  "id": "U1-23",
+  "unit": "U1",
+  "topic": "材料与弹性",
+  "zh": "拉应变",
+  "en": "Tensile strain",
+  "tex": "\\varepsilon=\\frac{\\Delta x}{x}",
+  "aliases": [
+   "\\epsilon=\\frac{\\Delta x}{x}",
+   "\\varepsilon=\\frac{\\Delta l}{l}"
+  ]
+ },
+ {
+  "id": "U2-01",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "波速",
+  "en": "Wave speed",
+  "tex": "v=f\\lambda",
+  "aliases": [
+   "c=f\\lambda",
+   "v=\\lambda f"
+  ]
+ },
+ {
+  "id": "U2-02",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "弦上横波速度",
+  "en": "Transverse wave on a string",
+  "tex": "v=\\sqrt{\\frac{T}{\\mu}}",
+  "aliases": []
+ },
+ {
+  "id": "U2-03",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "辐射强度",
+  "en": "Intensity per area",
+  "tex": "I=\\frac{P}{A}",
+  "aliases": []
+ },
+ {
+  "id": "U2-04",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "折射定律",
+  "en": "Snell's law",
+  "tex": "n_{1}\\sin\\theta_{1}=n_{2}\\sin\\theta_{2}",
+  "aliases": [
+   "n_{1}\\sin i=n_{2}\\sin r"
+  ]
+ },
+ {
+  "id": "U2-05",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "折射率与波速",
+  "en": "Refractive index",
+  "tex": "n=\\frac{c}{v}",
+  "aliases": []
+ },
+ {
+  "id": "U2-06",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "临界角",
+  "en": "Critical angle to air",
+  "tex": "\\sin C=\\frac{1}{n}",
+  "aliases": [
+   "\\sin c=\\frac{1}{n}",
+   "\\sin\\theta_{c}=\\frac{1}{n}"
+  ]
+ },
+ {
+  "id": "U2-07",
+  "unit": "U2",
+  "topic": "波与光学",
+  "zh": "衍射光栅",
+  "en": "Diffraction grating",
+  "tex": "n\\lambda=d\\sin\\theta",
+  "aliases": [
+   "d\\sin\\theta=n\\lambda"
+  ]
+ },
+ {
+  "id": "U2-08",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电势差",
+  "en": "Potential difference",
+  "tex": "V=\\frac{W}{Q}",
+  "aliases": [
+   "V=\\frac{E}{Q}"
+  ]
+ },
+ {
+  "id": "U2-09",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电阻定义",
+  "en": "Resistance",
+  "tex": "R=\\frac{V}{I}",
+  "aliases": [
+   "V=IR"
+  ]
+ },
+ {
+  "id": "U2-10",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电功率与电压电流",
+  "en": "Electrical power",
+  "tex": "P=VI",
+  "aliases": [
+   "P=IV"
+  ]
+ },
+ {
+  "id": "U2-11",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电阻发热功率",
+  "en": "Joule power",
+  "tex": "P=I^{2}R",
+  "aliases": []
+ },
+ {
+  "id": "U2-12",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电压与功率",
+  "en": "Electrical power from voltage",
+  "tex": "P=\\frac{V^{2}}{R}",
+  "aliases": []
+ },
+ {
+  "id": "U2-13",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电功",
+  "en": "Electrical work",
+  "tex": "W=VIt",
+  "aliases": [
+   "E=VIt",
+   "E=IVt"
+  ]
+ },
+ {
+  "id": "U2-14",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电阻率",
+  "en": "Resistivity",
+  "tex": "R=\\frac{\\rho l}{A}",
+  "aliases": [
+   "R=\\frac{\\rho L}{A}",
+   "R=\\frac{\\rho\\ell}{A}"
+  ]
+ },
+ {
+  "id": "U2-15",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "电流定义",
+  "en": "Rate of charge flow",
+  "tex": "I=\\frac{\\Delta Q}{\\Delta t}",
+  "aliases": [
+   "I=\\frac{Q}{t}"
+  ]
+ },
+ {
+  "id": "U2-16",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "载流子漂移",
+  "en": "Drift current",
+  "tex": "I=nqvA",
+  "aliases": [
+   "I=nAvq",
+   "I=nAqv",
+   "I=neAv"
+  ]
+ },
+ {
+  "id": "U2-17",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "串联电阻",
+  "en": "Series resistors",
+  "tex": "R=R_{1}+R_{2}+R_{3}",
+  "aliases": [
+   "R=R_{1}+R_{2}"
+  ]
+ },
+ {
+  "id": "U2-18",
+  "unit": "U2",
+  "topic": "电路",
+  "zh": "并联电阻",
+  "en": "Parallel resistors",
+  "tex": "\\frac{1}{R}=\\frac{1}{R_{1}}+\\frac{1}{R_{2}}+\\frac{1}{R_{3}}",
+  "aliases": [
+   "\\frac{1}{R}=\\frac{1}{R_{1}}+\\frac{1}{R_{2}}"
+  ]
+ },
+ {
+  "id": "U2-19",
+  "unit": "U2",
+  "topic": "光的粒子性",
+  "zh": "光子能量",
+  "en": "Photon energy",
+  "tex": "E=hf",
+  "aliases": []
+ },
+ {
+  "id": "U2-20",
+  "unit": "U2",
+  "topic": "光的粒子性",
+  "zh": "光电效应",
+  "en": "Photoelectric equation",
+  "tex": "hf=\\phi+\\frac{1}{2}mv_{\\max}^{2}",
+  "aliases": [
+   "hf=\\phi+\\frac{1}{2}mv^{2}_{\\max}",
+   "hf=\\phi+E_{k,\\max}",
+   "hf=\\phi+K_{\\max}"
+  ]
+ },
+ {
+  "id": "U2-21",
+  "unit": "U2",
+  "topic": "光的粒子性",
+  "zh": "德布罗意波长",
+  "en": "de Broglie wavelength",
+  "tex": "\\lambda=\\frac{h}{p}",
+  "aliases": [
+   "\\lambda=\\frac{h}{mv}"
+  ]
+ },
+ {
+  "id": "U4-01",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "冲量",
+  "en": "Impulse",
+  "tex": "F\\Delta t=\\Delta p",
+  "aliases": [
+   "J=\\Delta p"
+  ]
+ },
+ {
+  "id": "U4-02",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "动量与动能",
+  "en": "Nonrelativistic kinetic energy",
+  "tex": "E_{k}=\\frac{p^{2}}{2m}",
+  "aliases": [
+   "E_{\\mathrm{k}}=\\frac{p^{2}}{2m}"
+  ]
+ },
+ {
+  "id": "U4-03",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "线速度",
+  "en": "Tangential velocity",
+  "tex": "v=\\omega r",
+  "aliases": [
+   "v=r\\omega"
+  ]
+ },
+ {
+  "id": "U4-04",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "周期与角速度",
+  "en": "Angular velocity and period",
+  "tex": "T=\\frac{2\\pi}{\\omega}",
+  "aliases": [
+   "\\omega=\\frac{2\\pi}{T}"
+  ]
+ },
+ {
+  "id": "U4-05",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "向心加速度与线速度",
+  "en": "Centripetal acceleration",
+  "tex": "a=\\frac{v^{2}}{r}",
+  "aliases": [
+   "a_{c}=\\frac{v^{2}}{r}"
+  ]
+ },
+ {
+  "id": "U4-06",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "向心加速度与角速度",
+  "en": "Radial acceleration",
+  "tex": "a=r\\omega^{2}",
+  "aliases": [
+   "a=\\omega^{2}r"
+  ]
+ },
+ {
+  "id": "U4-07",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "向心力与线速度",
+  "en": "Centripetal force",
+  "tex": "F=ma=\\frac{mv^{2}}{r}",
+  "aliases": [
+   "F=\\frac{mv^{2}}{r}",
+   "F_{c}=\\frac{mv^{2}}{r}"
+  ]
+ },
+ {
+  "id": "U4-08",
+  "unit": "U4",
+  "topic": "冲量与圆周运动",
+  "zh": "向心力与角速度",
+  "en": "Radial force",
+  "tex": "F=mr\\omega^{2}",
+  "aliases": [
+   "F=m\\omega^{2}r"
+  ]
+ },
+ {
+  "id": "U4-09",
+  "unit": "U4",
+  "topic": "静电场",
+  "zh": "电场强度定义",
+  "en": "Electric field strength",
+  "tex": "E=\\frac{F}{Q}",
+  "aliases": [
+   "E=\\frac{F}{q}"
+  ]
+ },
+ {
+  "id": "U4-10",
+  "unit": "U4",
+  "topic": "静电场",
+  "zh": "库仑定律",
+  "en": "Coulomb force",
+  "tex": "F=\\frac{Q_{1}Q_{2}}{4\\pi\\varepsilon_{0}r^{2}}",
+  "aliases": [
+   "F=\\frac{kQ_{1}Q_{2}}{r^{2}}",
+   "F=\\frac{kq_{1}q_{2}}{r^{2}}"
+  ]
+ },
+ {
+  "id": "U4-11",
+  "unit": "U4",
+  "topic": "静电场",
+  "zh": "点电荷场强",
+  "en": "Radial electric field",
+  "tex": "E=\\frac{Q}{4\\pi\\varepsilon_{0}r^{2}}",
+  "aliases": [
+   "E=\\frac{kQ}{r^{2}}"
+  ]
+ },
+ {
+  "id": "U4-12",
+  "unit": "U4",
+  "topic": "静电场",
+  "zh": "匀强电场",
+  "en": "Uniform electric field",
+  "tex": "E=\\frac{V}{d}",
+  "aliases": []
+ },
+ {
+  "id": "U4-13",
+  "unit": "U4",
+  "topic": "静电场",
+  "zh": "点电荷电势",
+  "en": "Electric potential",
+  "tex": "V=\\frac{Q}{4\\pi\\varepsilon_{0}r}",
+  "aliases": [
+   "V=\\frac{kQ}{r}"
+  ]
+ },
+ {
+  "id": "U4-14",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电容定义",
+  "en": "Capacitance",
+  "tex": "C=\\frac{Q}{V}",
+  "aliases": [
+   "Q=CV"
+  ]
+ },
+ {
+  "id": "U4-15",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电容储能与电荷电势差",
+  "en": "Capacitor energy from charge and voltage",
+  "tex": "W=\\frac{1}{2}QV",
+  "aliases": [
+   "E=\\frac{1}{2}QV"
+  ]
+ },
+ {
+  "id": "U4-16",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电容储能与电压",
+  "en": "Capacitor energy from voltage",
+  "tex": "W=\\frac{1}{2}CV^{2}",
+  "aliases": [
+   "E=\\frac{1}{2}CV^{2}"
+  ]
+ },
+ {
+  "id": "U4-17",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电容储能与电荷",
+  "en": "Capacitor energy from charge",
+  "tex": "W=\\frac{Q^{2}}{2C}",
+  "aliases": [
+   "W=\\frac{1}{2}\\frac{Q^{2}}{C}",
+   "E=\\frac{Q^{2}}{2C}"
+  ]
+ },
+ {
+  "id": "U4-18",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "放电时的电荷",
+  "en": "Charge decay",
+  "tex": "Q=Q_{0}e^{-t/RC}",
+  "aliases": [
+   "Q=Q_{0}e^{-\\frac{t}{RC}}"
+  ]
+ },
+ {
+  "id": "U4-19",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "放电时的电流",
+  "en": "Discharge current",
+  "tex": "I=I_{0}e^{-t/RC}",
+  "aliases": [
+   "I=I_{0}e^{-\\frac{t}{RC}}"
+  ]
+ },
+ {
+  "id": "U4-20",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "放电时的电压",
+  "en": "Discharge voltage",
+  "tex": "V=V_{0}e^{-t/RC}",
+  "aliases": [
+   "V=V_{0}e^{-\\frac{t}{RC}}"
+  ]
+ },
+ {
+  "id": "U4-21",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电荷放电对数式",
+  "en": "Log charge discharge",
+  "tex": "\\ln Q=\\ln Q_{0}-\\frac{t}{RC}",
+  "aliases": []
+ },
+ {
+  "id": "U4-22",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电流放电对数式",
+  "en": "Log current discharge",
+  "tex": "\\ln I=\\ln I_{0}-\\frac{t}{RC}",
+  "aliases": []
+ },
+ {
+  "id": "U4-23",
+  "unit": "U4",
+  "topic": "电容与放电",
+  "zh": "电压放电对数式",
+  "en": "Log voltage discharge",
+  "tex": "\\ln V=\\ln V_{0}-\\frac{t}{RC}",
+  "aliases": []
+ },
+ {
+  "id": "U4-24",
+  "unit": "U4",
+  "topic": "电磁学与粒子",
+  "zh": "运动电荷磁力",
+  "en": "Magnetic force on charge",
+  "tex": "F=Bqv\\sin\\theta",
+  "aliases": [
+   "F=qvB\\sin\\theta"
+  ]
+ },
+ {
+  "id": "U4-25",
+  "unit": "U4",
+  "topic": "电磁学与粒子",
+  "zh": "载流导线磁力",
+  "en": "Force on conductor",
+  "tex": "F=BIl\\sin\\theta",
+  "aliases": [
+   "F=BIL\\sin\\theta",
+   "F=BI\\ell\\sin\\theta"
+  ]
+ },
+ {
+  "id": "U4-26",
+  "unit": "U4",
+  "topic": "电磁学与粒子",
+  "zh": "法拉第与楞次定律",
+  "en": "Faraday and Lenz laws",
+  "tex": "\\mathcal{E}=-\\frac{\\mathrm{d}(N\\phi)}{\\mathrm{d}t}",
+  "aliases": [
+   "\\mathcal{E}=-N\\frac{d\\Phi}{dt}",
+   "\\varepsilon=-\\frac{d(N\\Phi)}{dt}"
+  ]
+ },
+ {
+  "id": "U4-27",
+  "unit": "U4",
+  "topic": "电磁学与粒子",
+  "zh": "带电粒子轨道半径",
+  "en": "Particle orbit in magnetic field",
+  "tex": "r=\\frac{p}{BQ}",
+  "aliases": [
+   "r=\\frac{p}{Bq}",
+   "r=\\frac{mv}{Bq}"
+  ]
+ },
+ {
+  "id": "U4-28",
+  "unit": "U4",
+  "topic": "电磁学与粒子",
+  "zh": "质能关系",
+  "en": "Mass energy",
+  "tex": "\\Delta E=c^{2}\\Delta m",
+  "aliases": [
+   "\\Delta E=\\Delta mc^{2}",
+   "E=mc^{2}"
+  ]
+ },
+ {
+  "id": "U5-01",
+  "unit": "U5",
+  "topic": "热力学",
+  "zh": "比热容",
+  "en": "Specific heat capacity",
+  "tex": "\\Delta E=mc\\Delta\\theta",
+  "aliases": [
+   "\\Delta E=mc\\Delta T",
+   "Q=mc\\Delta T"
+  ]
+ },
+ {
+  "id": "U5-02",
+  "unit": "U5",
+  "topic": "热力学",
+  "zh": "比潜热",
+  "en": "Specific latent heat",
+  "tex": "\\Delta E=L\\Delta m",
+  "aliases": [
+   "Q=mL",
+   "E=mL"
+  ]
+ },
+ {
+  "id": "U5-03",
+  "unit": "U5",
+  "topic": "热力学",
+  "zh": "理想气体",
+  "en": "Ideal gas law",
+  "tex": "pV=NkT",
+  "aliases": []
+ },
+ {
+  "id": "U5-04",
+  "unit": "U5",
+  "topic": "热力学",
+  "zh": "气体分子平均平动动能",
+  "en": "Mean translational kinetic energy",
+  "tex": "\\frac{1}{2}m\\langle c^{2}\\rangle=\\frac{3}{2}kT",
+  "aliases": [
+   "\\frac{1}{2}mc_{\\mathrm{rms}}^{2}=\\frac{3}{2}kT"
+  ]
+ },
+ {
+  "id": "U5-05",
+  "unit": "U5",
+  "topic": "核物理与放射性",
+  "zh": "质量亏损与结合能",
+  "en": "Binding energy",
+  "tex": "\\Delta E=c^{2}\\Delta m",
+  "aliases": [
+   "\\Delta E=\\Delta mc^{2}"
+  ]
+ },
+ {
+  "id": "U5-06",
+  "unit": "U5",
+  "topic": "核物理与放射性",
+  "zh": "活度",
+  "en": "Activity",
+  "tex": "A=\\lambda N",
+  "aliases": []
+ },
+ {
+  "id": "U5-07",
+  "unit": "U5",
+  "topic": "核物理与放射性",
+  "zh": "衰变微分方程",
+  "en": "Radioactive decay rate",
+  "tex": "\\frac{dN}{dt}=-\\lambda N",
+  "aliases": []
+ },
+ {
+  "id": "U5-08",
+  "unit": "U5",
+  "topic": "核物理与放射性",
+  "zh": "半衰期",
+  "en": "Half-life",
+  "tex": "\\lambda=\\frac{\\ln 2}{t_{1/2}}",
+  "aliases": [
+   "t_{1/2}=\\frac{\\ln 2}{\\lambda}",
+   "T_{1/2}=\\frac{\\ln 2}{\\lambda}"
+  ]
+ },
+ {
+  "id": "U5-09",
+  "unit": "U5",
+  "topic": "核物理与放射性",
+  "zh": "未衰变核数",
+  "en": "Undecayed nuclei",
+  "tex": "N=N_{0}e^{-\\lambda t}",
+  "aliases": []
+ },
+ {
+  "id": "U5-10",
+  "unit": "U5",
+  "topic": "核物理与放射性",
+  "zh": "活度衰减",
+  "en": "Activity decay",
+  "tex": "A=A_{0}e^{-\\lambda t}",
+  "aliases": []
+ },
+ {
+  "id": "U5-11",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "回复力",
+  "en": "Restoring force",
+  "tex": "F=-kx",
+  "aliases": []
+ },
+ {
+  "id": "U5-12",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "简谐加速度定义",
+  "en": "SHM defining acceleration",
+  "tex": "a=-\\omega^{2}x",
+  "aliases": []
+ },
+ {
+  "id": "U5-13",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "简谐位移",
+  "en": "SHM displacement",
+  "tex": "x=A\\cos\\omega t",
+  "aliases": [
+   "x=A\\cos(\\omega t)"
+  ]
+ },
+ {
+  "id": "U5-14",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "简谐速度",
+  "en": "SHM velocity",
+  "tex": "v=-A\\omega\\sin\\omega t",
+  "aliases": [
+   "v=-A\\omega\\sin(\\omega t)"
+  ]
+ },
+ {
+  "id": "U5-15",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "简谐加速度与时间",
+  "en": "SHM acceleration over time",
+  "tex": "a=-A\\omega^{2}\\cos\\omega t",
+  "aliases": [
+   "a=-A\\omega^{2}\\cos(\\omega t)"
+  ]
+ },
+ {
+  "id": "U5-16",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "周期、频率与角频率",
+  "en": "Period and angular frequency",
+  "tex": "T=\\frac{1}{f}=\\frac{2\\pi}{\\omega}",
+  "aliases": [
+   "T=\\frac{1}{f}",
+   "f=\\frac{1}{T}"
+  ]
+ },
+ {
+  "id": "U5-17",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "角频率",
+  "en": "Angular frequency",
+  "tex": "\\omega=2\\pi f",
+  "aliases": []
+ },
+ {
+  "id": "U5-18",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "弹簧振子周期",
+  "en": "Spring mass oscillator",
+  "tex": "T=2\\pi\\sqrt{\\frac{m}{k}}",
+  "aliases": []
+ },
+ {
+  "id": "U5-19",
+  "unit": "U5",
+  "topic": "简谐运动",
+  "zh": "单摆周期",
+  "en": "Simple pendulum small angle",
+  "tex": "T=2\\pi\\sqrt{\\frac{l}{g}}",
+  "aliases": [
+   "T=2\\pi\\sqrt{\\frac{L}{g}}",
+   "T=2\\pi\\sqrt{\\frac{\\ell}{g}}"
+  ]
+ },
+ {
+  "id": "U5-20",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "引力场强定义",
+  "en": "Gravity field definition",
+  "tex": "g=\\frac{F}{m}",
+  "aliases": []
+ },
+ {
+  "id": "U5-21",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "万有引力",
+  "en": "Universal gravitation",
+  "tex": "F=\\frac{Gm_{1}m_{2}}{r^{2}}",
+  "aliases": [
+   "F=G\\frac{m_{1}m_{2}}{r^{2}}",
+   "F=\\frac{GMm}{r^{2}}"
+  ]
+ },
+ {
+  "id": "U5-22",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "引力场强大小",
+  "en": "Radial gravitational field",
+  "tex": "g=\\frac{Gm}{r^{2}}",
+  "aliases": [
+   "g=\\frac{GM}{r^{2}}"
+  ]
+ },
+ {
+  "id": "U5-23",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "引力势",
+  "en": "Gravitational potential",
+  "tex": "V_{\\mathrm{grav}}=-\\frac{Gm}{r}",
+  "aliases": [
+   "V=-\\frac{GM}{r}",
+   "V_{g}=-\\frac{GM}{r}"
+  ]
+ },
+ {
+  "id": "U5-24",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "斯特藩–玻尔兹曼定律",
+  "en": "Stefan Boltzmann law",
+  "tex": "L=\\sigma AT^{4}",
+  "aliases": [
+   "L=\\sigma T^{4}A"
+  ]
+ },
+ {
+  "id": "U5-25",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "维恩位移定律",
+  "en": "Wien displacement",
+  "tex": "\\lambda_{\\max}T=2.898\\times10^{-3}\\,\\mathrm{m\\,K}",
+  "aliases": [
+   "\\lambda_{\\max}T=b"
+  ]
+ },
+ {
+  "id": "U5-26",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "恒星辐射强度",
+  "en": "Stellar intensity",
+  "tex": "I=\\frac{L}{4\\pi d^{2}}",
+  "aliases": [
+   "I=\\frac{L}{4\\pi r^{2}}"
+  ]
+ },
+ {
+  "id": "U5-27",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "低速红移（频率降幅为正）",
+  "en": "Redshift frequency drop",
+  "tex": "z=\\frac{\\Delta\\lambda}{\\lambda}\\approx\\frac{\\Delta f}{f}\\approx\\frac{v}{c}",
+  "aliases": [
+   "z=\\frac{\\Delta\\lambda}{\\lambda}",
+   "z=\\frac{\\Delta\\lambda}{\\lambda_{0}}",
+   "z\\approx\\frac{v}{c}"
+  ]
+ },
+ {
+  "id": "U5-28",
+  "unit": "U5",
+  "topic": "引力、天体与宇宙",
+  "zh": "哈勃定律",
+  "en": "Hubble expansion",
+  "tex": "v=H_{0}d",
+  "aliases": []
+ },
+ {
+  "id": "LAB-01",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "平均值",
+  "en": "Arithmetic mean",
+  "tex": "\\bar{x}=\\frac{1}{n}\\sum_{i=1}^{n}x_{i}",
+  "aliases": []
+ },
+ {
+  "id": "LAB-02",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "半极差估计不确定度",
+  "en": "Half range",
+  "tex": "\\delta x=\\frac{x_{\\max}-x_{\\min}}{2}",
+  "aliases": []
+ },
+ {
+  "id": "LAB-03",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "相对不确定度",
+  "en": "Fractional uncertainty",
+  "tex": "u_{x}=\\frac{\\delta x}{\\lvert x\\rvert}",
+  "aliases": []
+ },
+ {
+  "id": "LAB-04",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "百分不确定度",
+  "en": "Percentage uncertainty",
+  "tex": "u_{\\%}=\\frac{\\delta x}{\\lvert x\\rvert}\\times100\\%",
+  "aliases": []
+ },
+ {
+  "id": "LAB-05",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "与参考值的百分偏差",
+  "en": "Percentage deviation",
+  "tex": "D=\\frac{\\lvert x-x_{\\mathrm{ref}}\\rvert}{\\lvert x_{\\mathrm{ref}}\\rvert}\\times100\\%",
+  "aliases": []
+ },
+ {
+  "id": "LAB-06",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "和或差的最大绝对不确定度",
+  "en": "Sum or difference worst case",
+  "tex": "\\delta(x\\pm y)=\\delta x+\\delta y",
+  "aliases": []
+ },
+ {
+  "id": "LAB-07",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "积或商的相对不确定度上界近似",
+  "en": "Product or ratio first order bound",
+  "tex": "u_{xy}\\approx u_{x}+u_{y}",
+  "aliases": [
+   "u_{x/y}\\approx u_{x}+u_{y}"
+  ]
+ },
+ {
+  "id": "LAB-08",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 测量",
+  "zh": "幂的相对不确定度近似",
+  "en": "Power rule first order",
+  "tex": "u_{x^{n}}\\approx\\lvert n\\rvert u_{x}",
+  "aliases": []
+ },
+ {
+  "id": "LAB-09",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 图像分析",
+  "zh": "直线方程",
+  "en": "Linear graph",
+  "tex": "y=mx+c",
+  "aliases": [
+   "y=kx+b"
+  ]
+ },
+ {
+  "id": "LAB-10",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 图像分析",
+  "zh": "斜率",
+  "en": "Gradient",
+  "tex": "m=\\frac{y_{2}-y_{1}}{x_{2}-x_{1}}",
+  "aliases": [
+   "m=\\frac{\\Delta y}{\\Delta x}"
+  ]
+ },
+ {
+  "id": "LAB-11",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 图像分析",
+  "zh": "最大最小斜率半差",
+  "en": "Half range of gradients",
+  "tex": "\\delta m=\\frac{m_{\\max}-m_{\\min}}{2}",
+  "aliases": []
+ },
+ {
+  "id": "LAB-12",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 图像分析",
+  "zh": "幂律线性化",
+  "en": "Power law log graph",
+  "tex": "\\ln y=n\\ln x+\\ln k",
+  "aliases": [
+   "\\log y=n\\log x+\\log k"
+  ]
+ },
+ {
+  "id": "LAB-13",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 图像分析",
+  "zh": "指数衰减线性化",
+  "en": "Exponential graph",
+  "tex": "\\ln y=\\ln y_{0}-kt",
+  "aliases": []
+ },
+ {
+  "id": "LAB-14",
+  "unit": "LAB",
+  "topic": "U3 / U6 · 图像分析",
+  "zh": "重复测量周期",
+  "en": "Time for repeated cycles",
+  "tex": "T=\\frac{t}{N}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-01",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "平均速率",
+  "en": "Average speed",
+  "tex": "\\bar{v}=\\frac{d}{t}",
+  "aliases": [
+   "v=\\frac{s}{t}",
+   "v=\\frac{d}{t}"
+  ]
+ },
+ {
+  "id": "EXT-02",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "位移求平均速度",
+  "en": "Mean velocity",
+  "tex": "\\bar{v}=\\frac{\\Delta s}{\\Delta t}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-03",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "速度变化求加速度",
+  "en": "Acceleration",
+  "tex": "a=\\frac{v-u}{t}",
+  "aliases": [
+   "a=\\frac{v-v_{0}}{t}",
+   "a=\\frac{\\Delta v}{\\Delta t}"
+  ]
+ },
+ {
+  "id": "EXT-04",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "末速度求位移",
+  "en": "SUVAT from final speed",
+  "tex": "s=vt-\\frac{1}{2}at^{2}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-05",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "水平分速度",
+  "en": "Horizontal component",
+  "tex": "v_{x}=v\\cos\\theta",
+  "aliases": [
+   "u_{x}=u\\cos\\theta"
+  ]
+ },
+ {
+  "id": "EXT-06",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "竖直分速度",
+  "en": "Vertical component",
+  "tex": "v_{y}=v\\sin\\theta",
+  "aliases": [
+   "u_{y}=u\\sin\\theta"
+  ]
+ },
+ {
+  "id": "EXT-07",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "合速度大小",
+  "en": "Resultant speed",
+  "tex": "v=\\sqrt{v_{x}^{2}+v_{y}^{2}}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-08",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "斜抛水平位移",
+  "en": "Projectile horizontal displacement",
+  "tex": "x=ut\\cos\\theta",
+  "aliases": [
+   "x=u_{x}t"
+  ]
+ },
+ {
+  "id": "EXT-09",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "斜抛竖直位移（向上为正）",
+  "en": "Projectile vertical displacement",
+  "tex": "y=ut\\sin\\theta-\\frac{1}{2}gt^{2}",
+  "aliases": [
+   "y=u_{y}t-\\frac{1}{2}gt^{2}"
+  ]
+ },
+ {
+  "id": "EXT-10",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "同高抛射的射程",
+  "en": "Projectile range level ground",
+  "tex": "R=\\frac{u^{2}\\sin 2\\theta}{g}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-11",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "由静止自由落体的速度大小",
+  "en": "Free fall from rest",
+  "tex": "v=\\sqrt{2gh}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-12",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "动量变化率",
+  "en": "Rate of change of momentum",
+  "tex": "F=\\frac{\\Delta p}{\\Delta t}",
+  "aliases": [
+   "F=\\frac{mv-mu}{t}"
+  ]
+ },
+ {
+  "id": "EXT-13",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "两物体动量守恒",
+  "en": "Conservation of momentum",
+  "tex": "m_{1}u_{1}+m_{2}u_{2}=m_{1}v_{1}+m_{2}v_{2}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-14",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "恒力做功",
+  "en": "Work at angle",
+  "tex": "W=Fs\\cos\\theta",
+  "aliases": []
+ },
+ {
+  "id": "EXT-15",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "恒力沿速度方向的功率",
+  "en": "Mechanical power",
+  "tex": "P=Fv",
+  "aliases": []
+ },
+ {
+  "id": "EXT-16",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "浮力",
+  "en": "Upthrust displaced fluid",
+  "tex": "F_{b}=\\rho Vg",
+  "aliases": [
+   "U=\\rho Vg"
+  ]
+ },
+ {
+  "id": "EXT-17",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "弹簧储能",
+  "en": "Spring energy",
+  "tex": "E_{\\mathrm{el}}=\\frac{1}{2}kx^{2}",
+  "aliases": [
+   "E_{p}=\\frac{1}{2}kx^{2}",
+   "E=\\frac{1}{2}kx^{2}"
+  ]
+ },
+ {
+  "id": "EXT-18",
+  "unit": "EXT",
+  "topic": "运动与力",
+  "zh": "杨氏模量的实验式",
+  "en": "Young modulus from extension",
+  "tex": "E=\\frac{Fl}{A\\Delta l}",
+  "aliases": [
+   "E=\\frac{Fx}{A\\Delta x}"
+  ]
+ },
+ {
+  "id": "EXT-19",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "相位差与程差",
+  "en": "Phase and path difference",
+  "tex": "\\Delta\\phi=\\frac{2\\pi\\Delta x}{\\lambda}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-20",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "双缝干涉小角度条纹间距",
+  "en": "Young double slit fringe spacing",
+  "tex": "w=\\frac{\\lambda D}{s}",
+  "aliases": [
+   "\\Delta x=\\frac{\\lambda D}{d}"
+  ]
+ },
+ {
+  "id": "EXT-21",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "两端固定的弦",
+  "en": "Standing wave harmonics",
+  "tex": "f_{n}=\\frac{nv}{2L}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-22",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "光子能量与波长",
+  "en": "Photon and wavelength",
+  "tex": "E=\\frac{hc}{\\lambda}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-23",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "截止频率",
+  "en": "Threshold frequency",
+  "tex": "\\phi=hf_{0}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-24",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "遏止电势（e 为电荷量大小）",
+  "en": "Stopping potential",
+  "tex": "eV_{s}=E_{k,\\max}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-25",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "电荷量",
+  "en": "Charge flow",
+  "tex": "Q=It",
+  "aliases": []
+ },
+ {
+  "id": "EXT-26",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "电能与电荷",
+  "en": "Electrical energy",
+  "tex": "E=QV",
+  "aliases": [
+   "W=QV"
+  ]
+ },
+ {
+  "id": "EXT-27",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "含内阻的闭合回路",
+  "en": "EMF and internal resistance",
+  "tex": "\\mathcal E=I(R+r)",
+  "aliases": [
+   "\\mathcal E=V+Ir",
+   "V=\\mathcal E-Ir"
+  ]
+ },
+ {
+  "id": "EXT-28",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "分压器",
+  "en": "Potential divider",
+  "tex": "V_{\\mathrm{out}}=V_{\\mathrm{in}}\\frac{R_{2}}{R_{1}+R_{2}}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-29",
+  "unit": "EXT",
+  "topic": "波和电路",
+  "zh": "两个电阻并联",
+  "en": "Pair of parallel resistors",
+  "tex": "R=\\frac{R_{1}R_{2}}{R_{1}+R_{2}}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-30",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "电容放电时间常量",
+  "en": "RC time constant",
+  "tex": "\\tau=RC",
+  "aliases": []
+ },
+ {
+  "id": "EXT-31",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "线圈磁通量（夹角对法线）",
+  "en": "Magnetic flux",
+  "tex": "\\Phi=BA\\cos\\theta",
+  "aliases": [
+   "\\phi=BA\\cos\\theta"
+  ]
+ },
+ {
+  "id": "EXT-32",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "磁通链",
+  "en": "Flux linkage",
+  "tex": "N\\Phi=NBA\\cos\\theta",
+  "aliases": []
+ },
+ {
+  "id": "EXT-33",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "从静止加速的非相对论粒子",
+  "en": "Particle energy",
+  "tex": "qV=\\frac{1}{2}mv^{2}",
+  "aliases": [
+   "eV=\\frac{1}{2}mv^{2}"
+  ]
+ },
+ {
+  "id": "EXT-34",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "动能与动量",
+  "en": "Nonrelativistic momentum",
+  "tex": "p=\\sqrt{2mE_{k}}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-35",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "圆轨道速度",
+  "en": "Circular orbital speed",
+  "tex": "v=\\sqrt{\\frac{GM}{r}}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-36",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "圆轨道周期",
+  "en": "Kepler's third law",
+  "tex": "T^{2}=\\frac{4\\pi^{2}r^{3}}{GM}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-37",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "简谐运动最大速度",
+  "en": "Maximum SHM speed",
+  "tex": "v_{\\max}=A\\omega",
+  "aliases": [
+   "v_{\\max}=\\omega A"
+  ]
+ },
+ {
+  "id": "EXT-38",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "简谐运动最大加速度大小",
+  "en": "Maximum SHM acceleration",
+  "tex": "a_{\\max}=A\\omega^{2}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-39",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "简谐振子机械能",
+  "en": "Oscillator energy",
+  "tex": "E=\\frac{1}{2}m\\omega^{2}A^{2}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-40",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "气体方程的物质的量形式",
+  "en": "Molar ideal gas",
+  "tex": "pV=nRT",
+  "aliases": []
+ },
+ {
+  "id": "EXT-41",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "核数衰减对数式",
+  "en": "Nuclear decay in logs",
+  "tex": "\\ln N=\\ln N_{0}-\\lambda t",
+  "aliases": []
+ },
+ {
+  "id": "EXT-42",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "活度衰减对数式",
+  "en": "Activity in logs",
+  "tex": "\\ln A=\\ln A_{0}-\\lambda t",
+  "aliases": []
+ },
+ {
+  "id": "EXT-43",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "半衰期与残留核数",
+  "en": "Half life power form",
+  "tex": "N=N_{0}\\left(\\frac{1}{2}\\right)^{t/t_{1/2}}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-44",
+  "unit": "EXT",
+  "topic": "场、粒子与振动",
+  "zh": "哈勃时间",
+  "en": "Hubble time",
+  "tex": "t_{H}=\\frac{1}{H_{0}}",
+  "aliases": []
+ },
+ {
+  "id": "IG-01",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "百分效率",
+  "en": "Efficiency percentage",
+  "tex": "\\eta=\\frac{E_{\\mathrm{useful}}}{E_{\\mathrm{in}}}\\times100\\%",
+  "aliases": []
+ },
+ {
+  "id": "IG-02",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "介质相对空气折射率",
+  "en": "Refraction from air",
+  "tex": "n=\\frac{\\sin i}{\\sin r}",
+  "aliases": []
+ },
+ {
+  "id": "IG-03",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "压强",
+  "en": "Pressure",
+  "tex": "p=\\frac{F}{A}",
+  "aliases": []
+ },
+ {
+  "id": "IG-04",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "液体静压差",
+  "en": "Hydrostatic pressure difference",
+  "tex": "\\Delta p=\\rho gh",
+  "aliases": [
+   "p=h\\rho g"
+  ]
+ },
+ {
+  "id": "IG-05",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "定容气体的压强与热力学温度",
+  "en": "Pressure law",
+  "tex": "\\frac{p_{1}}{T_{1}}=\\frac{p_{2}}{T_{2}}",
+  "aliases": []
+ },
+ {
+  "id": "IG-06",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "定温气体",
+  "en": "Boyle's law",
+  "tex": "p_{1}V_{1}=p_{2}V_{2}",
+  "aliases": []
+ },
+ {
+  "id": "IG-07",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "圆轨道速率",
+  "en": "Orbital speed",
+  "tex": "v=\\frac{2\\pi r}{T}",
+  "aliases": []
+ },
+ {
+  "id": "IG-08",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "吸收的热量",
+  "en": "Heat transfer",
+  "tex": "\\Delta Q=mc\\Delta T",
+  "aliases": []
+ },
+ {
+  "id": "IG-09",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "理想变压器电压比",
+  "en": "Transformer turns",
+  "tex": "\\frac{V_{p}}{V_{s}}=\\frac{N_{p}}{N_{s}}",
+  "aliases": []
+ },
+ {
+  "id": "IG-10",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "理想变压器功率",
+  "en": "Ideal transformer power",
+  "tex": "V_{p}I_{p}=V_{s}I_{s}",
+  "aliases": []
+ },
+ {
+  "id": "IG-11",
+  "unit": "IG",
+  "topic": "International GCSE 补充",
+  "zh": "低速星系红移",
+  "en": "Galaxy redshift",
+  "tex": "\\frac{\\lambda-\\lambda_{0}}{\\lambda_{0}}=\\frac{\\Delta\\lambda}{\\lambda_{0}}\\approx\\frac{v}{c}",
+  "aliases": []
+ },
+ {
+  "id": "UK-01",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "透镜光焦度",
+  "en": "Lens power",
+  "tex": "P=\\frac{1}{f}",
+  "aliases": []
+ },
+ {
+  "id": "UK-02",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "紧贴的薄透镜组",
+  "en": "Combined lens powers",
+  "tex": "P=P_{1}+P_{2}+P_{3}+\\cdots",
+  "aliases": []
+ },
+ {
+  "id": "UK-03",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "薄透镜公式",
+  "en": "Thin lens equation",
+  "tex": "\\frac{1}{u}+\\frac{1}{v}=\\frac{1}{f}",
+  "aliases": []
+ },
+ {
+  "id": "UK-04",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "放大率大小",
+  "en": "Magnification",
+  "tex": "m=\\frac{h_{i}}{h_{o}}=\\frac{v}{u}",
+  "aliases": []
+ },
+ {
+  "id": "UK-05",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "正弦交变电压有效值",
+  "en": "RMS voltage",
+  "tex": "V_{\\mathrm{rms}}=\\frac{V_{0}}{\\sqrt{2}}",
+  "aliases": []
+ },
+ {
+  "id": "UK-06",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "正弦交变电流有效值",
+  "en": "RMS current",
+  "tex": "I_{\\mathrm{rms}}=\\frac{I_{0}}{\\sqrt{2}}",
+  "aliases": []
+ },
+ {
+  "id": "UK-07",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "气体压强的微观表达式",
+  "en": "Kinetic theory gas pressure",
+  "tex": "pV=\\frac{1}{3}Nm\\langle c^{2}\\rangle",
+  "aliases": []
+ },
+ {
+  "id": "UK-08",
+  "unit": "UK",
+  "topic": "A Level 9PH0 补充",
+  "zh": "球形黑体光度",
+  "en": "Spherical black body",
+  "tex": "L=4\\pi r^{2}\\sigma T^{4}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-01",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "地表自由落体加速度",
+  "en": "Acceleration of free fall",
+  "tex": "g=9.81\\,\\mathrm{m}\\,\\mathrm{s}^{-2}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-02",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "玻尔兹曼常量",
+  "en": "Boltzmann constant",
+  "tex": "k=1.38\\times10^{-23}\\,\\mathrm{J\\,K^{-1}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-03",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "库仑常量",
+  "en": "Coulomb constant",
+  "tex": "k=\\frac{1}{4\\pi\\varepsilon_{0}}=8.99\\times10^{9}\\,\\mathrm{N\\,m^{2}\\,C^{-2}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-04",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "电子电荷（含负号）",
+  "en": "Electron charge",
+  "tex": "q_{e}=-1.60\\times10^{-19}\\,\\mathrm{C}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-05",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "电子质量",
+  "en": "Electron mass",
+  "tex": "m_{e}=9.11\\times10^{-31}\\,\\mathrm{kg}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-06",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "电子伏转换为焦耳",
+  "en": "Electronvolt",
+  "tex": "1\\,\\mathrm{eV}=1.60\\times10^{-19}\\,\\mathrm{J}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-07",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "引力常量",
+  "en": "Gravitational constant",
+  "tex": "G=6.67\\times10^{-11}\\,\\mathrm{N\\,m^{2}\\,kg^{-2}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-08",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "地表重力场强",
+  "en": "Surface field strength",
+  "tex": "g=9.81\\,\\mathrm{N\\,kg^{-1}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-09",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "真空介电常数",
+  "en": "Vacuum permittivity",
+  "tex": "\\varepsilon_{0}=8.85\\times10^{-12}\\,\\mathrm{F\\,m^{-1}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-10",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "普朗克常量",
+  "en": "Planck constant",
+  "tex": "h=6.63\\times10^{-34}\\,\\mathrm{J\\,s}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-11",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "质子质量",
+  "en": "Proton mass",
+  "tex": "m_{p}=1.67\\times10^{-27}\\,\\mathrm{kg}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-12",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "真空光速",
+  "en": "Speed of light",
+  "tex": "c=3.00\\times10^{8}\\,\\mathrm{m\\,s^{-1}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-13",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "斯特藩–玻尔兹曼常量",
+  "en": "Stefan Boltzmann constant",
+  "tex": "\\sigma=5.67\\times10^{-8}\\,\\mathrm{W\\,m^{-2}\\,K^{-4}}",
+  "aliases": []
+ },
+ {
+  "id": "DATA-14",
+  "unit": "DATA",
+  "topic": "IAL 考试用近似值",
+  "zh": "原子质量单位",
+  "en": "Atomic mass unit",
+  "tex": "1\\,\\mathrm{u}=1.66\\times10^{-27}\\,\\mathrm{kg}",
+  "aliases": []
+ }
+]

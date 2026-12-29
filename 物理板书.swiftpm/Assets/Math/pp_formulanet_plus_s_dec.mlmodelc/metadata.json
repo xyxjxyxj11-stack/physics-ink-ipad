@@ -1,0 +1,166 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "shortDescription" : "PP-FormulaNet_plus-S Parallel-3 Decoder (compact, max_seq=513)",
+    "outputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Int32",
+        "formattedType" : "MultiArray (Int32 1 × 3)",
+        "shortDescription" : "",
+        "shape" : "[1, 3]",
+        "name" : "next_tokens",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 3)",
+        "shortDescription" : "",
+        "shape" : "[1, 3]",
+        "name" : "token_probs",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 4 × 16 × 3 × 24)",
+        "shortDescription" : "",
+        "shape" : "[4, 16, 3, 24]",
+        "name" : "new_kv",
+        "type" : "MultiArray"
+      }
+    ],
+    "storagePrecision" : "Mixed (Float16, Int4, Int8)",
+    "modelParameters" : [
+
+    ],
+    "specificationVersion" : 9,
+    "license" : "Apache-2.0",
+    "mlProgramOperationTypeHistogram" : {
+      "Ios18.expandDims" : 5,
+      "Ios18.softmax" : 4,
+      "Ios18.mul" : 4,
+      "Ios18.matmul" : 8,
+      "Ios18.exp" : 6,
+      "Ios18.gatherAlongAxis" : 1,
+      "Ios16.reduceMax" : 5,
+      "Ios18.add" : 16,
+      "Ios16.reduceSum" : 5,
+      "Ios18.reduceArgmax" : 5,
+      "Ios18.layerNorm" : 8,
+      "Ios18.reshape" : 12,
+      "Ios18.linear" : 16,
+      "Ios18.conv" : 4,
+      "Ios18.gelu" : 2,
+      "Ios18.concat" : 5,
+      "Ios18.sub" : 6,
+      "Ios18.transpose" : 13,
+      "Ios18.log" : 5,
+      "Stack" : 3,
+      "Ios18.cast" : 3,
+      "Ios18.sliceByIndex" : 4,
+      "Ios18.squeeze" : 6,
+      "Ios18.constexprBlockwiseShiftScale" : 20
+    },
+    "computePrecision" : "Mixed (Float16, Float32, Int32, UInt16)",
+    "stateSchema" : [
+
+    ],
+    "isUpdatable" : "0",
+    "availability" : {
+      "macOS" : "15.0",
+      "tvOS" : "18.0",
+      "visionOS" : "2.0",
+      "watchOS" : "11.0",
+      "iOS" : "18.0",
+      "macCatalyst" : "18.0"
+    },
+    "modelType" : {
+      "name" : "MLModelType_mlProgram"
+    },
+    "inputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 3 × 384)",
+        "shortDescription" : "",
+        "shape" : "[1, 3, 384]",
+        "name" : "inputs_embeds",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 4 × 16 × 513 × 24)",
+        "shortDescription" : "",
+        "shape" : "[4, 16, 513, 24]",
+        "name" : "past_kv",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 1 × 1 × 516)",
+        "shortDescription" : "",
+        "shape" : "[1, 1, 1, 516]",
+        "name" : "causal_mask",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 16 × 144 × 24)",
+        "shortDescription" : "",
+        "shape" : "[1, 16, 144, 24]",
+        "name" : "cross_k_0",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 16 × 144 × 24)",
+        "shortDescription" : "",
+        "shape" : "[1, 16, 144, 24]",
+        "name" : "cross_v_0",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 16 × 144 × 24)",
+        "shortDescription" : "",
+        "shape" : "[1, 16, 144, 24]",
+        "name" : "cross_k_1",
+        "type" : "MultiArray"
+      },
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float16",
+        "formattedType" : "MultiArray (Float16 1 × 16 × 144 × 24)",
+        "shortDescription" : "",
+        "shape" : "[1, 16, 144, 24]",
+        "name" : "cross_v_1",
+        "type" : "MultiArray"
+      }
+    ],
+    "userDefinedMetadata" : {
+      "com.github.apple.coremltools.conversion_date" : "2026-12-08",
+      "com.github.apple.coremltools.source" : "torch==2.7.0",
+      "com.github.apple.coremltools.version" : "9.0",
+      "com.github.apple.coremltools.source_dialect" : "TorchScript"
+    },
+    "generatedClassName" : "pp_formulanet_plus_s_dec",
+    "method" : "predict"
+  }
+]

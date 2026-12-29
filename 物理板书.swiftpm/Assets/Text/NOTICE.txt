@@ -1,0 +1,5 @@
+PP-OCRv6 Small detector and recognizer from PaddleOCR, Copyright PaddlePaddle Authors.
+Licensed under the Apache License 2.0. The recognition alphabet is exported from
+the official PP-OCRv6_small_rec_onnx_infer inference.yml character_dict to JSON,
+and the weights are converted to Apple Core ML (FP16 MLProgram) via scripts/convert-ppocr-coreml.py.
+https://github.com/PaddlePaddle/PaddleOCR

@@ -1,0 +1,14 @@
+@font-face{font-family:InkChinese;src:url('ZhiMangXing-Regular.ttf') format('truetype');font-display:block}
+@font-face{font-family:EnglishNote;src:local("Baskerville-Italic"),local("Baskerville Italic");font-style:italic;font-weight:400}
+html,body,main{padding:0;margin:0;background:transparent;color:#111;-webkit-text-size-adjust:none}
+main{position:relative;overflow:hidden}
+.ink-box{position:absolute;overflow:hidden}
+.run{position:absolute;left:0;top:0;display:block;width:max-content;white-space:pre;line-height:1.4;transform-origin:left top;font-size:100px;letter-spacing:normal}
+.zh{font-family:"RequestedInk",InkChinese,"Xingkai SC","Kaiti SC","PingFang SC",serif;font-size:1.08em;font-weight:400;font-style:normal}
+.latin{font-family:"EnglishNote",Baskerville,Georgia,serif;font-style:italic;font-weight:400}
+.run .katex{font-size:1em;white-space:nowrap}
+.ink-baseline{display:inline-block;width:0;height:0;overflow:hidden;vertical-align:baseline}
+.run.compact .ink-rel-gap{margin-right:.175em!important}
+.run.compact .ink-bin-gap{margin-right:.14em!important}
+.run.ink-column{width:100%;height:100%;writing-mode:horizontal-tb}
+.ink-letter{position:absolute;left:0;top:0;display:block;width:max-content;white-space:pre;transform-origin:left top}

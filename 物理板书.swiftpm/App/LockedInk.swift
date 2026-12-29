@@ -1,0 +1,274 @@
+import Foundation
+import PencilKit
+import UIKit
+
+/// Bind glyphs to the paths that produced them, not the stroke-fragment object.
+/// A bitmap eraser can split one stroke into several fragments of the same path.
+struct InkBinding:Codable,Sendable {
+    struct Source:Hashable,Codable,Sendable {
+        let uuid:UUID?
+        let time:Int64
+        let seed:UInt32
+        init(_ s:PKStroke) {
+            #if compiler(>=6.4)
+            if #available(iOS 27.0,macCatalyst 27.0,*) {uuid=s.path.id} else {uuid=nil}
+            #else
+            uuid=nil
+            #endif
+            time=Int64((s.path.creationDate.timeIntervalSinceReferenceDate*1000).rounded())
+            seed=s.randomSeed
+        }
+        static func ==(lhs:Self,rhs:Self)->Bool {
+            if let a=lhs.uuid,let b=rhs.uuid {return a==b}
+            return lhs.uuid==rhs.uuid && lhs.time==rhs.time && lhs.seed==rhs.seed
+        }
+        func hash(into hasher:inout Hasher) {
+            if let uuid {hasher.combine(uuid)}
+            else {hasher.combine(time);hasher.combine(seed)}
+        }
+    }
+    var fragment:Fragment
+    var paths:Set<Source>
+}
+
+struct StrokeMap {
+    let areas:[InkBinding.Source:[CGRect]]
+    let colors:[InkBinding.Source:String]
+    init(drawing:PKDrawing,size:CGSize) {
+        var data=[InkBinding.Source:[CGRect]]()
+        var shades=[InkBinding.Source:String]()
+        let light=UITraitCollection(userInterfaceStyle:.light)
+        let scale=CGAffineTransform(scaleX:1/max(1,size.width),y:1/max(1,size.height))
+        for s in drawing.strokes {
+            let bound=s.renderBounds.applying(scale)
+            guard !bound.isEmpty,!bound.isInfinite,!bound.isNull else {continue}
+            let key=InkBinding.Source(s)
+            data[key,default:[]].append(bound)
+            var red:CGFloat=0,green:CGFloat=0,blue:CGFloat=0,alpha:CGFloat=1
+            if s.ink.color.resolvedColor(with:light).getRed(&red,green:&green,blue:&blue,alpha:&alpha) {
+                func byte(_ v:CGFloat)->Int {Int((min(1,max(0,v))*255).rounded())}
+                shades[key]=String(format:"#%02X%02X%02X",byte(red),byte(green),byte(blue))
+            }
+        }
+        areas=data
+        colors=shades
+    }
+    func colored(_ original:InkPage)->InkPage {
+        if colors.isEmpty {return original}
+        let unique=Set(colors.values)
+        var result=original
+        for r in result.rows.indices {for i in result.rows[r].indices {
+            let v=result.rows[r][i]
+            if v.inkColor != nil {continue}
+            if unique.count==1 {result.rows[r][i].inkColor=unique.first;continue}
+            var weights=[String:CGFloat]()
+            let rect=v.originalFrame
+            for key in sources(for:rect) {
+                guard let hex=colors[key],let sources=areas[key] else {continue}
+                for area in sources {
+                    let a=rect.intersection(area)
+                    if !a.isEmpty {weights[hex,default:0]+=a.width*a.height}
+                }
+            }
+            result.rows[r][i].inkColor=weights.keys.sorted().max{weights[$0,default:0]<weights[$1,default:0]}
+        }}
+        return result
+    }
+    func touches(_ source:InkBinding.Source,_ rect:CGRect)->Bool {
+        areas[source]?.contains(where:{$0.intersects(rect)})==true
+    }
+    func sources(for rect:CGRect)->Set<InkBinding.Source> {
+        var paths=Set<InkBinding.Source>()
+        var fallback=Set<InkBinding.Source>()
+        for (k,values) in areas {
+            for r in values where r.intersects(rect) {
+                let hit=rect.intersection(r)
+                if hit.width*hit.height>0.13*min(r.width*r.height,rect.width*rect.height) ||
+                   rect.contains(CGPoint(x:r.midX,y:r.midY)) {
+                    paths.insert(k)
+                } else {fallback.insert(k)}
+            }
+        }
+        return paths.isEmpty ? fallback:paths
+    }
+}
+
+struct LockedInk {
+    private(set) var current=[InkBinding]()
+    // Undo history exists only in memory. Only glyphs still on the page are written to disk.
+    private var past=[InkBinding]()
+    private var changed=false
+    private let file:URL?
+    init(file:URL?=nil) {
+        self.file=file
+        guard let file else {return}
+        if let bytes=try? Data(contentsOf:file),
+           let values=try? JSONDecoder().decode([InkBinding].self,from:bytes) {
+            current=values.filter{!$0.fragment.frame.isEmpty && !$0.paths.isEmpty}
+        }
+    }
+    static func load(pageID:String)->Self {
+        guard UUID(uuidString:pageID) != nil,let root=try? Assets.userFolder() else {return Self()}
+        return Self(file:root.appendingPathComponent("fixed-"+pageID+".json"))
+    }
+    mutating func save()throws {
+        guard changed,let file else {return}
+        let bytes=try JSONEncoder().encode(current)
+        try bytes.write(to:file,options:.atomic)
+        changed=false
+    }
+    private mutating func collect(_ gone:[InkBinding]){
+        guard !gone.isEmpty else{return}
+        changed=true
+        past.append(contentsOf:gone)
+        if past.count>180 {past.removeFirst(past.count-180)}
+    }
+    mutating func clear(){
+        let old=current
+        current.removeAll()
+        collect(old)
+    }
+    static func pixelBox(_ rect:CGRect,in page:Gray)->Box {
+        let scaled=rect.applying(.init(scaleX:CGFloat(page.width),y:CGFloat(page.height)))
+        return page.bounds.shared(Box(Int(scaled.minX.rounded()),Int(scaled.minY.rounded()),
+                                         Int(scaled.maxX.rounded()),Int(scaled.maxY.rounded())))
+    }
+    /// Return only fresh ink to the recognizer, while retaining its original
+    /// coordinate system. Original PKDrawing bytes are never modified.
+    mutating func remaining(_ page:Gray,strokes:StrokeMap)->Gray {
+        func exists(_ binding:InkBinding)->Bool {
+            let rect=binding.fragment.originalFrame
+            guard binding.paths.contains(where:{strokes.touches($0,rect)}) else {return false}
+            return page.inkBox(Self.pixelBox(rect,in:page),below:235) != nil
+        }
+        let revived=past.filter(exists)
+        if !revived.isEmpty {
+            let keys=Set(revived.map{$0.fragment.id})
+            past.removeAll{keys.contains($0.fragment.id)}
+            changed=true
+        }
+        var keep=[InkBinding](),removed=[InkBinding]()
+        for binding in current {
+            if exists(binding) {keep.append(binding)} else {removed.append(binding)}
+        }
+        collect(removed)
+        // A resurrected fragment must not compete with a newer manual edit.
+        for r in revived where !keep.contains(where: {
+            !$0.paths.isDisjoint(with:r.paths) && $0.fragment.frame.intersects(r.fragment.frame)
+        }) {keep.append(r)}
+        current=keep
+        var fresh=page
+        for v in current {
+            let box=page.bounds.shared(Self.pixelBox(v.fragment.originalFrame,in:page).expanded(1,1))
+            guard box.area>0 else {continue}
+            let stride=page.width
+            fresh.pixels.withUnsafeMutableBufferPointer { pixels in
+                for y in box.t..<box.b {
+                    pixels.baseAddress!.advanced(by:y*stride+box.l).update(repeating:255,count:box.width)
+                }
+            }
+        }
+        return fresh
+    }
+    func merge(_ novel:InkPage,source:Gray)->InkPage {
+        if novel.rows.joined().contains(where:{$0.cell != nil}) || current.contains(where:{$0.fragment.cell != nil}) {
+            return InkPage.gridded(Array(novel.rows.joined())+current.map(\.fragment),
+                                    skipped:novel.outsideGrid ?? 0,truncated:novel.truncated)
+        }
+        var lines=novel.rows.map{ row in row.flatMap {CharacterLayout.glyphs($0,on:source)} }
+        for bound in current {
+            let f=bound.fragment
+            if let r=lines.firstIndex(where:{r in
+                guard let other=r.first else {return false}
+                let overlap=min(other.frame.maxY,f.frame.maxY)-max(other.frame.minY,f.frame.minY)
+                return overlap>0.55*min(other.frame.height,f.frame.height)
+            }) {lines[r].append(f)} else {lines.append([f])}
+        }
+        let sorted=lines.map{$0.sorted{$0.frame.minX<$1.frame.minX}}.sorted{a,b in
+            (a.map{$0.frame.midY}.min() ?? 0)<(b.map{$0.frame.midY}.min() ?? 0)
+        }
+        return InkPage(rows:sorted,truncated:novel.truncated)
+    }
+    mutating func accept(_ fragments:[Fragment],strokes:StrokeMap) {
+        var positions=Dictionary(uniqueKeysWithValues:current.enumerated().map{($0.element.fragment.id,$0.offset)})
+        for item in fragments {
+            if let n=positions[item.id] {
+                let original=current[n].fragment
+                if item.value != original.value || item.kind != original.kind || item.note != original.note || item.inkColor != original.inkColor {
+                    current[n].fragment=item;changed=true
+                }
+                continue
+            }
+            let sources=strokes.sources(for:item.originalFrame)
+            guard !sources.isEmpty else {continue}
+            current.append(InkBinding(fragment:item,paths:sources))
+            positions[item.id]=current.count-1
+            changed=true
+        }
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
+extension LockedInk {
+    /// Independent of the user's book and the OCR weights. Two artificial Han
+    /// characters exercise recognition placement, the eraser, undo and reload.
+    @MainActor static func selfCheck() throws -> [String:Bool] {
+        let size=CGSize(width:192,height:160)
+        func path(_ a:CGPoint,_ b:CGPoint,width:CGFloat,t:Double) -> PKStrokePath {
+            let points=(0...36).map { n -> PKStrokePoint in
+                let q=CGFloat(n)/36
+                let p=CGPoint(x:a.x+(b.x-a.x)*q,y:a.y+(b.y-a.y)*q)
+                return PKStrokePoint(location:p,timeOffset:Double(n)/120,
+                        size:CGSize(width:width,height:width),opacity:1,force:1,azimuth:0,altitude:.pi/2)
+            }
+            return PKStrokePath(controlPoints:points,creationDate:Date(timeIntervalSinceReferenceDate:t))
+        }
+        func line(_ x:Int,_ y:Int,_ x2:Int,_ y2:Int,_ t:Double) -> PKStroke {
+            let s=path(CGPoint(x:x,y:y),CGPoint(x:x2,y:y2),width:4,t:t)
+            return PKStroke(ink:PKInk(.pen,color:.black),path:s,randomSeed:7)
+        }
+        func pixels(_ d:PKDrawing)throws->Gray {
+            var image=UIImage()
+            UITraitCollection(userInterfaceStyle:.light).performAsCurrent {
+                image=d.image(from:CGRect(origin:.zero,size:size),scale:1)
+            }
+            guard let cg=image.cgImage else {throw InkError.problem("无法生成固定位置测试页。")}
+            return try Gray(image:cg)
+        }
+        let strokes=[line(22,64,72,64,1),line(47,38,47,91,2),line(104,47,138,47,3),line(96,81,146,81,4)]
+        let original=PKDrawing(strokes:strokes)
+        let bitmap=try pixels(original)
+        let test=Fragment(kind:.text,text:"十二",latex:"",note:"",source:Data(),
+            frame:CGRect(x:18/size.width,y:34/size.height,width:133/size.width,height:61/size.height))
+        let pair=CharacterLayout.glyphs(test,on:bitmap)
+        guard pair.count==2 else {return ["individualHan":false]}
+        var fixed=Self()
+        fixed.accept(pair,strokes:StrokeMap(drawing:original,size:size))
+        func same(_ expected:[Fragment]) -> Bool {
+            fixed.current.count==expected.count && expected.allSatisfy { e in
+                fixed.current.contains { $0.fragment.id==e.id && $0.fragment.frame==e.frame && $0.fragment.value==e.value }
+            }
+        }
+        func clear(_ d:PKDrawing)throws->Bool {
+            try fixed.remaining(pixels(d),strokes:StrokeMap(drawing:d,size:size)).inkBox(below:195)==nil
+        }
+        var checks=["individualHan":same(pair) && fixed.current.allSatisfy{$0.paths.count==2}]
+        if #available(iOS 27.0,macCatalyst 27.0,*) {
+            let brush=path(CGPoint(x:37,y:26),CGPoint(x:37,y:100),width:10,t:6)
+            let cut=original.erasingPath(brush)
+            checks["splitStroke"]=try clear(cut) && same(pair) && cut.strokes.count>original.strokes.count
+            checks["afterReload"]=try clear(PKDrawing(data:cut.dataRepresentation())) && same(pair)
+        }
+        checks["oneStrokeLeft"]=try clear(PKDrawing(strokes:Array(strokes.dropFirst()))) && same(pair)
+        let after=PKDrawing(strokes:Array(strokes.dropFirst(2)))
+        checks["removeOne"]=try clear(after) && same([pair[1]])
+        checks["undoRemoval"]=try clear(original) && same(pair)
+        checks["redoRemoval"]=try clear(after) && same([pair[1]])
+        let newInk=PKDrawing(strokes:[line(22,64,72,64,7),line(47,38,47,91,8)]+Array(strokes.dropFirst(2)))
+        checks["newInkAtSamePlace"]=try !clear(newInk) && same([pair[1]])
+        checks["blank"]=try clear(PKDrawing()) && fixed.current.isEmpty
+        return checks
+    }
+}
+#endif

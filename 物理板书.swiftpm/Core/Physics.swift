@@ -1,0 +1,152 @@
+import Foundation
+
+enum ContentKind:String, Codable, Sendable {case text, formula, ink}
+
+struct Fragment:Codable, Identifiable, Sendable {
+    var id=UUID()
+    var kind:ContentKind
+    var text:String
+    var latex:String
+    var note:String
+    var source:Data
+    var frame:CGRect = .zero
+    var vertical:Bool? = nil
+    var cell:CellMark? = nil
+    var inkFrame:CGRect? = nil
+    var inkColor:String? = nil
+    var originalFrame:CGRect {inkFrame ?? frame}
+    var value:String {kind == .formula ? latex : text}
+    var showCheck:Bool { !note.isEmpty }
+    var copied:String {
+        switch kind {
+        case .text: return text
+        case .formula: return "$"+latex+"$"
+        case .ink: return ""
+        }
+    }
+}
+struct InkPage:Codable, Sendable {
+    var rows:[[Fragment]]
+    var truncated=false
+    var outsideGrid:Int? = nil
+    var empty:Bool { rows.allSatisfy{$0.isEmpty} }
+    var reviewCount:Int { rows.joined().filter{$0.showCheck}.count }
+    var plain:String {rows.map(Self.transcription).joined(separator:"\n")}
+}
+extension String {
+    func hasRx(_ pat:String)->Bool {range(of:pat,options:.regularExpression) != nil}
+    func replacingRx(_ pat:String,_ new:String) -> String { replacingOccurrences(of:pat,with:new,options:.regularExpression) }
+    var tight:String {filter{!$0.isWhitespace}}
+    var hasHan:Bool {hasRx(#"[\u3400-\u9FFF\uF900-\uFAFF]"#)}
+    var academicWord:Bool {hasRx(#"[A-Za-z]{4,}"#)}
+    var hasMath:Bool {hasRx(#"[=\^√≈+×÷∝≤≥⁰¹²³⁴⁵⁶⁷⁸⁹⁻₀-₉∫∑∆ΔΩωλ∂θπμϵ]"#)}
+}
+
+enum Physics {
+    static func isProse(_ s:String)->Bool {
+        if s.hasHan {return true}
+        if s.contains("=") || s.contains("≈") {return false}
+        return s.academicWord || s.hasRx(#"(?i)\b(?:the|an|of|to|in|is|and|per|new|for|let|at|if|or|on|as|by|was|can|you)\b"#)
+    }
+    static func valid(_ s:String)->Bool {
+        guard !s.isEmpty, s.count<480, !s.contains("�"), !s.hasPrefix("_"), !s.hasPrefix("^"), !s.hasPrefix(#"\_"#),
+              !s.hasRx(#"\\(?:lefted|html|href|includegraphics|url|input|define|gdef|require|tag|class)|[\^_]\{[-+]?\}|\{\{\}\}"#)
+        else {return false}
+        var n=0
+        for c in s {if c=="{" {n+=1}; if c=="}" {n-=1}; if n<0 || n>25 {return false}}
+        return n==0
+    }
+    /// Remove tokenization spaces without swallowing the next variable into a TeX command.
+    static func tidy(_ raw:String) -> String {
+        let s=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+            .replacingOccurrences(of:"−",with:"-")
+        var result="",cmd=false,space=false,word=false
+        for c in s {
+            if c.isWhitespace {space=true;continue}
+            if space && word && c.isLetter {result.append(" ");word=false;cmd=false}
+            space=false
+            if c=="\\" {cmd=true;word=false}
+            else if cmd && c.isASCII && c.isLetter {word=true}
+            else {word=false;cmd=false}
+            result.append(c)
+        }
+        result=result.replacingRx(#"\^\{\{(-?\d+)\}\}"#,"^{$1}")
+        if result.hasPrefix(#"\boxed{"#),result.last=="}" {
+            let unboxed=String(result.dropFirst(7).dropLast())
+            if valid(unboxed) {result=unboxed}
+        }
+        if result.hasSuffix(".") {result.removeLast()}
+        return result
+    }
+    static func rank(_ m:Reading,_ line:String)->Float {
+        let tex=tidy(m.value)
+        guard valid(tex) else {return -1}
+        var q=m.score+0.09*m.lowest
+        if line.contains("=") && !tex.contains("=") {q-=0.35}
+        if tex.contains(#"\begin"#) || tex.contains(#"\\"#) {q-=0.17}
+        if tex.hasPrefix("|") || tex.hasPrefix(#"\left["#) || m.value.hasPrefix(#"\boxed"#) {q-=0.09}
+        if line.hasRx(#"[⁻−-][¹²³123]"#) && !tex.contains("^{-") {q-=0.22}
+        if line.contains("²") && !tex.contains("^") {q-=0.14}
+        return q
+    }
+    static func normalizedUnit(_ s:String)->String {
+        var v=s
+        // Only typeset a unit when there is an explicit negative exponent.
+        let pat = #"(?:\\[,;! ]|\\quad)*(?:\\mathrm\{m(?:\\[,;])?s\}\^\{-(\d+)\}|\\mathrm\{m(?:\\[,;])?s\^\{-(\d+)\}\}|ms\^\{-(\d+)\}|\\mathrm\{m\}\\?[,;]?\\mathrm\{s\}\^\{-(\d+)\})$"#
+        if let r=v.range(of:pat,options:.regularExpression) {
+            let prefix=String(v[..<r.lowerBound])
+            let number=String(v[r].filter{$0.isNumber})
+            if prefix.isEmpty || prefix.last?.isNumber==true {
+                v=prefix+(prefix.isEmpty ? "":#"\,"#) + #"\mathrm{m}\,\mathrm{s}^{-"#+number+"}"
+            }
+        }
+        return v
+    }
+    static func refine(_ expr:String, evidence:String, assist:Bool) -> (String,String) {
+        let raw=evidence.tight
+        var v=expr, check=[String]()
+        if assist {
+            // Physics priors are suggestions. Always flag substitutions of ambiguous variables.
+            if v.hasRx(#"[vxyaUItTEFRpQV]_\{[oO]\}"#) {
+                v=v.replacingRx(#"([vxyaUItTEFRpQV])_\{[oO]\}"#,"$1_{0}")
+                check.append("下标 o 或 0，暂按初始值 0 排版")
+            }
+            if raw.contains("v") && !raw.contains("V") && v.contains("V") && (raw.contains("v²") || raw.contains("v2")) {
+                v=v.replacingOccurrences(of:"V^",with:"v^").replacingOccurrences(of:"V_",with:"v_")
+                if v != expr && !check.contains("核对 v 和 V") {check.append("核对 v 和 V")}
+            }
+            if raw.contains("v") && !raw.contains("γ") && v.contains(#"\gamma"#) && v.contains("_") {
+                v=v.replacingOccurrences(of:#"\gamma"#,with:"v");check.append("核对 v 和 γ")
+            }
+            if raw.hasPrefix("v"),raw.filter({$0=="v"}).count>=2,!raw.contains("ν"),v.contains(#"\nu_"#) {
+                v=v.replacingOccurrences(of:#"\nu_"#,with:"v_");check.append("核对 v 和 ν")
+            }
+            if v.first=="|",v.last=="|",v.contains("="),!raw.contains("|"),v.count>2 {
+                v=String(v.dropFirst().dropLast());check.append("核对两端竖线")
+            }
+            if raw.hasSuffix("as"),v.hasSuffix("aS") || v.hasSuffix("AS") {
+                v=String(v.dropLast(2))+"as";check.append("核对 a、s 的大小写")
+            }
+        }
+        if expr.hasRx(#"[vV]_\{[oO]\}"#) && !assist {check.append("核对下标 o 和 0")}
+        if expr.hasRx(#"V_\{[oO0]\}"#) && raw.hasPrefix("V") {check.append("核对初速度 v 或电压 V")}
+        return (normalizedUnit(v),check.joined(separator:" · "))
+    }
+    static func openVCorrection(_ latex:String, image:Gray) -> String? {
+        let prefixes=[#"\vee"#,#"\nabla"#,#"\sqrt"#]
+        guard let prefix=prefixes.first(where:{latex.hasPrefix($0)}) else {return nil}
+        let suffix=String(latex.dropFirst(prefix.count))
+        guard suffix.hasRx(#"^(?:[_\^]\{[a-zA-Z0-9]{1,3}\}){1,2}$"#),
+              PageLayout.openVWithScript(image) else {return nil}
+        return "v"+suffix
+    }
+    static func compactScript(text:String, crop:Gray)->String? {
+        var s=Array(text.tight)
+        if s.count==2, "vV∨√".contains(s[0]),"。.".contains(s[1]),PageLayout.openVWithScript(crop) {s[1]="0"}
+        if s.count==2, "∨√".contains(s[0]),PageLayout.openVWithScript(crop) {s[0]="v"}
+        guard s.count==2, s[0].isLetter, s[0].isASCII,
+              s[1].isNumber || "okpxtynOm".contains(s[1]),let raised=PageLayout.script(crop) else {return nil}
+        let digit=s[1].wholeNumberValue.map{String($0)} ?? String(s[1])
+        return String(s[0])+(raised ? "^{":"_{")+digit+"}"
+    }
+}

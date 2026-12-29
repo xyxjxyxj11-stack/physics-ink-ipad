@@ -1,0 +1,2 @@
+// Personal signing settings are never committed.
+#include? "LocalSigning.xcconfig"

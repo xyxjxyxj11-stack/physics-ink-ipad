@@ -1,0 +1,283 @@
+'use strict';
+let chosen = null;
+async function registerType(src, localName){
+  if (chosen) {document.fonts.delete(chosen);chosen=null}
+  if (!src && !localName) return false;
+  const spec = src ? 'url("data:font/ttf;base64,'+src+'")' : 'local("'+localName.replace(/[^a-zA-Z0-9_\-\u3400-\u9fff ]/g,'')+'")';
+  const face=await new FontFace('RequestedInk',spec).load();
+  document.fonts.add(face);chosen=face;return true;
+}
+function makeSpan(txt,style) {
+  const v=document.createElement('span');v.className=style;v.textContent=txt;return v
+}
+// A large reference em improves precision of thin rules, scripts and nested
+// positions in WebKit. The resulting PDF retains real fonts and vector paths.
+let generation = 0;
+const canvas = document.createElement('canvas').getContext('2d');
+const han = /^[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/u;
+const parts = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]+|[^\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]+/gu;
+const blanks = /[\s\u200b-\u200f\u2060\ufeff]/gu;
+
+// Treat a combining mark and its base as a single upright glyph. IDs and
+// orientation come from the source geometry, never from a TeX aspect ratio.
+const grapheme = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter('zh-Hans',{granularity:'grapheme'}) : null;
+function buildColumn(el, value) {
+  const text = value.replace(blanks,'');
+  const characters = grapheme ? Array.from(grapheme.segment(text),p=>p.segment) : Array.from(text);
+  if (!characters.length || characters.length > 240) throw new Error('Invalid column');
+  el.classList.add('ink-column');
+  for (const ch of characters) {
+    const cell = makeSpan('', 'ink-letter');
+    cell.append(makeSpan(ch,han.test(ch)?'zh':'latin'),makeSpan('', 'ink-baseline'));
+    el.append(cell);
+  }
+}
+
+function buildRun(v, inline) {
+  const el = document.createElement('div');
+  el.className = 'run';
+  if (v.math) {
+    katex.render((inline ? '\\textstyle ' : '\\displaystyle ') + v.value, el, {
+      displayMode:false, output:'html', throwOnError:true, trust:false, strict:'ignore',
+      minRuleThickness:0.05, maxSize:6, maxExpand:180
+    });
+    if (/^[±∓=+−×÷∼∝≤≥]$/u.test(el.textContent)) el.append(makeSpan('', 'ink-baseline'));
+    // When space is tight we may reduce only automatic relation and binary
+    // operator spacing. Keep explicit thin spaces in numbers and SI units.
+    for (const s of el.querySelectorAll('.katex-base > .mspace, .base > .mspace')) {
+      if (s.style.marginRight === '0.2778em') s.classList.add('ink-rel-gap');
+      if (s.style.marginRight === '0.2222em') s.classList.add('ink-bin-gap');
+    }
+  } else if (v.vertical === true) {
+    buildColumn(el,v.value);
+  } else {
+    for (const s of v.value.match(parts) || []) el.append(makeSpan(s,han.test(s)?'zh':'latin'));
+    el.append(makeSpan('', 'ink-baseline'));
+  }
+  if (!el.textContent.replace(blanks,'') || el.querySelector('.katex-error')) throw new Error('Empty ink');
+  return el;
+}
+
+function glyphs(run) {
+  const css = getComputedStyle(run);
+  canvas.font = [css.fontStyle,css.fontWeight,css.fontSize,css.fontFamily].join(' ');
+  return canvas.measureText(run.textContent);
+}
+
+function textBox(el, origin) {
+  const baseline = el.lastElementChild.getBoundingClientRect().top - origin.top;
+  let top = Infinity, bottom = -Infinity, left = Infinity, right = -Infinity;
+  for (const run of el.querySelectorAll('.zh, .latin')) {
+    if (!run.textContent.trim()) continue;
+    const m = glyphs(run);
+    const x = run.getBoundingClientRect().left - origin.left;
+    top = Math.min(top,baseline - m.actualBoundingBoxAscent);
+    bottom = Math.max(bottom,baseline + m.actualBoundingBoxDescent);
+    left = Math.min(left,x - m.actualBoundingBoxLeft);
+    right = Math.max(right,x + m.actualBoundingBoxRight);
+  }
+  if (right > left && bottom > top) return {top,bottom,left,right};
+  return null;
+}
+
+function measure(el,math) {
+  const rect = el.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  if (!math) return textBox(el,rect);
+  // A freestanding operator is aligned by its own ink, not by its position
+  // above/below a missing equation baseline.
+  if (el.lastElementChild.matches('.ink-baseline')) {
+    const symbol=el.querySelector('.mord, .mrel, .mbin');
+    if (symbol) {
+      const m=glyphs(symbol);
+      const base=el.lastElementChild.getBoundingClientRect().top-rect.top;
+      const x=symbol.getBoundingClientRect().left-rect.left;
+      // For =, − and ∼ both strokes sit above the baseline; some WebKit
+      // versions clamp their negative descent to zero. TeX's axis is 0.25em.
+      if (/^[=−∼]$/u.test(symbol.textContent)) {
+        const em=parseFloat(getComputedStyle(symbol).fontSize);
+        const axis=base-.25*em;
+        const half=Math.max(.03*em,m.actualBoundingBoxAscent-.25*em);
+        return {top:axis-half,bottom:axis+half,left:x-m.actualBoundingBoxLeft,right:x+m.actualBoundingBoxRight};
+      }
+      if (m.actualBoundingBoxAscent+m.actualBoundingBoxDescent>0) {
+        return {top:base-m.actualBoundingBoxAscent,bottom:base+m.actualBoundingBoxDescent,
+                left:x-m.actualBoundingBoxLeft,right:x+m.actualBoundingBoxRight};
+      }
+    }
+  }
+  // KaTeX 0.19 uses prefixed class names. Each outer strut encodes the
+  // ascent/depth of one TeX box. Including nested struts double-counts scripts.
+  const struts = el.querySelectorAll('.katex-html > .katex-base > .katex-strut, .katex-html > .base > .strut');
+  let top = Infinity,bottom = -Infinity;
+  for (const s of struts) {
+    const b = s.getBoundingClientRect();
+    top = Math.min(top, b.top-rect.top);
+    bottom = Math.max(bottom, b.bottom-rect.top);
+  }
+  if (!(bottom > top)) return null;
+  // The descenders of italic p, j, f and Greek letters can extend left of
+  // their advance box. Allow the ink, not just the glyph origin, to fit.
+  const first = el.querySelector('.mathnormal');
+  let left = 0;
+  if (first) {
+    const x = first.getBoundingClientRect().left - rect.left;
+    if (x < 12) left = Math.min(0,x - (glyphs(first).actualBoundingBoxLeft || 0));
+  }
+  return {top,bottom,left,right:rect.width};
+}
+
+// WebKit can resolve a downloaded calligraphy face differently on a detached
+// canvas and clamp glyph descents to zero. Measure its actual alpha on a
+// hidden, document-bound probe. Only metrics are retained for this layout.
+// The final layer still uses the font's own vector outlines.
+let columnProbe;
+function columnBounds(cell, cache) {
+  try {
+    if (!columnProbe) {
+      const source=document.createElement('canvas');
+      source.width=256; source.height=240; source.hidden=true;
+      document.body.appendChild(source);
+      columnProbe=source.getContext('2d',{willReadFrequently:true});
+    }
+    const mark=cell.firstElementChild, css=getComputedStyle(mark);
+    const font=[css.fontStyle,css.fontWeight,css.fontSize,css.fontFamily].join(' ');
+    const key=font+'|'+mark.textContent;
+    let bounds=cache.get(key);
+    if (!bounds) {
+      const ctx=columnProbe;
+      ctx.clearRect(0,0,256,240);
+      ctx.font=font;
+      ctx.fillText(mark.textContent,64,152);
+      const pixels=ctx.getImageData(0,0,256,240).data;
+      let l=256,t=240,r=0,b=0;
+      for (let i=3;i<pixels.length;i+=4) if (pixels[i]>16) {
+        const x=(i>>2)&255,y=i>>10;
+        l=Math.min(l,x); t=Math.min(t,y); r=Math.max(r,x+1); b=Math.max(b,y+1);
+      }
+      ctx.clearRect(0,0,256,240);
+      if (r>l && b>t && l>0 && r<256 && t>0 && b<240) {
+        bounds={left:l-64,right:r-64,top:t-152,bottom:b-152};
+        cache.set(key,bounds);
+      }
+    }
+    if (bounds) {
+      const base=cell.lastElementChild.getBoundingClientRect().top-cell.getBoundingClientRect().top;
+      return {left:bounds.left,right:bounds.right,top:base+bounds.top,bottom:base+bounds.bottom};
+    }
+  } catch {}
+  return textBox(cell,cell.getBoundingClientRect());
+}
+
+// Give all letters the same em scale. Align the actual glyphs, including
+// slanted overhangs, not their unequal line boxes. First and last ink stay
+// anchored to the column ends even when the narrowest axis limits the scale.
+function fitColumn(run,w,h) {
+  const cells = Array.from(run.el.children);
+  const ink = cells.map(cell=>columnBounds(cell,run.columnCache));
+  if (!cells.length || ink.some(b=>!b)) return null;
+  const heights=ink.map(b=>b.bottom-b.top);
+  const maxWidth=Math.max(...ink.map(b=>b.right-b.left));
+  const n=cells.length;
+  let step=0;
+  for (let i=1;i<n;i++) step=Math.max(step,(heights[i-1]+heights[i])/2+10);
+  const extent=(heights[0]+heights[n-1])/2+step*(n-1);
+  const pad=Math.min(1.3,Math.max(.8,Math.min(w,h/n)*.038),w*.10,h*.08);
+  const k=Math.min((w-2*pad)/maxWidth,(h-2*pad)/extent);
+  if (!(k>0 && Number.isFinite(k)) || Math.max(...heights)*k < 2.5) return null;
+  const first=n===1 ? h/2 : pad+heights[0]*k/2;
+  const gap=n===1 ? 0 : (h-pad-heights[n-1]*k/2-first)/(n-1);
+  const placements=ink.map((b,i)=>({
+    cell:cells[i], x:w/2-(b.left+b.right)*k/2, y:first+i*gap-(b.top+b.bottom)*k/2
+  }));
+  return {run,k,placements,score:k,tight:false};
+}
+
+function fit(run,w,h) {
+  if (run.el.classList.contains('ink-column')) return fitColumn(run,w,h);
+  const b = measure(run.el,run.math);
+  if (!b) return null;
+  const single = run.math && run.el.textContent.replace(blanks,'').length <= 2;
+  const pad = run.math ? Math.min(3.2,Math.max(1.1,h*(single ? .076 : .058))) : 1.2;
+  const vertical = (h - Math.min(pad, h*.079)) / (b.bottom-b.top);
+  const horizontal = (w - Math.min(1.3, w*.065)) / (b.right-b.left);
+  // Bound the optical size of punctuation and single-letter symbols in
+  // a cell. A dot or minus must not grow to fill an entire square.
+  const k = Math.min(horizontal,vertical,run.slot ? h/75 : Infinity);
+  if (!(k>0 && Number.isFinite(k))) return null;
+  // Prefer full-size numerators unless an inline fraction gives its body
+  // substantially more room. Never stretch one axis independently.
+  const score = k * (run.inline ? (run.el.querySelector('.mfrac') ? .745 : .88) : 1);
+  return {run,b,k,score,tight:horizontal < vertical*.97};
+}
+
+async function layoutInk(items,W,H) {
+  const ticket=++generation;
+  const main=document.querySelector('main');
+  main.replaceChildren();
+  main.style.width=W+'px';main.style.height=H+'px';
+  const failed=[],groups=[],columnCache=new Map();
+  for (const v of items) {
+    const x=v.x*W,y=v.y*H,w=v.w*W,h=v.h*H;
+    const box=document.createElement('div');
+    box.className='ink-box';
+    if (/^#[0-9a-f]{6}$/i.test(v.color || '')) box.style.color=v.color;
+    if (![x,y,w,h].every(Number.isFinite) || w<1 || h<1 || typeof v.value!=='string' ||
+        /[\ufffd\ufffc]/u.test(v.value) || (v.math && (
+          /^[□▢☐◻]+$/u.test(v.value.trim()) ||
+          /\\(?:color|textcolor|colorbox|phantom|vphantom|hphantom)\b/.test(v.value) ||
+          /\\(?:sqrt|boxed|fbox|[dt]?frac)\s*\{\s*\}/.test(v.value)))) {
+      failed.push(v.id);continue;
+    }
+    Object.assign(box.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    const choices=[];
+    const styles=v.math && /\\(?:frac|sum|prod|int|lim|sqrt|binom)(?![A-Za-z])/.test(v.value) ? [false,true] : [false];
+    for (const inline of styles) {
+      try {
+        const el=buildRun(v,inline);
+        box.append(el);choices.push({el,math:v.math,inline,columnCache,slot:v.slot});
+      } catch {}
+    }
+    if (!choices.length) {failed.push(v.id);continue}
+    main.appendChild(box);
+    groups.push({id:v.id,w,h,box,choices});
+  }
+  // Flush once before waiting. WebKit starts loading a font only after it has
+  // determined that some glyph in the current layout uses it.
+  void main.offsetHeight;
+  if (main.querySelector('.ink-column')) {
+    await Promise.allSettled([
+      document.fonts.load('108px InkChinese','物理'),
+      document.fonts.load('italic 100px EnglishNote','Physics')
+    ]);
+  }
+  await document.fonts.ready;
+  if (ticket!==generation) return items.map(v=>v.id);
+  const compress=[];
+  for (const group of groups) {
+    const {w,h}=group;
+    const options=group.choices.map(run=>fit(run,w,h)).filter(Boolean);
+    group.best=options.sort((a,b)=>b.score-a.score)[0];
+    if (group.best?.tight && group.best.run.el.querySelector('.ink-rel-gap, .ink-bin-gap')) compress.push(group);
+  }
+  for (const g of compress) g.best.run.el.classList.add('compact');
+  for (const g of compress) g.best=fit(g.best.run,g.w,g.h);
+  for (const g of groups) {
+    if (!g.best) {g.box.remove();failed.push(g.id);continue}
+    const {run,b,k}=g.best;
+    for (const opt of g.choices) if (opt!==run) opt.el.remove();
+    if (g.best.placements) {
+      for (const {cell,x,y} of g.best.placements) {
+        cell.style.transform='translate('+x+'px,'+y+'px) scale('+k+')';
+      }
+      continue;
+    }
+    const dx=run.slot ? g.w/2-(b.left+b.right)*k/2 : Math.min(.64,g.w*.03)-b.left*k;
+    const dy=g.h/2 - (b.bottom+b.top)*k/2;
+    run.el.style.transform='translate('+dx+'px,'+dy+'px) scale('+k+')';
+  }
+  void main.offsetHeight;
+  await document.fonts.ready;
+  return failed;
+}

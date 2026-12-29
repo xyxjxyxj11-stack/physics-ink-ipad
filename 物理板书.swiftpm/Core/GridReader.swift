@@ -1,0 +1,205 @@
+import Foundation
+
+struct GridReader {
+    let words:LineReader
+    let math:FormulaReader
+    let library:EquationIndex
+    typealias Answer=(kind:ContentKind,value:String,note:String)
+
+    static func shortMath(_ s:String)->String {
+        let key=Physics.tidy(s)
+            .replacingRx(#"^\\(?:mathit|mathrm|mathbf|text|operatorname)\{([A-Za-z0-9])\}$"#,"$1")
+        let replacement=["−":"-","–":"-","—":"-","＝":"=","×":#"\times"#,"±":#"\pm"#,"÷":#"\div"#,"·":#"\cdot"#,
+                         "∫":#"\int"#,"∞":#"\infty"#,"∝":#"\propto"#,"√":#"\sqrt{}"#,"≈":#"\approx"#,
+                         "＞":">","＜":"<","≤":#"\le"#,"≥":#"\ge"#,"→":#"\to"#,"∂":#"\partial"#]
+        return replacement[key] ?? key
+    }
+    static func recognized(_ s:String,script:Bool)->Bool {
+        if s.count==1,let c=s.first,c.isASCII && (c.isLetter || c.isNumber || "+-=.,()[]/<>!%:|".contains(c)) {return true}
+        if script && (s.hasRx(#"^[+-]?[0-9]{1,3}$"#) || ["min","max","rms","avg"].contains(s)) {return true}
+        return [#"\times"#,#"\pm"#,#"\div"#,#"\cdot"#,#"\int"#,#"\infty"#,#"\propto"#,
+                #"\approx"#,#"\le"#,#"\ge"#,#"\to"#,#"\partial"#,#"\sum"#,#"\mp"#,#"\ne"#].contains(s)
+    }
+    static func operatorSign(_ g:Gray,_ b:Box)->String? {
+        guard b.width>=8 else {return nil}
+        if b.width>=b.height*4 {return "-"}
+        if b.width>8,b.height>8,b.height*10>b.width*6,b.height*10<b.width*16 {
+            // Two narrow crossing strokes, in a row of mathematical symbols.
+            let w=b.width,h=b.height
+            let top=g.inkBox(Box(b.l,b.t,b.r,b.t+h/4),below:185)
+            let bottom=g.inkBox(Box(b.l,b.b-h/4,b.r,b.b),below:185)
+            let left=g.inkBox(Box(b.l,b.t,b.l+w/4,b.b),below:185)
+            let right=g.inkBox(Box(b.r-w/4,b.t,b.r,b.b),below:185)
+            if let top,let bottom,let left,let right,
+               top.width*10<w*4,bottom.width*10<w*4,left.height*10<h*4,right.height*10<h*4,
+               abs(top.cx-b.cx)*5<w,abs(bottom.cx-b.cx)*5<w,abs(left.cy-b.cy)*5<h,abs(right.cy-b.cy)*5<h {
+                return "+"
+            }
+        }
+        if b.height*10<=b.width*9 {
+            var ys=[Range<Int>](),start:Int?
+            for y in b.t...b.b {
+                let active=y<b.b && g.inkBox(Box(b.l,y,b.r,y+1),below:185) != nil
+                if active && start==nil {start=y}
+                if !active,let s=start {ys.append(s..<y);start=nil}
+            }
+            if ys.count==2 && ys.allSatisfy({ r in
+                guard let line=g.inkBox(Box(b.l,r.lowerBound,b.r,r.upperBound),below:185) else {return false}
+                return line.width*4>=3*b.width && line.width>=3*line.height
+            }) {return "="}
+        }
+        return nil
+    }
+    static func shapeV(_ g:Gray,_ b:Box)->Bool {
+        guard b.width>=10,b.height>=10,b.width*10>b.height*6,b.width*10<b.height*19 else {return false}
+        func span(_ a:Int,_ c:Int)->Box? {g.inkBox(Box(b.l,b.t+b.height*a/10,b.r,b.t+b.height*c/10),below:185)}
+        guard let top=span(0,3),let mid=span(4,6),let low=span(8,10) else {return false}
+        return top.width*5>=b.width*4 && mid.width*5<=4*b.width && low.width*2<=b.width &&
+            low.cx>=b.l+b.width/4 && low.cx<=b.r-b.width/4 &&
+            g.inkBox(Box(b.l+b.width*4/10,b.t,b.l+b.width*6/10,b.t+b.height*3/10),below:185)==nil
+    }
+    static func choose(_ g:Gray,ocr:Reading,math:Reading,mode:CellMode,script:Bool)->Answer? {
+        let m=shortMath(math.value),t=shortMath(ocr.value)
+        guard let box=g.inkBox(below:185) else {return nil}
+        if mode == .chinese && t.hasHan && t.count==1 && ocr.score>0.20 {
+            return (.text,t,ocr.score<0.78 ? "核对汉字":"")
+        }
+        if mode != .chinese && mode != .english,let op=operatorSign(g,box){
+            return (.formula,op,"")
+        }
+        if mode != .chinese && mode != .english, let greek=GreekSymbols.resolve(g,math:math,ocr:ocr,preferGreek:mode == .greek && !script) {
+            return (.formula,greek.tex,greek.note)
+        }
+        if mode == .greek && !script && !(t.first?.isNumber==true || m.first?.isNumber==true) {return nil}
+        let useM=recognized(m,script:script),useT=recognized(t,script:script)
+        if mode == .auto && t.hasHan && t.count==1 && ocr.score>0.56 && (!useM || math.score<0.68) {
+            return (.text,t,ocr.score<0.83 ? "核对汉字":"")
+        }
+        if mode == .chinese {return nil}
+        if script && (t=="0" || m=="0" || (m.lowercased()=="o" && t.lowercased()=="o")) &&
+            ["O","o","0","○","〇","。",""].contains(t) && (m=="0" || !useM || m.lowercased()=="o") {
+            return (.formula,"0",t=="0" ? "":"核对角标 0 和 o")
+        }
+        if mode != .english, shapeV(g,box), m != "Y" && t != "Y" {
+            return (.formula,(m=="V" && t=="V") ? "V":"v","核对速度 v、电压 V 或频率 ν")
+        }
+        var selected="",ambiguous=false
+        if useT && useM && t==m {selected=m}
+        else if useT && (ocr.score>=0.57 || !useM) && (t.first?.isNumber==true || t.first=="-" || mode == .english) {
+            selected=t;ambiguous=ocr.score<0.85 || (useM && m != t)
+        } else if useM && math.score>=0.54 && (!useT || math.score>=ocr.score-0.035 || (mode.math && math.score>0.90)) {
+            selected=m;ambiguous=math.score<0.90 || (useT && m != t)
+        } else if useT && ocr.score>0.39 {
+            selected=t;ambiguous=ocr.score<0.92 || (useM && m != t)
+        } else if useM && math.score>0.4 {
+            selected=m;ambiguous=true
+        }
+        guard !selected.isEmpty else {return nil}
+        if selected=="%" {selected=#"\%"#}
+        if mode == .english && selected.count==1 && selected.first?.isLetter==true {
+            return (.text,selected,ambiguous ? "核对英文字母":"")
+        }
+        return (.formula,selected,ambiguous ? "核对符号和大小写":"")
+    }
+    private func read(_ g:Gray,mode:CellMode,script:Bool,prior:Reading?=nil)throws->Answer? {
+        let ocr=try prior ?? words.read(g)
+        if !script && mode == .auto && ocr.value.count==1 && ocr.value.hasHan &&
+            !"一二十口工人入大于了米又丁八日中".contains(ocr.value) && ocr.score>0.64 {
+            return (.text,ocr.value,ocr.score<0.82 ? "核对汉字":"")
+        }
+        let equation=mode == .chinese ? Reading.empty:try math.read(g)
+        return Self.choose(g,ocr:ocr,math:equation,mode:mode,script:script)
+    }
+    func parse(_ page:Gray,grid:CellGrid,mode:CellMode,locked:Set<CellMark>,assist:Bool) throws -> InkPage {
+        let scan=grid.scan(page,fixed:locked)
+        let hints=try GridWords.hints(page,tiles:Array(scan.tiles.prefix(180)),reader:words,mode:mode)
+        let relations=Set(scan.tiles.filter { Self.operatorSign(page,$0.ink)=="=" }.map{$0.at.row})
+        var list=[Fragment](),skipped=scan.skipped
+        for tile in scan.tiles.prefix(180) {
+            try Task.checkCancellation()
+            let out:[Fragment]=try autoreleasepool {
+                let contextual:CellMode = mode == .auto && relations.contains(tile.at.row) ? .physics : mode
+                var samples=grid.samples(tile,on:page,mode:contextual)
+                let hint=hints[tile.at]
+                if hint != nil {samples=[CellGrid.Sample(slot:.whole,box:tile.ink)]}
+                var initial:Reading?
+                if contextual == .auto && tile.fixed.isEmpty && hint==nil {
+                    let all=page.crop(tile.ink,margin:max(3,tile.ink.height/9))
+                    let ocr=try words.read(all)
+                    if ocr.value.hasHan && ocr.value.count==1 && ocr.score>0.70 && !"一二十口工".contains(ocr.value) {
+                        samples=[CellGrid.Sample(slot:.whole,box:tile.ink)]
+                    }
+                    if samples.count==1 {initial=ocr}
+                }
+                var parts=[Fragment]()
+                for sample in samples {
+                    try Task.checkCancellation()
+                    let b=sample.box
+                    let crop=page.crop(b,margin:max(3,b.height/9))
+                    let script=sample.slot.isScript
+                    let type:CellMode=script || (sample.slot == .base && contextual == .auto) ? .physics:contextual
+                    let answer:Answer?
+                    if let hint {answer=(.text,hint,"")}
+                    else {answer=try read(crop,mode:type,script:script,prior:initial)}
+                    let kind=answer?.kind ?? .ink
+                    let value=answer?.value ?? ""
+                    let slot:CellSlot = sample.slot == .whole && kind == .formula ? .base:sample.slot
+                    let frame=grid.frame(tile.at,slot:slot)
+                    let box=b.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
+                    let mark=CellMark(at:tile.at,slot:slot)
+                    parts.append(Fragment(kind:kind,text:kind == .text ? value:"",latex:kind == .formula ? value:"",
+                        note:answer?.note ?? "此格未辨清，留原笔迹",source:crop.png() ?? Data(),
+                        frame:frame,cell:mark,inkFrame:box))
+                }
+                if assist && mode != .greek,let j=parts.firstIndex(where:{$0.cell?.slot == .base && $0.kind == .formula}),
+                   parts.contains(where:{$0.cell?.slot == .upper && $0.latex=="2"}) {
+                    let v=parts[j].latex
+                    if v=="X" && parts[j].originalFrame.height*grid.size.height < 0.59*grid.step {
+                        parts[j].latex="x";parts[j].note="核对 x 或 X 的平方"
+                    }
+                    if ["V",#"\upsilon"#].contains(v),
+                       parts.contains(where:{$0.cell?.slot == .lower && $0.latex=="0"}) {
+                        parts[j].latex="v";parts[j].note="核对初速度 v、电压 V 或希腊字母 υ"
+                    }
+                }
+                // Never display a free-floating exponent when we couldn't read its base.
+                if parts.contains(where:{$0.cell?.slot == .base && $0.kind == .ink}) {
+                    for i in parts.indices {parts[i].kind = .ink;parts[i].note="主符号未辨清，留原笔迹"}
+                }
+                return parts
+            }
+            if out.isEmpty {skipped+=1}
+            list+=out
+        }
+        var result=InkPage.gridded(list,skipped:skipped,truncated:scan.tiles.count>180)
+        if assist && mode != .english && mode != .chinese && mode != .greek {
+            for i in result.rows.indices {improve(&result.rows[i])}
+        }
+        return result
+    }
+    /// A matching relation may resolve case when all its variables are new.
+    /// Never allow the catalogue to add, delete or reorder a cell or its scripts.
+    private func improve(_ row:inout [Fragment]) {
+        guard row.count>=4,row.count<=32,row.allSatisfy({$0.kind == .formula}),
+              row.contains(where:{$0.latex=="="}),let start=row.first?.cell?.at.col,
+              let end=row.last?.cell?.at.col,end-start+1==Set(row.map{$0.cell?.at.col}).count else {return}
+        let formula=String(InkPage.transcription(row).dropFirst().dropLast())
+        let result=library.adjust(formula,ocr:"")
+        guard !result.note.isEmpty else {return}
+        let original=EquationSpelling.key(formula),corrected=EquationSpelling.key(result.tex)
+        guard original.lowercased()==corrected.lowercased(),original.count==corrected.count else {return}
+        var k=0
+        for j in row.indices {
+            if row[j].cell?.slot.isScript==true {k+=1}
+            let key=EquationSpelling.key(row[j].latex)
+            if key.count==1,row[j].latex.count==1, k<corrected.count {
+                let target=String(corrected[corrected.index(corrected.startIndex,offsetBy:k)])
+                if key != target,key.lowercased()==target.lowercased() {
+                    row[j].latex=target
+                    row[j].note=result.note
+                }
+            }
+            k+=key.count
+        }
+    }
+}

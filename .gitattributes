@@ -1,0 +1,11 @@
+*.bin binary
+*.mlmodel binary
+*.mil -text
+*.woff2 binary
+*.ttf binary
+*.png binary
+*.swift text eol=lf
+*.sh text eol=lf
+*.command text eol=lf
+*.zsh text eol=lf
+*.py text eol=lf

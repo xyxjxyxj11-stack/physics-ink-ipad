@@ -1,0 +1,297 @@
+import Foundation
+import Vision
+import CoreML
+
+/// Serialize the model predictions. The cache contains only the current session.
+actor PageEngine {
+    private let assets:URL
+    private lazy var library=EquationIndex(EquationBook(assets:assets))
+    private var lines:LineReader?, equations:FormulaReader?
+    private struct Key:Hashable {var width:Int; var bytes:Data; var assist:Bool}
+    private var results=[Key:Fragment]()
+    private var readings=[Key:Reading]()
+    init(assets:URL){self.assets=assets}
+    private func load() throws {
+        if lines==nil {lines=try LineReader(assets)}
+        if equations==nil {equations=try FormulaReader(assets)}
+    }
+    func release() { results.removeAll();readings.removeAll();lines=nil;equations=nil }
+    func reset() {results.removeAll();readings.removeAll()}
+    private func text(_ g:Gray) throws -> Reading {
+        let key=Key(width:g.width,bytes:Data(g.pixels),assist:false)
+        if let found=readings[key] {return found}
+        var r=try lines?.read(g) ?? .empty
+        if r.score < 0.5,!PageLayout.fractionStroke(g,g.inkBox() ?? g.bounds),let cg=g.image() {
+            let ocr=VNRecognizeTextRequest()
+            ocr.recognitionLevel = .accurate
+            ocr.recognitionLanguages=["zh-Hans","en-US"]
+            ocr.usesLanguageCorrection=false
+            try? VNImageRequestHandler(cgImage:cg).perform([ocr])
+            if let top=ocr.results?.first?.topCandidates(1).first,!top.string.isEmpty,top.confidence>r.score {
+                r=Reading(value:top.string,score:top.confidence,lowest:min(0.4,top.confidence))
+            }
+        }
+        if readings.count>=64 {readings.removeAll(keepingCapacity:true)}
+        readings[key]=r
+        return r
+    }
+    private func cut(_ page:Gray,_ box:Box)->Gray {page.crop(box,margin:max(2,box.height/10))}
+    /// Handwriting OCR often flattens an inline index to "Vo" or "Ek".
+    /// Only separate a suffix whose size and vertical offset also indicate a script.
+    private func scriptSuffix(_ g:Gray,_ row:Box,_ value:String)->[Box]? {
+        guard (value.academicWord || value.hasHan), row.width>row.height*3,
+              value.tight.hasRx(#"[a-zA-Z∨√][0-9₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹okpxtynOm。.]$"#) else {return nil}
+        let parts=PageLayout.parts(g,row,gap:0.23)
+        guard parts.count>=2,let tail=parts.last,tail.width<tail.height*2 else {return nil}
+        let image=cut(g,tail)
+        guard PageLayout.script(image) != nil || PageLayout.openVWithScript(image) else {return nil}
+        let caption=parts.dropLast().reduce(parts[0]){$0.joined($1)}
+        return [caption,tail]
+    }
+    private func regions(_ g:Gray,_ row:Box) throws -> [Box] {
+        if PageLayout.isDiagram(g,row) || row.width<9 || row.height<9 || row.height>row.width*3 {return [row]}
+        let chunks=PageLayout.parts(g,row)
+        if chunks.count<2 {
+            guard row.width>row.height*3 else {return [row]}
+            let raw=try text(cut(g,row)).value
+            if let suffix=scriptSuffix(g,row,raw) {return suffix}
+            if !(raw.hasHan || (raw.academicWord && !raw.hasRx(#"(?i)^[a-z](?:max|min|rms|avg)\s*="#))) || !raw.hasMath {return [row]}
+            // A small gap can separate the last word of a caption from a formula.
+            let detail=PageLayout.parts(g,row,gap:0.25)
+            return detail.count>=2 && detail.count<18 ? try combine(g,detail) : [row]
+        }
+        if chunks.count>19 {return [row]}
+        let whole=try text(cut(g,row)).value
+        if !whole.hasHan && whole.hasMath && !whole.academicWord {return [row]}
+        return try combine(g,chunks)
+    }
+    private func combine(_ g:Gray,_ chunks:[Box]) throws -> [Box] {
+        var segmented=[Box](), pending:Box?
+        for part in chunks {
+            try Task.checkCancellation()
+            let r=try text(cut(g,part))
+            let isText=Physics.isProse(r.value) && (!r.value.hasMath || r.value.hasHan || r.score > 0.9)
+            if isText {
+                if let b=pending {segmented.append(b);pending=nil}
+                segmented.append(contentsOf:scriptSuffix(g,part,r.value) ?? [part])
+            } else if let b=pending,part.l-b.r>max(b.height,part.height)*2 {
+                segmented.append(b);pending=part
+            } else {
+                pending=pending?.joined(part) ?? part
+            }
+        }
+        if let b=pending {segmented.append(b)}
+        return segmented
+    }
+    private func formula(_ image:Gray, hint:String) throws -> Reading {
+        guard let m=equations else {return .empty}
+        var best=try m.read(image)
+        var score=Physics.rank(best,hint)+library.bonus(Physics.tidy(best.value))
+        if score<1.005 || best.lowest<0.52 {
+            for gap in [0.045,0.02,0.085] {
+                try Task.checkCancellation()
+                let next=try m.read(image,margin:max(1,Int((Double(image.height)*gap/1.2).rounded())))
+                let q=Physics.rank(next,hint)+library.bonus(Physics.tidy(next.value))
+                if q>score {score=q;best=next}
+                if score>1.042 {break}
+            }
+        }
+        let trig=["sin","cos","tan"].filter { hint.lowercased().contains($0) }
+        if !trig.isEmpty && hint.contains("θ") {
+            func missing(_ m:Reading)->Int {
+                let v=Physics.tidy(m.value)
+                return trig.filter{!v.contains("\\"+$0)}.count
+            }
+            if missing(best)>0 {
+                let taller=try image.resized(image.width,Int(Double(image.height)*1.18))
+                let extra=try m.read(taller,margin:max(1,Int((Double(image.height)*0.025/1.2).rounded())))
+                if missing(extra)<missing(best) && Physics.rank(extra,hint)>score-0.12 {best=extra}
+            }
+        }
+        return best
+    }
+    private func vertical(_ im:Gray,box:Box) throws -> Fragment? {
+        guard box.height*10>=box.width*15,box.width>11 else {return nil}
+        let possibleRule=PageLayout.fractionStroke(im,box)
+        var highest:Float = 0
+        var chosen:Fragment?
+        var uncertain=false
+        for (count,strip) in try CharacterLayout.columnStrips(im,box) {
+            try Task.checkCancellation()
+            guard let read=try lines?.read(strip),read.value.tight.count==count else {continue}
+            let value=read.value.tight
+            let pureHan=value.allSatisfy{String($0).hasHan}
+            if possibleRule && !pureHan {continue}
+            if pureHan,count>=3,read.score>=0.74,read.lowest>=0.38,
+               abs(Double(box.height)/Double(box.width)-Double(count))<1 {
+                uncertain=true
+            }
+            guard read.score>0.93, read.lowest>0.78, pureHan || value.allSatisfy({$0.isLetter || $0.isNumber}) else {continue}
+            let confidence=0.7*read.score+0.3*read.lowest
+            guard confidence>highest else {continue}
+            highest=confidence
+            chosen=Fragment(kind:.text,text:value,latex:"",note:read.score<0.98 ? "核对竖排文字":"",
+                source:im.png() ?? Data(),vertical:true)
+        }
+        if chosen==nil, uncertain {
+            return Fragment(kind:.ink,text:"",latex:"",note:"竖排字未辨清，保留原笔迹",
+                            source:im.png() ?? Data(),vertical:true)
+        }
+        return chosen
+    }
+    /// Only group adjacent glyphs when column OCR finds Chinese. Protect
+    /// uncertain columns as ink. This does not depend on a particular grid.
+    private func resolvedBands(_ page:Gray,rows:[Box],assist:Bool) throws -> [Box] {
+        let candidates=PageLayout.uprightCandidates(page,rows)
+        guard !candidates.isEmpty, candidates != rows else {return rows}
+        var verified=[(Key,Fragment)]()
+        for part in candidates {
+            let image=cut(page,part)
+            let key=Key(width:image.width,bytes:Data(image.pixels),assist:assist)
+            guard let ink=image.inkBox(below:185),
+                  let f=try results[key] ?? vertical(image,box:ink),f.vertical==true,
+                  f.kind == .ink || f.text.allSatisfy({String($0).hasHan}) else {continue}
+            verified.append((key,f))
+        }
+        guard !verified.isEmpty else {return rows}
+        if results.count+verified.count>64 {results.removeAll(keepingCapacity:true)}
+        for (k,f) in verified {results[k]=f}
+        return candidates
+    }
+    private func recognize(_ im:Gray,assist:Bool) throws -> Fragment {
+        let key=Key(width:im.width,bytes:Data(im.pixels),assist:assist)
+        if let item=results[key] {var copy=item;copy.id=UUID();return copy}
+        if let ink=im.inkBox(below:185),let column=try vertical(im,box:ink) {
+            if results.count>=64 {results.removeAll(keepingCapacity:true)}
+            results[key]=column
+            return column
+        }
+        guard let ink=im.inkBox(below:185), ink.width>=9, ink.height>=9,ink.height<=ink.width*3,
+              !PageLayout.isDiagram(im,ink) else {
+            return Fragment(kind:.ink,text:"",latex:"",note:"可能是图形，保留原笔迹",source:im.png() ?? Data())
+        }
+        let c=try text(im)
+        let raw=c.value
+        let isWord=Physics.isProse(raw)
+        let shortScript=Physics.compactScript(text:raw,crop:im)
+        let expression = raw.hasMath || shortScript != nil || raw.hasRx(#"[α-ωA-Za-z][₀-₉0-9]"#)
+        var item=Fragment(kind:.text,text:raw,latex:"",note:"",source:im.png() ?? Data())
+        if isWord && (!raw.hasMath || (raw.hasHan && !raw.hasRx(#"[=≈+\^]"#))) && c.score>0.52 {
+            if c.score<0.82 || c.lowest<0.36 {item.note="核对文字"}
+        } else if im.height>130 && im.width>135 && !expression && c.score<0.65 && !PageLayout.fractionStroke(im,ink) {
+            item.kind = .ink;item.note="可能是图形，保留原笔迹"
+        } else {
+            let f=try formula(im,hint:raw)
+            var proposed=Physics.tidy(f.value), note=""
+            if let script=shortScript, !Physics.valid(proposed) || f.score<0.90 || proposed.hasPrefix(#"\_"#) {
+                proposed=script;note="根据高低位置排版，请核对角标"
+            }
+            // A one-letter formula has no sentence context. Prefer an independently
+            // recognized letter when the two readers agree on the raised/lowered digit.
+            if assist, let script=shortScript,script != proposed,
+               proposed.hasRx(#"^[A-Za-z][_\^]\{[0-9a-zA-Z]\}$"#),
+               script.dropFirst()==proposed.dropFirst(),
+               let base=script.first,let other=proposed.first,
+               (base.lowercased()==other.lowercased() || ("vV".contains(base) && PageLayout.openVWithScript(im))) {
+                if "vV".contains(base),!"vV".contains(other),PageLayout.openVWithScript(im) {
+                    proposed="v"+script.dropFirst()
+                    note="按笔画排为 v，核对初速度 v 或电压 V"
+                } else {
+                    proposed=script
+                    note="核对单个变量的大小写和角标"
+                }
+            }
+            if assist,let alternate=Physics.openVCorrection(proposed,image:im) {
+                proposed=alternate
+                note="按笔画排为 v，核对大小写和角标"
+            }
+            let (base,adjusted)=Physics.refine(proposed,evidence:raw,assist:assist)
+            if !adjusted.isEmpty {note=adjusted}
+            let match=assist ? library.adjust(base,ocr:raw):(tex:base,note:"")
+            let latex=match.tex
+            if !match.note.isEmpty {note=match.note}
+            item.latex=latex
+            let signs=latex.hasRx(#"[=_\^]|\\(?:frac|sqrt|Delta|times|int|sum|omega|lambda)"#)
+            let likelyMath=expression || (signs && f.score>=0.78 && !isWord)
+            let malformed=(!Physics.valid(latex) || (raw.contains("=") && !latex.contains("=")))
+            if likelyMath && !malformed && (f.score>=0.71 || shortScript != nil) && !(raw.hasHan && c.score>0.84) {
+                item.kind = .formula
+                if f.score<0.90 || f.lowest<0.37 || latex.contains(#"\begin"#) {
+                    if note.isEmpty {note="核对公式与角标"}
+                }
+                if raw.hasRx(#"[⁻−-][¹²³123]"#),!latex.contains("^{-") {note="负指数可能有误"}
+                if note.isEmpty && latex.hasRx(#"^[A-Za-z](?:[_\^]\{[A-Za-z0-9]{1,3}\}){1,2}$"#) {
+                    note="核对变量的大小写和角标"
+                }
+                item.note=note
+            } else if (!expression || isWord) && !raw.isEmpty && c.score>0.63 {
+                item.kind = .text
+                if c.score<0.83 || c.lowest<0.38 || (expression && isWord) {item.note="核对文字或行内公式"}
+            } else {
+                item.kind = .ink;item.note="识别不确定，已保留笔迹"
+            }
+        }
+        if item.kind == .text && item.text.count>=2 && ink.height*10>ink.width*14 {
+            if item.text.hasHan && !item.text.hasMath {item.vertical=true}
+            else {item.kind = .ink;item.note="上下排列未辨清，保留原笔迹"}
+        }
+        if item.kind == .formula && ink.height*10>ink.width*14 &&
+           !item.latex.hasRx(#"\\(?:[dt]?frac|begin|sum|int|binom|prod|sqrt)|[_\^]"#) {
+            item.kind = .ink;item.note="保留竖向笔迹，避免误合并"
+        }
+        if results.count>=64 {results.removeAll(keepingCapacity:true)}
+        results[key]=item
+        return item
+    }
+    func reread(_ data:Data, kind:ContentKind) throws -> String {
+        try load()
+        let image=try Gray.decode(data)
+        if kind == .formula {
+            let hint=try text(image).value
+            return library.adjust(Physics.tidy(try formula(image,hint:hint).value),ocr:hint).tex
+        }
+        return try text(image).value
+    }
+    func parse(_ input:Gray,assist:Bool=true) throws -> InkPage {
+        try Task.checkCancellation()
+        let page=PageLayout.clean(input)
+        let normal=PageLayout.bands(page)
+        guard !normal.isEmpty else {return InkPage(rows:[])}
+        try load()
+        let bands=try resolvedBands(page,rows:normal,assist:assist)
+        var rows=[[Fragment]](), count=0
+        for box in bands {
+            try Task.checkCancellation()
+            guard count<84,rows.count<36 else {return InkPage(rows:rows,truncated:true)}
+            var current=[Fragment]()
+            let columns=PageLayout.columns(page,box)
+            let parts=try columns.flatMap{try regions(page,$0)}
+            for part in parts {
+                try Task.checkCancellation()
+                var f=try autoreleasepool {try recognize(cut(page,part),assist:assist)}
+                if assist, f.kind == .formula, f.latex.hasPrefix("V_"),
+                   (current.contains(where:{$0.text.localizedCaseInsensitiveContains("velocity") || $0.text.contains("速度")}) ||
+                    f.latex.contains(#"\mathrm{m}\,\mathrm{s}^{-1}"#)) {
+                    f.latex.replaceSubrange(f.latex.startIndex...f.latex.startIndex,with:"v")
+                    f.note="按速度上下文排为 v，核对大小写和下标"
+                }
+                f.frame=CGRect(x:CGFloat(part.l)/CGFloat(page.width),y:CGFloat(part.t)/CGFloat(page.height),
+                               width:CGFloat(part.width)/CGFloat(page.width),height:CGFloat(part.height)/CGFloat(page.height))
+                current.append(f); count+=1
+            }
+            if !current.isEmpty {rows.append(current)}
+        }
+        return InkPage(rows:rows)
+    }
+}
+
+extension PageEngine {
+    /// Grid mode deliberately bypasses line segmentation. Recognition context
+    /// can improve a symbol, but only the address of the pen can place it.
+    func parseCells(_ page:Gray,grid:CellGrid,mode:CellMode,fixed:Set<CellMark>=[],assist:Bool=true) throws -> InkPage {
+        try Task.checkCancellation()
+        try load()
+        guard let lines, let equations else {throw InkError.problem("识别模型暂不可用。")}
+        return try GridReader(words:lines,math:equations,library:library).parse(page,grid:grid,mode:mode,locked:fixed,assist:assist)
+    }
+}

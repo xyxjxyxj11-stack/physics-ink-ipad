@@ -1,0 +1,215 @@
+import Foundation
+
+enum CellMode:String,CaseIterable,Sendable,Identifiable {
+    case auto, physics, greek, chinese, english
+    var id:String {rawValue}
+    var label:String {
+        switch self {
+        case .auto: return "自动"
+        case .physics: return "物理"
+        case .greek: return "希腊"
+        case .chinese: return "中文"
+        case .english: return "英文"
+        }
+    }
+    var math:Bool { self == .physics || self == .greek }
+}
+
+struct CellAddress:Hashable,Codable,Sendable {
+    let row:Int, col:Int
+}
+enum CellSlot:String,Codable,Sendable {
+    case whole, base, upper, lower
+    var isScript:Bool {self == .upper || self == .lower}
+}
+struct CellMark:Hashable,Codable,Sendable {
+    let at:CellAddress
+    let slot:CellSlot
+    var order:Int {
+        switch slot {
+        case .base,.whole:return 0
+        case .lower:return 1
+        case .upper:return 2
+        }
+    }
+}
+
+/// Geometry belongs to the paper, never to the screen or recognition bitmap.
+/// Slots of an already placed variable never move when a new index is added.
+struct CellGrid:Sendable {
+    let size:CGSize
+    let step:CGFloat
+    var cols:Int {Int(size.width/step)}
+    var rows:Int {Int(size.height/step)}
+    init(size:CGSize,step:CGFloat) {
+        self.size=size
+        self.step=max(10,step)
+    }
+    func frame(_ at:CellAddress,slot:CellSlot)->CGRect {
+        let x=CGFloat(at.col),y=CGFloat(at.row)
+        let unit:CGRect
+        switch slot {
+        case .whole: unit=CGRect(x:x+0.11,y:y+0.11,width:0.78,height:0.78)
+        case .base: unit=CGRect(x:x+0.075,y:y+0.185,width:0.57,height:0.63)
+        case .upper: unit=CGRect(x:x+0.66,y:y+0.065,width:0.30,height:0.33)
+        case .lower: unit=CGRect(x:x+0.66,y:y+0.605,width:0.30,height:0.33)
+        }
+        return unit.applying(.init(scaleX:step/size.width,y:step/size.height))
+    }
+    func rect(_ at:CellAddress)->CGRect {
+        CGRect(x:CGFloat(at.col)*step/size.width,y:CGFloat(at.row)*step/size.height,
+               width:step/size.width,height:step/size.height)
+    }
+    func box(_ at:CellAddress,in page:Gray)->Box {
+        let a=rect(at).applying(.init(scaleX:CGFloat(page.width),y:CGFloat(page.height)))
+        return Box(Int(a.minX.rounded()),Int(a.minY.rounded()),Int(a.maxX.rounded()),Int(a.maxY.rounded())).shared(page.bounds)
+    }
+
+    struct Tile {
+        let at:CellAddress,box:Box,ink:Box
+        let fixed:Set<CellSlot>
+    }
+    struct Sample {
+        let slot:CellSlot, box:Box
+    }
+    private func touchesEdge(_ g:Gray,_ b:Box)->Bool {
+        // A connected stroke through a grid line must never be cut into two letters.
+        for y in b.t..<b.b {
+            let j=y*g.width
+            if b.l>0 && g.pixels[j+b.l]<185 && g.pixels[j+b.l-1]<185 {return true}
+            if b.r<g.width && g.pixels[j+b.r-1]<185 && g.pixels[j+b.r]<185 {return true}
+        }
+        for x in b.l..<b.r {
+            if b.t>0 && g.pixels[b.t*g.width+x]<185 && g.pixels[(b.t-1)*g.width+x]<185 {return true}
+            if b.b<g.height && g.pixels[(b.b-1)*g.width+x]<185 && g.pixels[b.b*g.width+x]<185 {return true}
+        }
+        return false
+    }
+    /// Reject diagonal sequences of characters rather than turning them into
+    /// horizontal text. Existing cells are context only and remain immutable.
+    static func diagonal(_ p:CellAddress,in all:Set<CellAddress>)->Bool {
+        func has(_ r:Int,_ c:Int)->Bool {
+            all.contains(CellAddress(row:p.row+r,col:p.col+c))
+        }
+        if has(0,1) || has(0,-1) || has(1,0) || has(-1,0) {return false}
+        for i in [-1,1] {
+            for j in [-1,1] {
+                if has(i,j) {return true}
+                if has(i*2,j*2) && (has(-i*2,-j*2) || has(i*4,j*4)) {return true}
+                if has(i*2,j) && (has(-i*2,-j) || has(i*4,j*2)) {return true}
+                if has(i,j*2) && (has(-i,-j*2) || has(i*2,j*4)) {return true}
+            }
+        }
+        return false
+    }
+    func scan(_ g:Gray,fixed:Set<CellMark>)->(tiles:[Tile],skipped:Int) {
+        guard cols>0,rows>0 else {return ([],1)}
+        var occupied=Set(fixed.map(\.at)), found=[Tile](), rejected=0
+        let prior=Dictionary(grouping:fixed,by:{$0.at})
+        let extent=box(CellAddress(row:rows-1,col:cols-1),in:g)
+        if g.inkBox(Box(extent.r,0,g.width,g.height),below:185) != nil ||
+           g.inkBox(Box(0,extent.b,extent.r,g.height),below:185) != nil {rejected+=1}
+        for row in 0..<rows {
+            for col in 0..<cols {
+                let at=CellAddress(row:row,col:col)
+                let region=box(at,in:g)
+                guard let ink=g.inkBox(region,below:185) else {continue}
+                let locked=Set((prior[at] ?? []).map(\.slot))
+                guard !locked.contains(.whole), !touchesEdge(g,region),
+                      max(ink.width,ink.height)>=max(4,region.width/12) else {rejected+=1;continue}
+                found.append(Tile(at:at,box:region,ink:ink,fixed:locked))
+                occupied.insert(at)
+            }
+        }
+        let legal=found.filter{!Self.diagonal($0.at,in:occupied)}
+        return (legal,rejected+found.count-legal.count)
+    }
+    /// Find a white gap between a main glyph and its small, high or low
+    /// attachments. No decision relies on whether a character looks italic.
+    func samples(_ tile:Tile,on page:Gray,mode:CellMode)->[Sample] {
+        let q=tile.box,p=tile.ink,locked=tile.fixed
+        func x(_ f:Double)->Int {q.l+Int((Double(q.width)*f).rounded())}
+        func y(_ f:Double)->Int {q.t+Int((Double(q.height)*f).rounded())}
+        let whole=[Sample(slot:.whole,box:p)]
+        let hasBase=locked.contains(.base)
+        if locked.isEmpty && (mode == .chinese || mode == .english) {return whole}
+        if !hasBase && (p.r<x(0.64) || p.l>x(0.54)) {return whole}
+        var cuts=[Int]()
+        if hasBase {cuts=[x(0.56)]}
+        else {
+            cuts=Array(x(0.47)...x(0.77)).filter{n in
+                page.inkBox(Box(n,q.t,n+1,q.b),below:185)==nil
+            }.sorted{abs($0-x(0.65)) < abs($1-x(0.65))}
+        }
+        for mid in cuts {
+            var samples=[Sample]()
+            if !hasBase {
+                guard let lhs=page.inkBox(Box(q.l,q.t,mid,q.b),below:185),
+                      lhs.height>=q.height*24/100,lhs.cy>y(0.26),lhs.cy<y(0.74) else {continue}
+                samples.append(Sample(slot:.base,box:lhs))
+            }
+            let top=page.inkBox(Box(mid,q.t,q.r,y(0.50)),below:185)
+            let bottom=page.inkBox(Box(mid,y(0.50),q.r,q.b),below:185)
+            if let top {
+                guard top.b<=y(0.47),top.cy<=y(0.335),top.cx>=x(0.65),top.height<=q.height*42/100 else {continue}
+                if !locked.contains(.upper) {samples.append(Sample(slot:.upper,box:top))}
+            }
+            if let bottom {
+                guard bottom.t>=y(0.53),bottom.cy>=y(0.665),bottom.cx>=x(0.65),bottom.height<=q.height*42/100 else {continue}
+                if !locked.contains(.lower) {samples.append(Sample(slot:.lower,box:bottom))}
+            }
+            if samples.contains(where:{$0.slot.isScript}) {return samples}
+        }
+        return hasBase ? []:whole
+    }
+}
+
+extension InkPage {
+    static func gridded(_ values:[Fragment],skipped:Int,truncated:Bool=false)->Self {
+        let groups=Dictionary(grouping:values){$0.cell?.at.row ?? Int($0.frame.midY*10_000)}
+        let rows=groups.keys.sorted().map{ k in
+            (groups[k] ?? []).sorted{ a,b in
+                if let u=a.cell,let v=b.cell {
+                    if u.at.col != v.at.col {return u.at.col<v.at.col}
+                    return u.order<v.order
+                }
+                return a.frame.minX<b.frame.minX
+            }
+        }
+        return Self(rows:rows,truncated:truncated,outsideGrid:skipped)
+    }
+    static func transcription(_ row:[Fragment])->String {
+        var line="",formula="",prev:Fragment?
+        func append(_ part:String,spaced:Bool) {
+            if !line.isEmpty && spaced {line+=" "}
+            line+=part
+        }
+        func finishFormula(){
+            if !formula.isEmpty {append("$"+formula+"$",spaced:true);formula=""}
+        }
+        for v in row where v.kind != .ink {
+            let last=prev?.cell,here=v.cell
+            let together:Bool
+            if let last,let here {together=here.at.row==last.at.row && here.at.col<=last.at.col+1}
+            else {together=false}
+            if v.kind == .formula,let here {
+                if !together {finishFormula()}
+                if here.slot.isScript {
+                    if prev?.cell?.at != here.at {formula+="{}"}
+                    formula+=(here.slot == .lower ? "_{":"^{")+v.latex+"}"
+                } else {
+                    if formula.hasRx(#"\\[A-Za-z]+$"#) && v.latex.first?.isLetter==true {formula+=" "}
+                    formula+=v.latex
+                }
+            } else {
+                finishFormula()
+                let contiguous=prev?.kind == .text && v.kind == .text &&
+                    (together || (prev?.text.hasHan==true && v.text.hasHan && here==nil))
+                append(v.copied,spaced:!contiguous)
+            }
+            prev=v
+        }
+        finishFormula()
+        return line
+    }
+}
