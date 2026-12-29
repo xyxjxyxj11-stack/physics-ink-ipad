@@ -18,7 +18,7 @@ final class SoakPrefs {
                   try Assets.userFolder().path==home+"/PhysicsInk",
                   let duration=Double(CommandLine.arguments[1]) else {throw InkError.problem("Isolation failed")}
             let probe=Paper.CanvasSoak(root:URL(fileURLWithPath:home,isDirectory:true))
-            try await probe.run(duration,singlePage:CommandLine.arguments.contains("single-page"))
+            try await probe.run(duration,scenario:CommandLine.arguments[2])
             exit(0)
         } catch {print("FAIL",error.localizedDescription);exit(1)}
     }
@@ -382,8 +382,47 @@ extension Paper {
         samples.append(now-start)
         cycles+=1
     }
-    func run(_ duration:Double,singlePage:Bool)async throws {
+    // Complete recognition after each pen-up. Each new stroke must preserve
+    // the IDs and placement of all previously locked slots in the same cell.
+    func separateLifts(reference:Gray)async throws {
+        let begin=now
+        let at=CellAddress(row:3+cycles%10,col:13+cycles%7)
+        let c=p.canvas
+        let baseline=c.drawing
+        b.select(.writing)
+        var history=[Fragment]()
+        var sequence=[[String]]()
+        for i in 0...2 {
+            try write(PKDrawing(strokes:c.drawing.strokes+[stroke(i,at)]))
+            try await wait()
+            count("newPenStrokes")
+            let current=b.page.parts.filter{$0.cell?.at==at}
+            try check(history.allSatisfy(current.contains),"prior lift was overwritten \(at)")
+            history=current.filter{$0.kind != .ink}
+            sequence.append(current.map(\.value))
+        }
+        let values=sequence[2]
+        if control[at]==nil {
+            control[at]=values
+            count("distinctControlCells")
+            if values != ["v","0","2"] {print("Different reading",at,sequence);fflush(stdout)}
+            else {count("distinctExactCells")}
+        }
+        try check(control[at]==values,"result changed across repeats")
+        readings[values.map{$0.isEmpty ? "<ink>":$0}.joined(separator:"/"),default:0]+=1
+        if values==["v","0","2"] {count("exactScriptReadings")}
+        b.select(.eraser)
+        try write(baseline)
+        try await wait()
+        try verify(1)
+        try check(try p.snapshot().pixels==reference.pixels,"residual pixels after erasing")
+        try persisted()
+        samples.append(now-begin)
+        cycles+=1
+    }
+    func run(_ duration:Double,scenario:String)async throws {
         try await seed()
+        let singlePage=scenario != "paging"
         var reference:Gray?
         if singlePage {
             p.go(1);try await wait();try verify(1)
@@ -394,7 +433,8 @@ extension Paper {
         active=true
         try Data(String(Date().timeIntervalSince1970).utf8).write(to:root.appendingPathComponent("editing"),options:.atomic)
         repeat {
-            if let reference {try await uninterruptedRound(reference:reference)}
+            if let reference,scenario=="three-lifts" {try await separateLifts(reference:reference)}
+            else if let reference {try await uninterruptedRound(reference:reference)}
             else {try await round()}
             if !singlePage && (now-lastRestart>=30 || cycles==3) {
                 try await reopen()
@@ -409,7 +449,7 @@ extension Paper {
         let elapsed=now-begin
         active=false
         try Data().write(to:root.appendingPathComponent("finished"))
-        if singlePage {
+        if scenario=="single-page" {
             try check((counts["checkingCancellations"] ?? 0)>0,"no in-flight cancellations observed")
         }
         try await reopen()
