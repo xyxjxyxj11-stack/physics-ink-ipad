@@ -499,6 +499,101 @@ private extension Gray {
         if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
     }
 
+    func typography() async throws {
+        session.cellMode = .chinese
+        expect(paper.ruling == .chinese,"Chinese selects the divided grid")
+        session.cellMode = .english
+        expect(paper.ruling == .english,"English selects its reference baselines")
+        session.guideLines=false
+        expect(paper.ruling==nil && !BoardSession().guideLines,"guide opt-out persists without disabling cells")
+        session.guideLines=true
+        session.toggle(.formula)
+        expect(paper.ruling==nil && paper.showsScriptGuides,"formula mode prevents competing reference lines")
+        session.toggle(.formula)
+        guard !session.naturalEnglish else {throw InkError.problem("Expected single-cell mode by default")}
+        let cols=[1,2,3,4,5,6,7,8,10,11,12]
+        let drawing=ink.practice(cols)
+        try await write(drawing)
+        let original=session.page.parts
+        report("before word edits")
+        guard original.count==cols.count else {throw InkError.problem("Letter fixture incomplete")}
+        for (item,letter) in zip(original,"velocitymax") {
+            var edit=item
+            edit.kind = .text;edit.text=String(letter);edit.latex="";edit.note=""
+            session.correct(edit)
+            try await settled()
+        }
+        let saved=session.page.parts,hand=paper.handwriting
+        expect(saved.allSatisfy{$0.cell?.slot == .whole} && session.page.plain=="velocity max",
+               "one physical cell per corrected letter, one blank between words")
+        let first=try proof()
+        let gray=try paper.snapshot()
+        session.guideLines=false
+        let second=try proof(),withoutLines=try paper.snapshot()
+        expect(first.pixels==second.pixels && gray.pixels==withoutLines.pixels,"writing guides never enter PDF or OCR")
+        session.guideLines=true
+        session.setNaturalEnglish(true);try await settled()
+        let combined=try proof()
+        expect(unchanged(saved) && saved.count==session.page.parts.count && paper.handwriting==hand &&
+               combined.pixels != first.pixels,"word display changes only its printed appearance")
+        let hitFrames=saved.map{session.visualFrame($0)}
+        let textWidth=hitFrames[7].maxX-hitFrames[0].minX
+        let wide=saved[7].frame.maxX-saved[0].frame.minX
+        let gap=hitFrames[8].minX-hitFrames[7].maxX
+        expect(textWidth<wide*0.87 && gap>0 && gap<saved[7].frame.width,"single blank is an ordinary word space")
+        let fence=FormulaBand(start:.init(row:saved[7].cell!.at.row,col:9),kind:.integralSign)
+        expect(PrintLayout(session.page,natural:true,bands:[fence]).composites.count==2,"never typeset over a blank formula slot")
+        expect(PrintLayout(InkPage(rows:[Array(saved.prefix(7))+Array(saved.suffix(3))]),natural:true).composites.count==2,"two blanks preserve separate columns")
+        session.select(.eraser)
+        let whileErasing=try proof()
+        expect(session.showingOriginal && !session.raw && whileErasing.pixels != combined.pixels,"erase at the original ink location")
+        session.select(.writing)
+        let afterErasing=try proof()
+        expect(!session.showingOriginal && afterErasing.pixels==combined.pixels,"leaving eraser restores the exact typeset view")
+        for (i,fragment) in saved.enumerated() {
+            let rect=hitFrames[i]
+            paper.onFingerTap?(CGPoint(x:rect.midX,y:rect.midY))
+            expect(session.quickEdit?.id==fragment.id,"hit printed letter "+String(i+1))
+            session.quickEdit=nil
+        }
+        session.chooseEnglish(NoteFace.all[10]);try await settled()
+        let cursive=try proof()
+        expect(unchanged(saved) && cursive.pixels != combined.pixels,"script face changes the word without a new reading")
+        paper.save()
+        let reopen=BoardSession()
+        reopen.connect();try await settled(reopen)
+        let again=try proof(from:reopen)
+        expect(reopen.naturalEnglish && unchanged(saved,in:reopen.page.parts) && again.pixels==cursive.pixels,
+               "cold reload restores word spacing and correction anchors")
+        reopen.interrupt()
+        session.chooseEnglish(.standard);try await settled()
+        session.setNaturalEnglish(false);try await settled()
+        let last=try proof()
+        expect(last.pixels==first.pixels && unchanged(saved) && paper.handwriting==hand,"exact round trip from words to cells")
+        var vertical=Array(saved.prefix(2))
+        vertical[1].cell=CellMark(at:.init(row:5,col:1),slot:.whole)
+        vertical[1].frame=paper.recognitionGrid.frame(vertical[1].cell!.at,slot:.whole)
+        var colored=Array(saved.prefix(2))
+        colored[1].inkColor="#BA5252"
+        let protected=InkPage(rows:[vertical,colored,Array(saved.prefix(1)),[saved[7],saved[8]]])
+        expect(PrintLayout(protected,natural:true).composites.isEmpty,"do not combine vertical, mixed color, isolated or gapped letters")
+        paper.addPage()
+        session.cellMode = .physics
+        let pen=PKDrawing(strokes:[PenFixture.gridSample().strokes[0]])
+        session.learnLocally=false
+        try await write(pen)
+        guard let base=session.page.parts.first,let candidate=QuickChoice.suggestions(for:base,among:session.page.parts,
+              grid:paper.recognitionGrid).first(where:{$0.label=="ν"}) else {throw InkError.problem("No training glyph")}
+        session.correct(candidate.fragment);try await settled()
+        expect(session.learnedCount==0 && !BoardSession().learnLocally,"opt-out prevents training")
+        session.learnLocally=true
+        session.correct(base);try await settled()
+        expect(session.learnedCount==1 && BoardSession().learnedCount==1 && session.page.parts.first?.id==base.id,
+               "an explicit correction stores one feature set locally")
+        session.clearLearning()
+        expect(session.learnedCount==0 && BoardSession().learnedCount==0 && session.page.parts.first?.value==base.value,
+               "clear training leaves old letters in place")
+    }
     func writing() async throws {
         var rhythm=WritingRhythm()
         let math=rhythm.wait(mode:.physics,onGrid:true,mixed:false)
@@ -827,8 +922,8 @@ private extension Gray {
         session.connect()
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
-        if flags.contains("--writing") {
-            try await writing()
+        if flags.contains("--writing") || flags.contains("--typography") {
+            if flags.contains("--typography") {try await typography()} else {try await writing()}
             print("Writing checks",checks,"failures",failures.count)
             if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
             return

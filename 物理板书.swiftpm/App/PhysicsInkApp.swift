@@ -103,7 +103,7 @@ struct BoardHome:View {
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .overlay {
-            if let item=model.quickEdit,!model.raw,!model.lasso {
+            if let item=model.quickEdit,!model.showingOriginal {
                 QuickCorrection(model:model,chosen:item){detailed=$0}.id(item.id)
             }
         }
@@ -125,7 +125,7 @@ struct BoardHome:View {
             if model.checking {ProgressView().controlSize(.small)}
             else if width>455 {Image(systemName:model.raw ? "pencil.and.outline":"checkmark.circle").foregroundStyle(Color.pine)}
             if width>390 {
-                Text(model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status)
+                Text(model.editingOriginal ? "擦除原笔迹，切回书写恢复排版":model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status)
                     .lineLimit(1).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -158,8 +158,8 @@ struct BoardHome:View {
                     Spacer(minLength:0)
                     GridButton(model:model,paper:paper,title:proxy.size.width>740)
                     if regular {
-                        Picker("显示方式",selection:Binding(get:{model.raw || model.lasso},set:{
-                            if model.lasso {model.select(.writing)}
+                        Picker("显示方式",selection:Binding(get:{model.showingOriginal},set:{
+                            if model.editingOriginal {model.select(.writing)}
                             model.raw=$0
                         })) {
                             Text("自动排版").tag(false)
@@ -167,8 +167,8 @@ struct BoardHome:View {
                         }.pickerStyle(.segmented).frame(width:195)
                         Spacer(minLength:0)
                     } else if proxy.size.width>463 {
-                        RoundTool(name:model.raw || model.lasso ? "显示排版":"显示原笔迹",symbol:model.raw || model.lasso ? "textformat":"pencil.and.outline",selected:model.raw || model.lasso){
-                            if model.lasso {model.select(.writing);model.raw=false} else {model.raw.toggle()}
+                        RoundTool(name:model.showingOriginal ? "显示排版":"显示原笔迹",symbol:model.showingOriginal ? "textformat":"pencil.and.outline",selected:model.showingOriginal){
+                            if model.editingOriginal {model.select(.writing);model.raw=false} else {model.raw.toggle()}
                         }
                     }
                     if regular {
@@ -195,7 +195,9 @@ struct BoardHome:View {
                         Button("新建空白页",systemImage:"plus"){paper.addPage()}
                         Button("导出本页 PDF",systemImage:"square.and.arrow.up"){export()}.disabled(model.pending)
                         if proxy.size.width<=463 {
-                            Button(model.raw ? "显示排版":"显示原笔迹",systemImage:"textformat"){model.raw.toggle()}
+                            Button(model.showingOriginal ? "显示排版":"显示原笔迹",systemImage:"textformat"){
+                                if model.editingOriginal {model.select(.writing);model.raw=false} else {model.raw.toggle()}
+                            }
                         }
                         if !regular {
                             Button("校对识别结果",systemImage:"checklist"){review=true}.disabled(model.page.empty || model.pending)

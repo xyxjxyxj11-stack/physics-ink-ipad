@@ -9,6 +9,7 @@ main{position:relative;overflow:hidden}
 .zh{font-family:var(--han-front,InkChinese),var(--han-note,InkChinese),InkChinese,serif;font-size:1.08em;font-weight:400;font-style:normal}
 .latin{font-family:var(--english-note,NoteA),serif;font-style:normal;font-weight:400;font-synthesis:none}
 .run .katex{font-size:1em;white-space:nowrap}
+.run .katex .cjk_fallback{font-family:InkChineseM,InkChinese,serif;font-weight:400;font-style:normal}
 .ink-baseline{display:inline-block;width:0;height:0;overflow:hidden;vertical-align:baseline}
 .run.compact .ink-rel-gap{margin-right:.175em!important}
 .run.compact .ink-bin-gap{margin-right:.14em!important}

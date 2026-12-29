@@ -137,3 +137,23 @@ extension ScienceInk {
     ]
 }
 #endif
+
+#if !SCIENCE_SCAN_ONLY
+extension ScienceInk {
+    /// Independent same-height strokes for a test that replaces each letter
+    /// through the real correction UI model and toggles word spacing.
+    func practice(_ cols:[Int],row:Int=4)->PKDrawing {
+        guard let source=groups.first(where:{$0.label=="H"}) else {return PKDrawing()}
+        var result=[PKStroke]()
+        for column in cols {
+            for (i,s) in source.strokes.enumerated() {
+                let date=s.path.creationDate.addingTimeInterval(Double(column*10+i+200))
+                let path=PKStrokePath(controlPoints:Array(s.path),creationDate:date)
+                let offset=CGAffineTransform(translationX:CGFloat(column-source.col)*52+7,y:CGFloat(row-source.row)*52)
+                result.append(PKStroke(ink:s.ink,path:path,transform:offset,mask:nil,randomSeed:s.randomSeed+UInt32(column*10+i)))
+            }
+        }
+        return PKDrawing(strokes:result)
+    }
+}
+#endif

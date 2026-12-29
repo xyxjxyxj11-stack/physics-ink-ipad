@@ -65,7 +65,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     @Published var page=InkPage(rows:[])
     @Published var checking=false
     @Published var waiting=false
-    @Published var raw=false {didSet {if raw != oldValue {paper.show(printed,raw:raw || lasso)}}}
+    @Published var raw=false {didSet {if raw != oldValue {paper.show(printed,raw:showingOriginal)}}}
     @Published var errorMessage:String?
     @Published var quickEdit:Fragment?
     @Published var status="直接书写，停笔后自动排版"
@@ -224,16 +224,22 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     @Published var eraser=false {didSet {paper.eraser=eraser}}
     @Published var marker=false {didSet {paper.marker=marker}}
     @Published private(set) var lasso=false
+    // Grouped type can sit far from its ink. Erase and move the source,
+    // then restore the user's display preference when leaving that tool.
+    var editingOriginal:Bool {
+        lasso || (eraser && printed?.composites.contains(where:{$0.word || ($0.items.count>1 && !$0.fraction)})==true)
+    }
+    var showingOriginal:Bool {raw || editingOriginal}
     enum Tool {case writing,marker,eraser,lasso}
     func select(_ tool:Tool) {
         quickEdit=nil
         paper.cancelPlacement()
-        let switching = lasso != (tool == .lasso)
+        let showingBefore=showingOriginal
         lasso = tool == .lasso
         paper.lasso = lasso
         eraser=tool == .eraser
         marker=tool == .marker
-        if switching { paper.show(printed,raw:raw || lasso) }
+        if showingBefore != showingOriginal { paper.show(printed,raw:showingOriginal) }
         if !pending {
             status=marker ? "记号笔不参与识别":eraser ? "完全擦掉原笔画才删除":
                 drawingOnly ? "纯手写，保留图形":sketchOnly ? "只识别积分号格":"停笔后原位排版"
@@ -247,6 +253,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     private var printed:RenderResult?
     private var generation=0
     private var lastWriting:PKDrawing?
+    private var printedBands=[FormulaBand]()
     private var justMoved=false
     private var connected=false
     var pending:Bool {checking || waiting}
@@ -291,7 +298,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         }
         paper.onNavigate={ [weak self] in if self?.quickEdit != nil {self?.quickEdit=nil} }
         paper.onFingerTap={ [weak self] point in
-            guard let self,!self.pending,!self.raw,!self.lasso else {return}
+            guard let self,!self.pending,!self.showingOriginal else {return}
             let selected=quickEdit?.id
             let size=self.paper.size
             let margin=CGSize(width:9/size.width,height:9/size.height)
@@ -315,7 +322,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             self.justMoved=true
             self.lastWriting=nil
             self.printed=nil
-            self.paper.show(nil,raw:self.raw || self.lasso)
+            self.paper.show(nil,raw:self.showingOriginal)
         }
         paper.onChange={ [weak self] in
             guard let self else {return}
@@ -346,7 +353,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     private func resetPage(){
         inputModes.removeAll(keepingCapacity:true)
         page=InkPage(rows:[]);printed=nil
-        paper.show(nil,raw:raw || lasso)
+        paper.show(nil,raw:showingOriginal)
     }
     func changed(immediate:Bool=false){
         interrupt()
@@ -423,7 +430,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         guard ticket==generation else {return}
         // A partial erasure can leave every locked letter untouched.
         // Keep the displayed PDF and its mask in that case.
-        if let printed,printed.failed.isEmpty,next.rows==page.rows,fontLabel==renderer.fontLabel {
+        if let printed,printed.failed.isEmpty,next.rows==page.rows,fontLabel==renderer.fontLabel,printedBands==paper.bands {
             page=next;lastWriting=paper.handwriting
             checking=false;waiting=false;status="已保留原位排版"
             return
@@ -431,14 +438,15 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         let result:RenderResult?
         let input=paper.handwriting
         if next.parts.contains(where:{$0.kind != .ink}) {
-            result=try await renderer.render(next,size:paper.size)
+            result=try await renderer.render(next,size:paper.size,bands:paper.bands)
         } else {result=nil}
         try Task.checkCancellation()
         guard ticket==generation else {return}
         guard input == paper.handwriting else {throw CancellationError()}
         lastWriting=input
+        printedBands=paper.bands
         printed=result;page=result.map{next.markingFailures($0)} ?? next
-        paper.show(result,raw:raw || lasso)
+        paper.show(result,raw:showingOriginal)
         if let result {
             fixed.accept(result.items,strokes:strokes ?? StrokeMap(drawing:paper.handwriting,size:paper.size))
             do {try fixed.save()} catch {errorMessage=error.localizedDescription}

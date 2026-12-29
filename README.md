@@ -4,22 +4,27 @@
 
 [使用说明](使用说明.md) · [测试范围](验证记录.md) · [离线资源](SOURCES.md)
 
-**1.0（7）** 直接打开 iPad 上的「物理板书」。点顶部九宫格，展开「中文、英文、公式、∫」一排开关。再次点按收起。日常书写、阅读和反馈都不需要打开 Xcode。
+**1.0（8）** 直接打开 iPad 上的「物理板书」。点顶部九宫格，展开「中文、英文、公式、∫」一排开关。再次点按收起。日常书写、阅读和反馈都不需要打开 Xcode。
 
 ## 一页内混写
 
 - 保留「英文」并勾选「∫」，点纸上的一个空格。在左侧写积分号，右上写上限、右下写下限。其他格子仍按普通英文写。关闭 ∫ 后，写过的位置继续保留，完全擦空才还原。
 - 开「公式」给全页加上下标小框。需要局部结构就打开「x² 模板」，点选起点。支持主符号与角标、带上下限和微分的积分、微分、偏微分、化学式、反应式、核素及核衰变。只排实际落笔的位置。无计算器。
+- 模板新增分数、根号、向量、上横线、一阶导、二阶导、单点、双点、极限、求和与反应条件。[看 11 种结构的排版](docs/notation.png)。单位、化学式与科学计数法会按上下文调整正斜体与间距。
 - 一格一个字，横写、竖写保留原位。方格设置可优先识别希腊字母、隐藏格线、缩放纸面。空白页可改格距或关掉按格识别。手指点字可校对。局部擦除保留已排好的符号。
 - 关掉四个识别开关就能画图，重新开启后旧图继续保留。只打开 ∫ 也可以，只有指定的积分格参与识别。记号笔始终用于标注。
 - 停笔等待默认跟着笔画间隔在约 0.2 到 0.4 秒内调整，可手动设置。手指点字可换易混的符号、移动角标、保留原稿或打开完整校对。
+- 只开中文时显示浅色田字格，只开英文时显示高度辅助线。选「自然词距」可让英文单词连起来。相邻的两个词空一格，分栏至少空两格。选择「一格一字」恢复原有格位。
+- 默认开启「从我的改字中学习」。同类易混字有至少三次独立、一致的校对后，本机才为后续相似字形提供参考。在「书写与字体」可关闭或清除这些统计。
 - 用套索圈选原笔迹并拖动，格纸上会吸附到整格。
 - 导入 PDF 后点左下角「PDF 浏览」，按缩略图、文件目录或当前页的段落跳转。无文字层的扫描页可按缩略图翻页。题面不参与笔迹识别。
 - 「更多」包含爱德思物理公式库、笔记备份、更新与反馈。可导出本页 PDF 到 Goodnotes。本工程是独立 iPad 应用，无法直接改写 Goodnotes 内的笔迹。
 
-## 英文选字
+## 中英文选字
 
-打开 **更多 → 书写与字体 → 英文**，在三组选项中点选一款。默认 A 是 Libre Baskerville Italic。中文志莽行与 12 款英文均可免费、离线使用。英文偏好保存在本机，换字体不改变原笔迹、公式和已确认的字。这里的示例均取自应用生成的 PDF。
+在 **更多 → 书写与字体 → 中文** 试用志莽行、龙藏体、马善政楷书或流江毛笔草体。[看中文字体实拍](docs/chinese-fonts.png)。
+
+打开 **更多 → 书写与字体 → 英文**，在三组选项中点选一款。默认 A 是 Libre Baskerville Italic。4 款中文与 12 款英文均可免费、离线使用。英文偏好保存在本机，换字体不改变原笔迹、公式和已确认的字。这里的示例均取自应用生成的 PDF。
 
 [查看整词和方格对照](docs/english-fonts.png) · [比较大写 I、小写 l、数字 1 以及 O 和 0](docs/letterforms.png)
 
@@ -37,7 +42,7 @@
 2. 无签名编译可执行 `./tools/build.zsh --unsigned`。iPad 类型检查用 `zsh tools/check-device.sh`。`物理板书.swiftpm` 是独立的 Swift 包，使用另一个应用标识。
 3. `tests/` 只使用人工构造的样本。`zsh tools/board-probe.zsh` 在临时 Mac Catalyst 容器测试笔迹和 PDF，`python3 tests/book-audit.py` 核对公式库。部分扩展测试需要 Python ReportLab、Poppler 或本机字体。
 4. 编译、真机安装和自动更新工具只供本项目开发设备使用。设备名称存于受忽略的 `LocalDevice.txt`。签名设置、凭证、个人笔记和构建产物不入库。
-5. 复现离线对照时依次运行 `zsh tools/board-grid-probe.zsh --regular --proof`、`zsh tools/science-board-probe.zsh --proof`、`zsh tools/science-board-probe.zsh --lasso --proof`、`python3 tests/ui-layout.py` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 可切换 11 对 PDF 实测图和 19 张 Mac Catalyst 界面截图。预览页不接收手写输入。
+5. 复现离线对照时依次运行 `zsh tools/board-grid-probe.zsh --regular --proof`、`zsh tools/science-board-probe.zsh --proof`、`zsh tools/science-board-probe.zsh --lasso --proof`、`python3 tests/ui-layout.py` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 可切换 11 对 PDF 实测图和 29 张 Mac Catalyst 界面截图。预览页不接收手写输入。
 6. 运行 `zsh tests/ial-print.zsh --extra`，可在本机把 100 行 IAL 参考式及 30 条自定义变式转为四种字号的图像，分别开关公式辅助，复核排版输出。测试使用已有的 Node、Playwright 和 Chrome 或 Chromium，浏览器在离线模式下运行。可以通过 `CHROME_BIN` 指定浏览器路径。
 
 7. `python3 tools/check_fonts.py` 和 `node tests/font-audit.cjs` 核对字体和声明。运行 `zsh tools/science-board-probe.zsh --fonts`，再使用带有 ReportLab 的 Python 运行 `tools/specimen.py`，可从原生 PDF 导出两页字样。需要 Poppler。

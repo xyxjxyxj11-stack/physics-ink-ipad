@@ -18,12 +18,13 @@
 | 用途 | 来源 |
 | --- | --- |
 | 默认中文 | [志莽行](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/zhimangxing) |
+| 其他中文 | [龙藏体](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/longcang) · [马善政楷书](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/mashanzheng) · [流江毛笔草体](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/liujianmaocao) |
 | 默认英文、图标字形 | [Libre Baskerville Italic](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/librebaskerville) |
 | 古典斜体 | EB Garamond、Cormorant Garamond、Playfair Display |
 | 正体与等宽 | Libre Baskerville、Lora、Atkinson Hyperlegible、IBM Plex Mono |
 | 手写与花体 | Kalam、Caveat、Dancing Script、Allura |
 
-- 中英文共 13 份 TTF，来自固定版本的 [Google Fonts 仓库](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl)。应用内资源文件名取自字体内部的 PostScript 名称。未修改字体数据，原样保留 [各家族的版权及许可文件](物理板书.swiftpm/Assets/Licenses)。[逐份来源与校验值](tools/font_inventory.json)中也记录了原始上游地址和版本。
+- 中英文共 16 份 TTF，来自固定版本的 [Google Fonts 仓库](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl)。应用内资源文件名取自字体内部的 PostScript 名称。未修改字体数据，原样保留 [各家族的版权及许可文件](物理板书.swiftpm/Assets/Licenses)。[逐份来源与校验值](tools/font_inventory.json)中也记录了原始上游地址和版本。
 - 仓库没有附送 Apple 系统字库或名为王羲之的商业字库。界面可使用系统提供的文字样式。识别器在本机比较笔形时也可使用操作系统已提供的字形。这些系统文件不打入包中。
 - 应用内 **更多 → 更新与反馈 → 离线资源与许可** 可以离线查看声明。脚本构建时，`tools/check_fonts.py` 在编译前和生成实际安装包后各核查一次。Mac 更新工具沿用本机审核过的清单。新增字体时应先独立核实许可，再更新本机清单。直接通过 Xcode 或 Swift 包编译时，需另跑核查脚本。
 - `node tests/font-audit.cjs` 还核对内部名称、许可记录、OS/2 嵌入标记和选择器。文件校验和技术标记只用于核查源文件一致性与限制，不能替代授权。不得随意改写保留字体名、删减声明或改动字库后沿用原名。

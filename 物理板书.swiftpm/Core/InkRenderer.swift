@@ -194,7 +194,7 @@ struct RenderResult {
         initialized=false
         throw InkError.problem("本地公式排版引擎未能启动。原稿已保留。")
     }
-    func render(_ page:InkPage,size:CGSize,individual:Bool=false) async throws -> RenderResult {
+    func render(_ page:InkPage,size:CGSize,individual:Bool=false,bands:[FormulaBand]=[]) async throws -> RenderResult {
         stamp+=1;let ownStamp=stamp
         try await ready()
         try Task.checkCancellation()
@@ -214,10 +214,11 @@ struct RenderResult {
         let w=Int(max(480,min(1600,size.width.rounded()))),h=Int((Double(w)*size.height/max(1,size.width)).rounded())
         guard h>=64,h<=4800 else {throw InkError.problem("页面过长，请先裁切需要排版的范围。")}
         web.frame=CGRect(x:0,y:0,width:w,height:h)
-        let layout=PrintLayout(page,natural:naturalEnglish,individual:individual)
+        let layout=PrintLayout(page,natural:naturalEnglish,individual:individual,bands:bands)
         let items=layout.items,data=layout.spans.map(\.payload)
-        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true);",
-                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal],in:nil,contentWorld:.page)
+        let rules=layout.composites.filter(\.fraction).map(\.rule)
+        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true, rules);",
+                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal,"rules":rules],in:nil,contentWorld:.page)
         guard ownStamp==stamp else {throw CancellationError()}
         guard let response=value as? [String:Any],let layoutErrors=response["failed"] as? [String],
               let boxes=response["projections"] as? [String:[Double]] else {
@@ -229,9 +230,9 @@ struct RenderResult {
             guard !layoutErrors.contains(run.id),run.project(boxes[run.id],into:&projected) else {
                 // Fall back to independent original fragments, never partial
                 // replacements or a missing denominator after a layout error.
-                return try await render(page,size:size,individual:true)
+                return try await render(page,size:size,individual:true,bands:bands)
             }
-            grouped.formUnion(run.items.map(\.id))
+            if !run.fraction {grouped.formUnion(run.items.map(\.id))}
         }
         guard ownStamp==stamp else {throw CancellationError()}
         try Task.checkCancellation()
@@ -253,7 +254,7 @@ struct RenderResult {
                 let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
                 if gray.inkBox(q,below:214)==nil {
                     if attempt==0 {failed.insert(span.id);continue}
-                    return try await render(page,size:size,individual:true)
+                    return try await render(page,size:size,individual:true,bands:bands)
                 }
             }
             for v in items where !grouped.contains(v.id) && !failed.contains(v.id.uuidString) {

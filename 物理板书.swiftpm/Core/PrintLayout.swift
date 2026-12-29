@@ -9,6 +9,10 @@ struct PrintSpan:Sendable {
     let math:Bool
     let word:Bool
     var leader:Fragment {items[0]}
+    var fraction:Bool {items.count>1 && leader.role?.structure == .fraction}
+    var rule:[String:Any] {
+        ["id":id,"x":frame.minX,"y":frame.midY,"w":frame.width,"h":frame.height,"color":leader.inkColor ?? ""]
+    }
     var id:String {leader.id.uuidString}
 
     init(single:Fragment) {
@@ -21,7 +25,7 @@ struct PrintSpan:Sendable {
     var requiresLayout:Bool {word || items.count>1 || value != leader.value || frame != leader.frame || math != (leader.kind == .formula)}
     var payload:[String:Any] {
         let v=leader
-        let role=word ? "naturalWord":requiresLayout ? "structure":(v.role?.rawValue ?? "")
+        let role=word ? "naturalWord":requiresLayout ? (v.role?.structure?.rawValue ?? "structure"):(v.role?.rawValue ?? "")
         let slot=word ? "word":requiresLayout && v.cell != nil ? "group":(v.cell?.slot.rawValue ?? "")
         return ["id":id,"value":value,"math":math,"vertical":v.vertical ?? false,"slot":slot,
                 "color":v.inkColor ?? "","x":frame.minX,"y":frame.minY,"w":frame.width,"h":frame.height,
@@ -33,6 +37,10 @@ struct PrintSpan:Sendable {
     // and a separate correction target for every physical letter.
     func project(_ points:[Double]?,into output:inout [UUID:CGRect])->Bool {
         guard requiresLayout else {return true}
+        if fraction {
+            for item in items {output[item.id]=item.frame}
+            return true
+        }
         guard let p=points,p.count>=4,p.allSatisfy(\.isFinite) else {return false}
         let area=CGRect(x:p[0],y:p[1],width:p[2],height:p[3]).intersection(frame)
         guard !area.isNull,!area.isEmpty else {return false}
@@ -64,20 +72,23 @@ struct PrintLayout {
         v.kind == .text && v.cell?.slot == .whole && v.role==nil && v.vertical != true &&
             v.text.utf8.count==1 && v.text.first?.isLetter==true
     }
-    private static func connected(_ a:Fragment,_ b:Fragment)->Bool {
+    private static func connected(_ a:Fragment,_ b:Fragment,bands:[FormulaBand])->Bool {
         guard let left=a.cell?.at,let right=b.cell?.at,
-              left.row==right.row,right.col==left.col+1,a.inkColor==b.inkColor else {return false}
+              left.row==right.row,(1...2).contains(right.col-left.col),a.inkColor==b.inkColor else {return false}
+        let gap=right.col>left.col+1
+        if gap && bands.contains(where:{$0.contains(.init(row:left.row,col:left.col+1))}) {return false}
         let height=min(a.frame.height,b.frame.height)
         return height>0 && abs(a.frame.midY-b.frame.midY)<height*0.15 &&
-            b.frame.minX>a.frame.minX && b.frame.minX-a.frame.maxX<max(a.frame.width,b.frame.width)*0.6
+            b.frame.minX>a.frame.minX && b.frame.minX-a.frame.maxX<max(a.frame.width,b.frame.width)*(gap ? 1.9:0.6)
     }
-    init(_ page:InkPage,natural:Bool,individual:Bool=false) {
+    init(_ page:InkPage,natural:Bool,individual:Bool=false,bands:[FormulaBand]=[]) {
         let all=page.rows.flatMap{$0}.filter{$0.kind != .ink && $0.frame.width>0 && $0.frame.height>0}
         items=all
         var taken=Set<UUID>(),groups=[PrintSpan]()
         func collect(_ items:[Fragment],_ latex:String,_ frame:CGRect) {
             guard let first=items.first,!frame.isEmpty,!latex.isEmpty,latex.count<2049,
-                  items.allSatisfy({$0.kind != .ink && $0.vertical != true && !taken.contains($0.id) && $0.inkColor==first.inkColor}) else {return}
+                  items.allSatisfy({$0.kind != .ink && $0.vertical != true && !taken.contains($0.id) &&
+                      (first.role?.structure == .fraction || $0.inkColor==first.inkColor)}) else {return}
             let group=PrintSpan(items,value:latex,rect:frame)
             guard group.requiresLayout else {return}
             taken.formUnion(items.map(\.id));groups.append(group)
@@ -96,13 +107,23 @@ struct PrintLayout {
                 func close() {
                     defer {run.removeAll(keepingCapacity:true)}
                     guard run.count>1 else {return}
+                    var text="",last:Int?,hasWord=false
+                    for part in run {
+                        guard let col=part.cell?.at.col else {return}
+                        if let last {
+                            if col==last+2 {text+=" "} else {hasWord=true}
+                        }
+                        text+=part.text;last=col
+                    }
+                    // Preserve lists like "A  B  C" in separate physical cells.
+                    guard hasWord else {return}
                     let box=run.reduce(CGRect.null){$0.union($1.frame)}
-                    groups.append(PrintSpan(run,value:run.map(\.text).joined(),rect:box,word:true))
+                    groups.append(PrintSpan(run,value:text,rect:box,word:true))
                     taken.formUnion(run.map(\.id))
                 }
                 for v in row {
                     guard Self.letter(v),!taken.contains(v.id) else {close();continue}
-                    if let prev=run.last,!Self.connected(prev,v) {close()}
+                    if let prev=run.last,!Self.connected(prev,v,bands:bands) {close()}
                     run.append(v)
                 }
                 close()
@@ -111,7 +132,8 @@ struct PrintLayout {
         composites=groups
         if groups.isEmpty {spans=all.map{PrintSpan(single:$0)}}
         else {
-            let leaders=Dictionary(uniqueKeysWithValues:groups.map{($0.leader.id,$0)})
+            let leaders=Dictionary(uniqueKeysWithValues:groups.filter{!$0.fraction}.map{($0.leader.id,$0)})
+            for run in groups where run.fraction {taken.subtract(run.items.map(\.id))}
             spans=all.compactMap {taken.contains($0.id) ? leaders[$0.id]:PrintSpan(single:$0)}
         }
     }

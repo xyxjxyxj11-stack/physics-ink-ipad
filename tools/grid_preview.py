@@ -63,7 +63,17 @@ for filename,title,caption in [
     ('blank','新建页','第一笔前可设置格距，也可以切换到无格模式写分式。'),
     ('choices-fonts-A','古典斜体','在「更多 → 书写与字体 → 英文」点选 A 至 D。默认使用 Libre Baskerville Italic。'),
     ('choices-fonts-G','正体与等宽','E 至 H 适合正文与逐格书写。G 便于区分大写 I、小写 l、数字 1 和 0。'),
-    ('choices-fonts-K','手写与花体','I、J 有手写感。K、L 在无格英文词里更连贯。更换英文不改变数学公式和中文。')
+    ('choices-fonts-K','手写与花体','I、J 有手写感。K、L 在无格英文词里更连贯。更换英文不改变数学公式和中文。'),
+    ('choices-chinese','中文选字','志莽行、龙藏体、马善政楷书和流江毛笔草体可免费离线切换。'),
+    ('choices-fraction','分数模板','上半格写分子，下半格写分母。连续书写时，分数线跟随内容延长。'),
+    ('choices-summation','求和模板','中间写求和号，上框写上限，下框写下限。'),
+    ('choices-condition','反应条件','上半格写条件，下半格写反应箭头。'),
+    ('structure-grid','结构提示','看浅色线落笔。提示不进入识别图像和 PDF。'),
+    ('structure-typeset','结构排版','同一张纸上使用分式、根号、向量、导数、求和、极限和反应条件。'),
+    ('english-letters','一格一字','默认按落笔的格子逐字排版。单独打开英文，辅助线提示大小写高度。'),
+    ('english-words','自然词距','同色英文空一格分词，空两格保留间距。字号和字体可以跟着整词排版。'),
+    ('english-edit','改一个字母','点排版后的字母进行纠正，仍关联到原来那一个格。'),
+    ('han-grid','中文田字格','只开中文时增加浅色田字格。在方格设置中可以单独关闭辅助线。')
 ]:
     file=ROOT/'tmp/ui-layout'/(filename+'.png')
     png=file.read_bytes()

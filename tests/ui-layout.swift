@@ -181,7 +181,7 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         }
         try await options(NavigationStack{ChineseChoices(model:model)},"chinese",width:490,height:688)
         try await options(RecentTypefaces(model:model),"recent",width:350,height:593)
-        for kind in [FormulaBand.Kind.integral,.decay] {
+        for kind in [FormulaBand.Kind.integral,.decay,.fraction,.summation,.condition] {
             try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),
                                             lengths:.constant([:])),kind.rawValue)
         }
@@ -222,6 +222,84 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             throw InkError.problem("Turning off an integral changed unrelated controls")
         }
         model.controlsExpanded=false
+        // Simulated ink and the real correction path, with no access to an
+        // existing notebook. Show the natural layout both before and after
+        // changing the style. The same logical letters must stay editable.
+        paper.addPage()
+        model.cellMode = .chinese
+        try await capture("han-grid",1194,834)
+        model.cellMode = .english
+        func settle() async throws {
+            for _ in 0..<440 where model.pending {try await Task.sleep(nanoseconds:36_000_000)}
+            if model.pending || model.errorMessage != nil {throw InkError.problem(model.errorMessage ?? model.status)}
+        }
+        func enter(_ value:PKDrawing) async throws {
+            paper.canvasViewDidBeginUsingTool(paper.canvas)
+            paper.canvas.drawing=value
+            paper.canvasViewDrawingDidChange(paper.canvas)
+            paper.canvasViewDidEndUsingTool(paper.canvas)
+            try await settle()
+        }
+        let cols=Array(3...9)+Array(11...18)
+        let originalLetters=science.practice(cols,row:5)
+        try await enter(originalLetters)
+        let initialLetters=model.page.parts
+        guard initialLetters.count==cols.count else {throw InkError.problem("Missing word cells "+model.page.plain)}
+        for (part,ch) in zip(initialLetters,"Initialvelocity") {
+            var letter=part
+            letter.kind = .text;letter.note="";letter.latex="";letter.text=String(ch)
+            model.correct(letter)
+            try await settle()
+        }
+        let text=model.page.parts
+        try await capture("english-letters",1194,834)
+        model.setNaturalEnglish(true);try await settle()
+        try await capture("english-words",1194,834)
+        guard text==model.page.parts,paper.handwriting==originalLetters,model.page.plain=="Initial velocity" else {
+            throw InkError.problem("Word mode changed text or ink")
+        }
+        let letter=model.visualFrame(text[8])
+        paper.onFingerTap?(CGPoint(x:letter.midX,y:letter.midY))
+        guard model.quickEdit?.id==text[8].id else {throw InkError.problem("Incorrect word hit")}
+        try await capture("english-edit",1194,834)
+        model.quickEdit=nil
+        model.setNaturalEnglish(false);try await settle()
+        paper.addPage()
+        model.cellMode = .physics
+        for (row,col,kind,length) in [(3,5,FormulaBand.Kind.fraction,3),(3,10,.vector,1),(3,13,.radical,1),
+            (6,5,.derivative,1),(6,8,.secondDerivative,1),(6,11,.summation,1),(6,14,.limit,1),
+            (9,5,.overline,2),(9,9,.dot,1),(9,11,.doubleDot,1),(9,14,.condition,1)] {
+            try paper.insertBand(FormulaBand(start:.init(row:row,col:col),kind:kind,count:length))
+        }
+        try await capture("structure-grid",1194,834)
+        let row=3,step=paper.gridStep,grid=paper.recognitionGrid,source=PenFixture.gridSample().strokes
+        var lines=[PKStroke]()
+        func add(_ indices:[Int],_ col:Int,_ slot:CellSlot,_ tone:Int=0){
+            let glyph=indices.map{source[$0]}
+            let box=PKDrawing(strokes:glyph).bounds
+            let frame=grid.frame(.init(row:row,col:col),slot:slot).applying(.init(scaleX:paper.size.width,y:paper.size.height))
+            let height=indices == [0] ? step*33/52:box.height/0.85
+            let s=min(frame.width*0.85/box.width,frame.height/height)
+            let t=CGAffineTransform(a:s,b:0,c:0,d:s,tx:frame.midX-box.midX*s,ty:frame.midY-box.midY*s)
+            for item in glyph {
+                let path=PKStrokePath(controlPoints:Array(item.path),creationDate:Date(timeIntervalSinceReferenceDate:Double(lines.count)+6000))
+                lines.append(PKStroke(ink:PKInk(.pen,color:InkSwatch.writing[tone].color),path:path,transform:t,randomSeed:UInt32(lines.count)+158))
+            }
+        }
+        add([0],5,.upper,1);add([14,15],6,.upper);add([2],7,.upper,1)
+        add([2],6,.lower,2);add([0],10,.base,1);add([2],13,.base,2)
+        try await enter(PKDrawing(strokes:lines))
+        let groups=model.page.rows.flatMap(StructuredNotation.groups)
+        print("Pencil templates",model.page.plain)
+        guard groups.map(\.latex)==[#"\frac{v+2}{2}"#,#"\vec{v}"#,#"\sqrt{2}"#] else {
+            throw InkError.problem("Missing pencil template")
+        }
+        try await capture("structure-typeset",1194,834)
+        model.raw=true
+        try await capture("structure-raw",1194,834)
+        model.raw=false
+        model.cellMode = .auto
+        try await settle()
         let lesson=dir.appendingPathComponent("lesson.pdf")
         try UIDocumentSample.handout().write(to:lesson)
         try paper.importPDF(lesson)
@@ -242,6 +320,6 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         print("PASS four independent switches and three PDF browser tabs")
         print("PASS all three English typeface panels")
         print("PASS 11 widths, 14 fixed glyphs, portrait and landscape")
-        print("PASS 3 additional threshold widths, guided science board, lasso and two formula options")
+        print("PASS 3 additional threshold widths, guided science board, lasso and five formula options")
     }
 }

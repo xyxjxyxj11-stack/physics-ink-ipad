@@ -49,7 +49,8 @@ function buildRun(v, inline) {
   const el = document.createElement('div');
   el.className = 'run';
   if (v.math) {
-    katex.render((inline ? '\\textstyle ' : '\\displaystyle ') + v.value, el, {
+    const value=v.role==='summation' && v.project ? v.value.replace(/^\\sum(?=[_^])/,'\\sum\\limits'):v.value;
+    katex.render((inline ? '\\textstyle ' : '\\displaystyle ') + value, el, {
       displayMode:false, output:'html', throwOnError:true, trust:false, strict:'ignore',
       minRuleThickness:0.05, maxSize:6, maxExpand:180
     });
@@ -211,14 +212,15 @@ function fit(run,w,h) {
   if (!b) return null;
   const single = run.math && run.el.textContent.replace(blanks,'').length <= 2;
   const pad = run.math ? Math.min(3.2,Math.max(1.1,h*(single ? .076 : .058))) : 1.2;
-  const vertical = (h - Math.min(pad, h*.079)) / (b.bottom-b.top);
+  const optical = run.slot==='group' && run.role!=='structure' ? .86:1;
+  const vertical = optical*(h - Math.min(pad, h*.079)) / (b.bottom-b.top);
   const horizontal = (w - Math.min(run.math ? 1.3 : 3.2, w*.094)) / (b.right-b.left);
   // Bound the optical size of punctuation and single-letter symbols in
   // a cell. A dot or minus must not grow to fill an entire square.
-  const sizeLimit = run.role === 'element' ? h/99 : (run.slot ? h/75 : Infinity);
+  const sizeLimit = run.role === 'element' ? h/99 : (run.role==='fraction' || run.role==='fractionPart') ? h/90 : (run.slot ? h/75 : Infinity);
   let k = Math.min(horizontal,vertical,sizeLimit);
   let baseline;
-  if (!run.math && (run.slot==='whole' || run.slot==='word') && /^[A-Za-z]+$/.test(run.value)) {
+  if (!run.math && (run.slot==='whole' || run.slot==='word') && /^[A-Za-z ]+$/.test(run.value)) {
     // Keep the relative x-height of small letters and the descenders of g,
     // p, q and y. A common baseline is local to a cell, independent of the
     // neighbours, so even a word written one letter at a time stays steady.
@@ -268,10 +270,10 @@ function localProjection(g,run,b,k,dx,dy) {
     const proposed=edges[i]*.92+(first+width*i/text.length)*.08;
     edges[i]=Math.max(edges[i-1]+.05,Math.min(edges[edges.length-1]-.05*(text.length-i),proposed));
   }
-  for (let i=0;i<text.length;i++) ink.push(edges[i],edges[i+1]);
+  for (let i=0;i<text.length;i++) if (text.data[i]!==' ') ink.push(edges[i],edges[i+1]);
   return ink;
 }
-async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false) {
+async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false,rules=[]) {
   const ticket=++generation;
   const main=document.querySelector('main');
   const family='Note'+(/^[A-L]$/.test(face) ? face : 'A');
@@ -282,6 +284,19 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
   const cells=new Map();
   main.replaceChildren();
   main.style.width=W+'px';main.style.height=H+'px';
+  // A fraction shares one vector rule but retains a distinct printed
+  // glyph and color in each original numerator and denominator box.
+  for (const rule of rules) {
+    if (![rule.x,rule.y,rule.w,rule.h].every(Number.isFinite) || rule.w<=0 || rule.h<=0) continue;
+    const thickness=Math.max(.9,Math.min(3.2,rule.h*H*.027));
+    const width=rule.w*W, pad=Math.min(5,width*.06);
+    const bar=document.createElement('div');
+    bar.className='fraction-rule';
+    Object.assign(bar.style,{position:'absolute',left:(rule.x*W+pad)+'px',top:(rule.y*H-thickness*.5)+'px',
+      width:Math.max(1,width-pad*2)+'px',height:thickness+'px',borderRadius:(thickness/2)+'px',
+      background:/^#[0-9a-f]{6}$/i.test(rule.color || '') ? rule.color:'#141f2a'});
+    main.appendChild(bar);
+  }
   const failed=[],groups=[],columnCache=new Map(),projections={};
   const locations=new Map();
   function remember(id,box) {
@@ -317,7 +332,7 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     }
     Object.assign(box.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
     const choices=[];
-    const styles=v.math && /\\(?:frac|sum|prod|int|lim|sqrt|binom)(?![A-Za-z])/.test(v.value) ? [false,true] : [false];
+    const styles=v.math && v.role!=='summation' && v.role!=='limit' && /\\(?:frac|sum|prod|int|lim|sqrt|binom)(?![A-Za-z])/.test(v.value) ? [false,true] : [false];
     for (const inline of styles) {
       try {
         const el=buildRun(v,inline);
@@ -343,6 +358,7 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
   // fonts.ready can be fulfilled before a newly inserted Chinese run has
   // requested its font. This matters just as much for a single Han cell as
   // it does for a vertical column. Keep only completed face-load promises.
+  if (main.querySelector('.cjk_fallback')) await document.fonts.load('100px InkChineseM','加热');
   if (!chineseFaces.has(chinese) && main.querySelector('.zh'))
     chineseFaces.set(chinese,document.fonts.load('108px '+chinese,'物理'));
   if (!englishFaces.has(family) && main.querySelector('.latin')) {

@@ -197,9 +197,15 @@ private struct NotationFixture {
                 print("DIFF",f.cell!,expected.value,f.value,f.note)
             }
         }
-        let proxies=groups.map { Fragment(kind:.formula,text:"",latex:$0.latex,note:"",source:Data(),frame:$0.frame) }
-        let result=try await InkRenderer().render(InkPage(rows:[proxies]),size:fixture.grid.size)
-        try check(result.items.count==groups.count && result.failed.isEmpty,"all groups produce nonblank offline KaTeX PDF regions")
+        let renderer=InkRenderer()
+        let result=try await renderer.render(actual,size:fixture.grid.size)
+        try check(result.items==recognized && result.composites.count==groups.count && result.failed.isEmpty,
+                  "actual model fragments survive grouped rendering, identity and PDF validation")
+        try check(result.projected.count==recognized.count && result.projected.values.allSatisfy{!$0.isEmpty},
+                  "every rendered template symbol retains a correction target")
+        let repeated=try await renderer.render(actual,size:fixture.grid.size)
+        try check(repeated.projected==result.projected && repeated.items==recognized,
+                  "cached structured layout retains complete geometry")
         try result.pdf.write(to:URL(fileURLWithPath:root).appendingPathComponent("notation.pdf"))
         try check(actual.rows.flatMap(StructuredNotation.groups).map(\.latex)==latex,"CoreML reads the generated template worksheet")
         try await pencil(engine)
