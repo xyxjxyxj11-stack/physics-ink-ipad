@@ -188,7 +188,13 @@ def ready():
     try:r=run([USB,'--update-status'],ok=(0,3))
     except Stop:
         raise Stop('无法读取更新状态。请确认设备连接，必要时解锁 iPad。') from None
-    if r.returncode==3:raise Stop('尚无应用更新设置。首次请安装支持自动更新的版本并打开一次。')
+    if r.returncode==3:
+        # A paired iPad can report a successful upgrade before the first
+        # launch. Do not ask the owner to reinstall or enable updates blindly.
+        installed=version()
+        if installed>=3:
+            raise Stop(f'已安装「物理板书」构建 {installed}。请在 iPad 上打开一次深绿色 v₀ 图标，再回到主屏幕。无需重装。')
+        raise Stop('这个旧版还不支持自动更新。请在原 Mac 双击「更新物理板书.command」，再打开应用一次。')
     d=checked_notice(json.loads(r.stdout),time.time())
     if d['build']!=version():raise Stop('版本已变化。请打开新版物理板书并回到主屏幕。')
     return target,d
@@ -199,7 +205,9 @@ def authorize(start,last,build):
 
 def update(start,tag):
     build,oid=tag
-    if build<=start[1]['build']:return '已是最新发布版本。'
+    installed=start[1]['build']
+    if build<installed:return f'当前构建 {installed} 高于最新发布的构建 {build}，保留当前版本。'
+    if build==installed:return f'已是最新发布版本，构建 {installed}。'
     print(f'发现构建 {build}，正在本机编译和核对签名。',flush=True)
     commit=release(build,oid)
     with tempfile.TemporaryDirectory(prefix='PhysicsInk-release-') as folder:
@@ -212,7 +220,7 @@ def update(start,tag):
     return f'已升级到构建 {build}。现在可以打开物理板书。'
 
 def watch(once):
-    last='';nextcheck=0;prior=None
+    last='';nextcheck=0;prior=None;message=''
     while True:
         try:
             observed=ready()
@@ -222,7 +230,6 @@ def watch(once):
                 message=update(observed,newest())
                 prior=signature
                 nextcheck=time.monotonic()+INTERVAL
-            else:message='已是最新发布版本。'
             if message!=last or once:print(message,flush=True)
             last=message
             if once:return
@@ -256,7 +263,8 @@ def main():
                     prepare(Path(folder),build,commit)
                     print('已从 GitHub 发布版本重新构建并核对签名，未改动设备。')
         else:
-            print('物理板书更新器 · 仅在窗口打开时运行，按 Control-C 停止。',flush=True)
+            if not a.once:
+                print('物理板书更新器 · 保持窗口打开即可检查新版，按 Control-C 停止。',flush=True)
             watch(a.once)
 
 if __name__=='__main__':

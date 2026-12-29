@@ -24,10 +24,32 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(u.ready(),(target,SAMPLE))
     def test_inaccessible_idle_notice(self):
         target='B'*24
-        for output in (u.Stop('denied'),sp.CompletedProcess([],3,b'')):
-            with self.subTest(output=output),patch.object(u,'run',side_effect=[
-                sp.CompletedProcess([],0,target.encode()),sp.CompletedProcess([],0,target.encode()),output]),self.assertRaises(u.Stop):
-                u.ready()
+        with patch.object(u,'run',side_effect=[sp.CompletedProcess([],0,target.encode()),
+                sp.CompletedProcess([],0,target.encode()),u.Stop('denied')]),self.assertRaisesRegex(u.Stop,'无法读取更新状态'):
+            u.ready()
+    def test_first_open_is_not_reinstall(self):
+        target='B'*24
+        for build in [1,3,5,10]:
+            calls=[sp.CompletedProcess([],0,target.encode()),sp.CompletedProcess([],0,target.encode()),
+                   sp.CompletedProcess([],3,b''),sp.CompletedProcess([],0,(u.BUNDLE+f' installed  1.0  build {build}\n').encode())]
+            with self.subTest(build=build),patch.object(u,'run',side_effect=calls) as run, \
+                 patch.object(u,'newest') as newest,patch.object(u,'update') as update:
+                with self.assertRaises(u.Stop) as blocked:u.watch(True)
+                text=str(blocked.exception)
+                self.assertIn(f'构建 {build}' if build>=3 else '这个旧版',text)
+                self.assertIn('无需重装' if build>=3 else '更新物理板书.command',text)
+                self.assertEqual(run.call_count,4)
+                self.assertEqual(run.call_args.args[0],[u.USB,'--status'])
+                newest.assert_not_called();update.assert_not_called()
+    def test_wait_does_not_invent_success(self):
+        # The last result is kept until the next real release query.
+        with patch.object(u,'ready',return_value=START),patch.object(u,'newest',return_value=(2,TAG[1])) as newest, \
+             patch.object(u.time,'monotonic',return_value=10),patch.object(u.time,'sleep',side_effect=[None,KeyboardInterrupt]), \
+             patch('builtins.print') as display,self.assertRaises(KeyboardInterrupt):
+            u.watch(False)
+        newest.assert_called_once()
+        display.assert_called_once()
+        self.assertIn('保留当前版本',display.call_args.args[0])
     def test_disabled_requests(self):
         self.assertEqual(u.checked_notice(SAMPLE,NOW),SAMPLE)
         once=dict(SAMPLE,automatic=False,request=REQUEST)
