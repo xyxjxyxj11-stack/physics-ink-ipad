@@ -10,10 +10,14 @@ xcrun --sdk iphoneos swiftc -swift-version 5 -typecheck -parse-as-library \
   -module-name GreekCheck -sdk "$sdk" -target arm64-apple-ios18.0 "$core[@]" "$symbols"
 swiftc -O -swift-version 5 -DGENERATE_GREEK "$core[@]" tests/greek-{fixture,pen}.swift -o tmp/greek/fixture
 swiftc -O -swift-version 5 -DGREEK_METRICS "$core[@]" "$symbols" tests/greek-{fixture,eval}.swift -o tmp/greek/eval
-# Reference fonts in GreekSymbols.swift are excluded from this test set.
-tmp/greek/fixture Georgia-Italic Palatino-Italic Verdana CourierNewPSMT \
-  ChalkboardSE-Regular BradleyHandITCTT-Bold STIXGeneral-Italic \
-  Baskerville-Italic HelveticaNeue-Medium Georgia HelveticaNeue >tmp/greek/results.tsv
+# The broad suite includes reference faces. Run --outside for a separate
+# sample without the outline references used in either matching pass.
+faces=(Verdana CourierNewPSMT ChalkboardSE-Regular BradleyHandITCTT-Bold
+       HelveticaNeue-Medium Georgia)
+if [[ "$*" != *--outside* ]]; then
+  faces+=(Georgia-Italic Palatino-Italic STIXGeneral-Italic Baskerville-Italic HelveticaNeue)
+fi
+tmp/greek/fixture "$faces[@]" >tmp/greek/results.tsv
 tmp/greek/fixture --pen >tmp/greek/pen.tsv
 tmp/greek/eval >tmp/greek/eval.tsv
 tail -2 tmp/greek/eval.tsv

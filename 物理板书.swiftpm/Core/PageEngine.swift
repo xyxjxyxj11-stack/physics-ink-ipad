@@ -54,6 +54,7 @@ actor PageEngine {
         if chunks.count<2 {
             guard row.width>row.height*3 else {return [row]}
             let raw=try text(cut(g,row)).value
+            if Physics.intactEquation(raw,on:g,in:row) {return [row]}
             if let suffix=scriptSuffix(g,row,raw) {return suffix}
             if !(raw.hasHan || (raw.academicWord && !raw.hasRx(#"(?i)^[a-z](?:max|min|rms|avg)\s*="#))) || !raw.hasMath {return [row]}
             // A small gap can separate the last word of a caption from a formula.
@@ -62,6 +63,7 @@ actor PageEngine {
         }
         if chunks.count>19 {return [row]}
         let whole=try text(cut(g,row)).value
+        if Physics.intactEquation(whole,on:g,in:row) {return [row]}
         if !whole.hasHan && whole.hasMath && !whole.academicWord {return [row]}
         return try combine(g,chunks)
     }
@@ -96,6 +98,21 @@ actor PageEngine {
                 if score>1.042 {break}
             }
         }
+        // If the decoder produced an unbalanced fraction, try a wider crop.
+        // Never fabricate the missing numerator or delimiter in a string.
+        if best.value.contains("frac"),!Physics.valid(Physics.tidy(best.value)) {
+            for gap in [0.15,0.19,0.23] {
+                try Task.checkCancellation()
+                let margin=max(1,Int((Double(image.height)*gap/1.2).rounded()))
+                let next=try m.read(image,margin:margin)
+                let value=Physics.tidy(next.value)
+                guard next.score>0.85,value.contains("frac"),Physics.valid(value),!Physics.leakedStyle(value),
+                      !hint.contains("=") || value.contains("=") else {continue}
+                let q=Physics.rank(next,hint)+(assist ? library.bonus(value):0)
+                if q>score {score=q;best=next}
+                if score>=1 {break}
+            }
+        }
         let trig=["sin","cos","tan"].filter { hint.lowercased().contains($0) }
         if !trig.isEmpty && hint.contains("θ") {
             func missing(_ m:Reading)->Int {
@@ -110,8 +127,36 @@ actor PageEngine {
         }
         return best
     }
-    private func assistedEquation(_ value:String,hint:String,image:Gray) throws -> (tex:String,note:String) {
+    private func assistedEquation(_ value:String,hint:String,image:Gray,
+                                  evidence:Bool=false) throws -> (tex:String,note:String) {
         let original=library.adjust(value,ocr:hint)
+        if let kept=library.keepSpelling(value,adjusted:original.tex,hint:hint,confident:evidence),
+           !PageLayout.smallerFinalLetter(image,original:kept,candidate:original.tex) {
+            return (kept,"保留原式，请核对变量大小写")
+        }
+        if original.note.isEmpty,let unit=library.spacedUnit(value,ocr:hint),PageLayout.hasUnitGap(image) {
+            return (unit,"请核对米开尔文 m K 与毫开尔文 mK")
+        }
+        // A v rendered with a curved tip may be read as Greek nu or w.
+        // Only consider v if the word reader saw v or the entire relation is
+        // familiar. Two distinct margins must preserve the complete RHS.
+        if original.note.isEmpty,value.hasPrefix("w="),hint.tight.hasRx(#"^[νυv]="#),
+           library.bonus(value)==0,let math=equations {
+            let alternate="v"+value.dropFirst()
+            if hint.tight.hasPrefix("v=") || library.bonus(alternate)>0.07 {
+                var approvals=Set<Int>()
+                for factor in [0.02,0.045,0.085] {
+                    try Task.checkCancellation()
+                    let margin=max(1,Int((Double(image.height)*factor/1.2).rounded()))
+                    let candidate=try math.read(image,margin:margin)
+                    if candidate.score>0.9 && Physics.tidy(candidate.value)==alternate {
+                        approvals.insert(margin)
+                    }
+                    if approvals.count>=2 {return (alternate,"核对速度 v、频率 ν 和字母 w")}
+                }
+            }
+            return (original.tex,"核对开头的 v、ν 或 w")
+        }
         guard original.note.isEmpty,value.contains("frac"),library.bonus(value)==0,
               value.hasRx(#"^[A-Za-z]=\\(?:d|t)?frac\{[A-Za-z]\}\{[A-Za-z]\}$"#),
               let crop=PageLayout.numerator(image),let words=lines,let math=equations else {return original}
@@ -218,13 +263,14 @@ actor PageEngine {
             }
             let (base,adjusted)=Physics.refine(proposed,evidence:raw,assist:assist)
             if !adjusted.isEmpty {note=adjusted}
-            let match=assist ? try assistedEquation(base,hint:raw,image:im):(tex:base,note:"")
+            let clear=f.score>=0.98 && f.lowest>=0.8 && c.score>=0.9
+            let match=assist ? try assistedEquation(base,hint:raw,image:im,evidence:clear):(tex:base,note:"")
             let latex=match.tex
             if !match.note.isEmpty {note=match.note}
             item.latex=latex
             let signs=latex.hasRx(#"[=_\^]|\\(?:frac|sqrt|Delta|times|int|sum|omega|lambda)"#)
             let likelyMath=expression || (signs && f.score>=0.78 && !isWord)
-            let malformed=(!Physics.valid(latex) || (raw.contains("=") && !latex.contains("=")))
+            let malformed=(!Physics.valid(latex) || Physics.leakedStyle(latex) || (raw.contains("=") && !latex.contains("=")))
             if likelyMath && !malformed && (f.score>=0.71 || shortScript != nil) && !(raw.hasHan && c.score>0.84) {
                 item.kind = .formula
                 if f.score<0.90 || f.lowest<0.37 || latex.contains(#"\begin"#) {
@@ -258,9 +304,14 @@ actor PageEngine {
         try load()
         let image=try Gray.decode(data)
         if kind == .formula {
-            let hint=try text(image).value
-            let value=Physics.tidy(try formula(image,hint:hint).value)
-            return try assistedEquation(value,hint:hint,image:image).tex
+            let words=try text(image)
+            let read=try formula(image,hint:words.value)
+            let clear=read.score>=0.98 && read.lowest>=0.8 && words.score>=0.9
+            let answer=try assistedEquation(Physics.tidy(read.value),hint:words.value,image:image,evidence:clear).tex
+            guard Physics.valid(answer),!Physics.leakedStyle(answer) else {
+                throw InkError.problem("公式未辨清，已保留原内容。")
+            }
+            return answer
         }
         return try text(image).value
     }

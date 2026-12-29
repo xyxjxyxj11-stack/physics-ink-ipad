@@ -115,6 +115,15 @@ struct EquationIndex:Sendable {
     private func verbatim(_ key:String)->Candidate? {
         byCase[key.lowercased()]?.first(where:{$0.key==key})
     }
+    /// Compare only one binary + or - in an otherwise identical equation.
+    /// The caller can resolve a disputed letter, never substitute a formula.
+    func hasOppositeTerm(_ key:String)->Bool {
+        guard key.count<=80,key.filter({$0=="="}).count==1,
+              key.filter({$0=="+" || $0=="-"}).count==1,
+              key.hasRx(#"=[^=]+[A-Za-z0-9][+-][A-Za-z0-9]"#) else {return false}
+        let opposite=key.map{ c -> Character in c=="+" ? "-" : c=="-" ? "+" : c }
+        return verbatim(String(opposite)) != nil
+    }
     private func caseStyle(_ key:String,hint:String)->Candidate? {
         guard let matches=byCase[key.lowercased()], !matches.contains(where:{$0.key==key}) else {return nil}
         let filtered=matches.filter{option in
@@ -168,6 +177,26 @@ struct EquationIndex:Sendable {
         candidate=String(lhs)+candidate.dropFirst()
         return verbatim(EquationSpelling.key(candidate))==nil ? nil : candidate
     }
+    /// Preserve a complete high-confidence spelling agreed on by two readers.
+    /// A flattened OCR line cannot vote on an unseen fraction denominator.
+    func keepSpelling(_ value:String,adjusted:String,hint:String,confident:Bool)->String? {
+        guard value != adjusted else {return nil}
+        let key=EquationSpelling.key(EquationSpelling.typeset(value)),other=EquationSpelling.key(adjusted)
+        guard key != other,key.lowercased()==other.lowercased() else {return nil}
+        let words=EquationSpelling.key(hint)
+        if key.hasRx(#"÷\{[A-Za-z]\}\{[A-Za-z]\}$"#),key.suffix(3) != other.suffix(3),
+           words != other {return EquationSpelling.typeset(value)}
+        if confident && key.replacingRx(#"[_^{}]"#,"")==words {return EquationSpelling.typeset(value)}
+        return nil
+    }
+    /// Never infer the unit from the value of a physical constant. A gap in
+    /// the image is also mandatory at the caller. Preserve the whole number.
+    func spacedUnit(_ value:String,ocr:String)->String? {
+        guard value.hasSuffix(#"\mathrm{mK}"#),value.contains("="),value.contains(where:{$0.isNumber}),
+              ocr.hasRx(#"\bm\s+K\s*$"#),
+              EquationSpelling.key(value).replacingRx(#"[_^{}]"#,"")==EquationSpelling.key(ocr) else {return nil}
+        return String(value.dropLast(#"\mathrm{mK}"#.count)) + #"\,\mathrm{m\,K}"#
+    }
     /// Restrict recognition assistance to one whole relation. Never overwrite
     /// the following numerical substitution or a student's own derivation.
     func adjust(_ parsed:String,ocr:String)->(tex:String,note:String) {
@@ -176,6 +205,15 @@ struct EquationIndex:Sendable {
         let hint=EquationSpelling.key(ocr)
         let key=EquationSpelling.key(input)
         if verbatim(key) != nil {return (input,"")}
+        // A missing backslash can turn a typesetting directive into letters.
+        // Require independent agreement on every remaining symbol, including
+        // the sign, as well as an exact catalogue match.
+        if Physics.leakedStyle(input),input.hasRx(#"^[a-zA-Z](?:boldsymbol|mathbf|mathrm|mathit|mathsf)="#) {
+            let clean=input.replacingRx(#"^([a-zA-Z])(?:boldsymbol|mathbf|mathrm|mathit|mathsf)="#,"$1=")
+            if hint==EquationSpelling.key(clean),let known=verbatim(hint) {
+                return (known.tex,"去除了误读的排版指令，请核对变量和正负号")
+            }
+        }
         var head=input, suffix=""
         if let k=input.firstIndex(of:"="),let j=input[input.index(after:k)...].firstIndex(of:"=") {
             head=String(input[..<j]);suffix=String(input[j...])

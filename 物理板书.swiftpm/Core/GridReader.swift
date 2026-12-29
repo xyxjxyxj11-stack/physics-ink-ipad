@@ -140,6 +140,18 @@ struct GridReader {
             return (.formula,"I","核对电流 I 和汉字工")
         }
         if (mode == .physics || mode == .auto) && !script {
+            if t=="0",m=="O",math.score>=0.80,box.width*5>=box.height*4,
+               ovalIndex(g,box),GreekSymbols.letterOval(g,box) {
+                return (.formula,"O","核对字母 O 和数字 0")
+            }
+            if !tall,["U","S"].contains(t),m==t || m=="\\" || m=="\\mathcal{"+t+"}",
+               let lower=GreekSymbols.distinctShape(g,box,t+t.lowercased()),lower==t.lowercased() {
+                return (.formula,lower,"核对 "+lower+" 与 "+t)
+            }
+            if !tall,t=="V",m == #"\nu"#,ocr.score>=0.94,ocr.score>math.score+0.05,
+               GreekSymbols.distinctShape(g,box,"vV")=="v" {
+                return (.formula,"v","核对速度 v 与频率 ν")
+            }
             if (m=="/" || t=="1" && ocr.score<0.8),slash(g,box) {
                 return (.formula,"/",t=="/" ? "":"核对斜杠和 1")
             }
@@ -272,13 +284,13 @@ struct GridReader {
         }
         var result=InkPage.gridded(list,skipped:skipped,truncated:scan.tiles.count>180)
         if assist && mode != .english && mode != .chinese && mode != .greek {
-            for i in result.rows.indices {improve(&result.rows[i])}
+            for i in result.rows.indices {improve(&result.rows[i],grid:grid)}
         }
         return result
     }
     /// A matching relation may resolve case when all its variables are new.
     /// Never allow the catalogue to add, delete or reorder a cell or its scripts.
-    private func improve(_ row:inout [Fragment]) {
+    private func improve(_ row:inout [Fragment],grid:CellGrid) {
         guard row.count>=4,row.count<=32,row.allSatisfy({$0.kind == .formula}),
               row.contains(where:{$0.latex=="="}),let start=row.first?.cell?.at.col,
               let end=row.last?.cell?.at.col,end-start+1==Set(row.map{$0.cell?.at.col}).count else {return}
@@ -294,11 +306,20 @@ struct GridReader {
         if uncertain.count==1,let i=uncertain.first {candidate[i].latex="v"}
         let formula=String(InkPage.transcription(candidate).dropFirst().dropLast())
         var result=library.adjust(formula,ocr:"")
-        if uncertain.count==1 {
+        if uncertain.count==1,let i=uncertain.first {
             let key=EquationSpelling.key(formula)
-            guard let matches=library.byCase[key.lowercased()],matches.count==1,
-                  matches[0].key==EquationSpelling.key(result.tex) else {return}
-            if result.note.isEmpty {result.note="核对速度 v、希腊字母 ν 和 υ"}
+            if let matches=library.byCase[key.lowercased()],matches.count==1,
+               matches[0].key==EquationSpelling.key(result.tex) {
+                if result.note.isEmpty {result.note="核对速度 v、希腊字母 ν 和 υ"}
+            } else {
+                // A reversed direction can flip a term in a worksheet. Only
+                // propose the disputed letter. Never copy the sign, values
+                // or exponent from the related equation.
+                guard library.hasOppositeTerm(key),let sample=try? Gray.decode(row[i].source),
+                      let box=sample.inkBox(below:185),GreekSymbols.distinctShape(sample,box,"vV")=="v" else {return}
+                row[i].latex="v";row[i].note="保留原式正负号，核对 v、ν 或 υ"
+                return
+            }
         }
         guard !result.note.isEmpty else {return}
         let original=EquationSpelling.key(formula),corrected=EquationSpelling.key(result.tex)
@@ -307,14 +328,22 @@ struct GridReader {
         for j in row.indices {
             if row[j].cell?.slot.isScript==true {k+=1}
             let key=EquationSpelling.key(candidate[j].latex)
+            defer {k+=key.count}
             if key.count==1,candidate[j].latex.count==1, k<corrected.count {
                 let target=String(corrected[corrected.index(corrected.startIndex,offsetBy:k)])
-                if row[j].latex != target,target.first?.isLetter==true,key.lowercased()==target.lowercased() {
+                if row[j].cell?.slot == .base,row[j].latex != target,target.first?.isLetter==true,
+                   key.lowercased()==target.lowercased() {
+                    let original=row[j].latex
+                    if original.count==1,original.first?.isUppercase==true,target.first?.isLowercase==true {
+                        let tall=row[j].originalFrame.height*grid.size.height >= 0.58*grid.step
+                        if tall {continue}
+                        if ["U","S","V"].contains(original),let im=try? Gray.decode(row[j].source),
+                           let b=im.inkBox(below:185),GreekSymbols.supportsCapital(im,b,original) {continue}
+                    }
                     row[j].latex=target
                     row[j].note=result.note
                 }
             }
-            k+=key.count
         }
     }
 }

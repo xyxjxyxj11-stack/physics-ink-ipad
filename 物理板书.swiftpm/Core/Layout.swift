@@ -112,6 +112,43 @@ enum PageLayout {
             q.width*5<=box.width*4 && q.height<=q.width && !equalsColumn(g,q).isEmpty
         }
     }
+    /// The word recognizer can flatten a label like F_net into a word.
+    /// Require a visible equality for each relation, and dropped, smaller
+    /// lettering before it if the left hand side looks like an English word.
+    static func hasEqualities(_ g:Gray,_ box:Box,count:Int,requireLabel:Bool)->Bool {
+        let columns=parts(g,box,gap:0.01)
+        let marks=columns.indices.filter { i in
+            let q=columns[i]
+            return q.height<=q.width && equalsColumn(g,q).count==1
+        }
+        guard let index=marks.first,index>0,let last=marks.last,last<columns.count-1,
+              marks.count==count else {return false}
+        if !requireLabel {return true}
+        guard index>=2 else {return false}
+        let base=columns[0], tail=columns[index-1]
+        return tail.height*4<=base.height*3 && tail.cy>=base.t+base.height*2/3
+    }
+    static func hasUnitGap(_ g:Gray)->Bool {
+        guard let box=g.inkBox(below:185) else {return false}
+        let columns=parts(g,box,gap:0.01)
+        guard columns.count>=4,let last=columns.last else {return false}
+        let prev=columns[columns.count-2]
+        let gap=last.l-prev.r, cap=max(prev.height,last.height)
+        return min(prev.height,last.height)*2>=cap && gap*7>=cap && gap*2<=cap
+    }
+    /// Use the height of nearby capitals only on a single baseline. A tall
+    /// integral, fraction or exponent is not a case reference for the row.
+    static func smallerFinalLetter(_ g:Gray,original:String,candidate:String)->Bool {
+        guard let letter=original.last,letter.isUppercase,letter.isASCII,
+              original.dropLast()==candidate.dropLast(),candidate.last?.isLowercase==true,
+              original.range(of:#"^[a-zA-Z]{1,3}=[a-zA-Z]{2,4}$"#,options:.regularExpression) != nil,
+              let box=g.inkBox(below:185) else {return false}
+        let items=parts(g,box,gap:0.01)
+        guard items.count==original.count,let end=items.last else {return false}
+        let capitals=zip(original.dropLast(),items).filter{$0.0.isUppercase}.map{$0.1.height}
+        guard let reference=capitals.max(),reference>=24 else {return false}
+        return end.height*12<=reference*11
+    }
     /// Touching tips can leave no fully white y coordinate. Use a column of
     /// aligned equals signs to recover the individual lines, then move the cut
     /// to a nearby minimum. A dip alone is common inside stacked fractions.

@@ -144,6 +144,53 @@ enum GreekSymbols {
         }
         return best
     }
+    // A focused second reading for characters that lose their case or
+    // alphabet in an isolated cell. Use only fonts already on the device.
+    private static let pairs:[(String,Shape)] = {
+        let symbols=Set("0OoΟοκΚΦφϕΠπuUvVsSνυ".map(String.init))
+        var shapes=bank.filter{symbols.contains($0.0)}
+        for name in ["Baskerville-Italic","HelveticaNeue","Palatino-Italic","Georgia-Italic","STIXGeneral-Italic"] {
+            let font=CTFontCreateWithName(name as CFString,74,nil)
+            guard CTFontCopyPostScriptName(font) as String == name else {continue}
+            for ch in symbols {
+                if let shape=Shape.glyph(ch,font:font) {shapes.append((ch,shape))}
+            }
+        }
+        return shapes
+    }()
+    private static func pairCosts(_ g:Gray,_ box:Box,_ choices:String)->[String:Float] {
+        // Enlarging a tiny letter would give artificial weight to a few
+        // pixels. Leave these to the two sequence readers.
+        guard min(box.width,box.height)>=Shape.n,
+              let grid=try? g.crop(box).resized(Shape.n,Shape.n),
+              let input=Shape(grid,ratio:Float(box.width)/Float(box.height)) else {return [:]}
+        var best=[String:Float]()
+        for (name,pattern) in pairs where choices.contains(name) {
+            let value=pattern.cost(input)
+            if value<best[name,default:Float.infinity] {best[name]=value}
+        }
+        return best
+    }
+    /// No decision if two outlines are nearly identical. Never identify a
+    /// symbol outside the small group already suggested by the recognizers.
+    static func distinctShape(_ g:Gray,_ box:Box,_ choices:String)->String? {
+        let ranked=pairCosts(g,box,choices).sorted{$0.value<$1.value}
+        guard ranked.count==choices.count,ranked.count>=2,
+              ranked[0].value<0.16,ranked[0].value+0.04<ranked[1].value else {return nil}
+        return ranked[0].key
+    }
+    static func letterOval(_ g:Gray,_ box:Box)->Bool {
+        let costs=pairCosts(g,box,"Oo0")
+        guard let big=costs["O"],let small=costs["o"],let zero=costs["0"] else {return false}
+        return min(big,small)<0.16 && min(big,small)+0.04<zero
+    }
+    /// Keeping an already recognized capital needs less evidence than
+    /// changing a student's spelling to a different letter.
+    static func supportsCapital(_ g:Gray,_ box:Box,_ letter:String)->Bool {
+        let costs=pairCosts(g,box,letter+letter.lowercased())
+        guard let upper=costs[letter],let lower=costs[letter.lowercased()] else {return false}
+        return upper<0.16 && upper<=lower
+    }
     #if GREEK_METRICS
     static func metrics(_ image:Gray)->[String:Float] {
         guard let box=image.inkBox(below:181) else {return [:]}
@@ -168,6 +215,17 @@ enum GreekSymbols {
             return result(a,review)
         }
         let fm=ascii(f),to=ascii(t)
+        if preferGreek {
+            let group:String?
+            let symbols:Set<String>=[a ?? "",b ?? ""]
+            if !symbols.isDisjoint(with:["π","Π"]) {group="πΠ"}
+            else if !symbols.isDisjoint(with:["Φ","φ","ϕ"]) {group="Φφϕ"}
+            else if (fm=="K" && to=="K") || a=="κ" || b=="κ" {group="κΚ"}
+            else if (to=="O" && math.score<0.65) || (to=="0" && fm=="O") {group="οΟ0"}
+            else {group=nil}
+            if let group,let best=distinctShape(g,box,group),best != "0" {return result(best,true)}
+            if to=="0" && fm=="O" {return nil}
+        }
         // Both decoders reading Latin (especially v/V, p/P or w/W) is not
         // evidence of Greek, even for a glyph exactly matching a Greek font.
         if !preferGreek && a==nil && b==nil {
@@ -185,6 +243,12 @@ enum GreekSymbols {
         }
         let latin=distances.filter{commands[$0.key] == nil}.values.min() ?? 0
         func cost(_ ch:String)->Float { distances[ch] ?? .infinity }
+        // Do not turn a clear Latin letter or digit into Greek in automatic
+        // mode when the text reader and the outline both support it.
+        if !preferGreek,let to,let a,ocr.score>=0.94,ocr.score>math.score+0.05 {
+            let plain=min(cost(to),cost(to.lowercased()))
+            if plain<0.50 && plain<=cost(a)+0.01 {return nil}
+        }
         // A capital T, Y etc. does not prove a Greek variable. Keep the
         // Latin reading when its outline is as good as the Greek choice.
         if let to,let a,let other=lookalikes[to],ocr.score>=0.78,

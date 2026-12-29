@@ -43,6 +43,30 @@ extension String {
 }
 
 enum Physics {
+    /// Four adjacent Latin letters can be an algebraic product or a script,
+    /// not necessarily prose. Keep compact relations intact only when there
+    /// is a separately verified two-stroke equals sign in the original ink.
+    static func compactRelation(_ raw:String,lowerLabel:Bool=false)->Bool {
+        guard !raw.hasHan,raw.academicWord,raw.count<150 else {return false}
+        let terms=raw.split(separator:"=",omittingEmptySubsequences:false)
+        guard (2...4).contains(terms.count),terms.dropFirst(2).allSatisfy({
+            String($0).tight.hasRx(#"^[−+\-]?[0-9]+(?:\.[0-9]+)?$"#)
+        }) else {return false}
+        let left=String(terms[0]).trimmingCharacters(in:.whitespaces)
+        let right=String(terms[1]).trimmingCharacters(in:.whitespaces)
+        let label=lowerLabel && left.hasRx(#"^[a-zA-Z][a-z]{3,7}$"#)
+        guard !right.isEmpty,label || left.hasRx(#"^(?:[A-Za-zα-ωΑ-Ω][A-Za-z0-9₀-₉²³]{0,2}|[∆Δα-ωΑ-Ω][a-zA-Z₀-₉0-9]{1,7})$"#) else {return false}
+        if right.hasRx(#"[a-zA-Z]{4,}\s+[a-zA-Z]{2,}|\b[a-z]{4,}\b"#) {return false}
+        return (label && right.hasRx(#"^[a-zA-Z]{1,3}$"#)) || right.hasRx(#"[0-9Α-Ωα-ω∆×÷√±−+^_]|[a-z][A-Z]|[A-Z][a-z]"#)
+    }
+    static func intactEquation(_ raw:String,on page:Gray,in box:Box)->Bool {
+        guard compactRelation(raw,lowerLabel:true) else {return false}
+        return PageLayout.hasEqualities(page,box,count:raw.filter{$0=="="}.count,
+                                        requireLabel:!compactRelation(raw))
+    }
+    static func leakedStyle(_ value:String)->Bool {
+        value.hasRx(#"(?<!\\)(?:boldsymbol|operatorname|mathbf|mathrm|mathcal|mathsf|mathit|mathbb|boxed)(?=[{=+\-^_])|^[a-zA-Z]ed\{[a-zA-Z]="#)
+    }
     static func isProse(_ s:String)->Bool {
         if s.hasHan {return true}
         if s.contains("=") || s.contains("≈") {return false}
@@ -52,9 +76,17 @@ enum Physics {
         guard !s.isEmpty, s.count<480, !s.contains("�"), !s.hasPrefix("_"), !s.hasPrefix("^"), !s.hasPrefix(#"\_"#),
               !s.hasRx(#"\\(?:lefted|html|href|includegraphics|url|input|define|gdef|require|tag|class)|[\^_]\{[-+]?\}|\{\{\}\}"#)
         else {return false}
-        var n=0
-        for c in s {if c=="{" {n+=1}; if c=="}" {n-=1}; if n<0 || n>25 {return false}}
-        return n==0
+        // Escaped braces are printed characters, not TeX grouping tokens.
+        // Treat a dangling escape as incomplete so another reading can win.
+        var n=0,escaped=false
+        for c in s {
+            if escaped {escaped=false;continue}
+            if c=="\\" {escaped=true;continue}
+            if c=="{" {n+=1}
+            if c=="}" {n-=1}
+            if n<0 || n>25 {return false}
+        }
+        return n==0 && !escaped
     }
     /// Remove tokenization spaces without swallowing the next variable into a TeX command.
     static func tidy(_ raw:String) -> String {
@@ -80,7 +112,7 @@ enum Physics {
     }
     static func rank(_ m:Reading,_ line:String)->Float {
         let tex=tidy(m.value)
-        guard valid(tex) else {return -1}
+        guard valid(tex),!leakedStyle(tex) else {return -1}
         var q=m.score+0.09*m.lowest
         if line.contains("=") && !tex.contains("=") {q-=0.35}
         if tex.contains(#"\begin"#) || tex.contains(#"\\"#) {q-=0.17}

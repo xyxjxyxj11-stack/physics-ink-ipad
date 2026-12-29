@@ -23,6 +23,7 @@
 3. `tests/` 只使用人工构造的样本。`zsh tools/board-probe.zsh` 在临时 Mac Catalyst 容器测试笔迹和 PDF，`python3 tests/book-audit.py` 核对公式库。部分扩展测试需要 Python ReportLab、Poppler 或本机字体。
 4. 编译、真机安装和自动更新工具只供本项目开发设备使用。设备名称存于受忽略的 `LocalDevice.txt`。签名设置、凭证、个人笔记和构建产物不入库。
 5. 如需复现离线对照，依次执行 `zsh tools/board-grid-probe.zsh --regular --proof`、`python3 tests/ui-layout.py` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 切换六对模拟笔迹的 PDF 实测图和四张 Mac Catalyst 主界面截图。预览页不具备手写输入功能。
+6. 运行 `zsh tests/ial-print.zsh --extra`，可在本机把 100 行 IAL 参考式及 30 条自定义变式转为四种字号的图像，分别开关公式辅助，复核排版输出。测试使用已有的 Node、Playwright 和 Chrome 或 Chromium，浏览器在离线模式下运行。可以通过 `CHROME_BIN` 指定浏览器路径。
 
 上课前请试写并核对易混符号，自动识别可能出错。请保留重要页面备份。卸载会删除应用本地数据。
 

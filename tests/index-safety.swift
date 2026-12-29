@@ -66,6 +66,51 @@ import Foundation
             guard actual==expected else {throw InkError.problem("Incorrect isolated numerator decision for \(expr)")}
             passed+=1
         }
+        func check(_ result:Bool,_ label:String) throws {
+            guard result else {throw InkError.problem("Unexpected decision for "+label)}
+            passed+=1
+        }
+        for raw in ["I = nqvA","I = nqvA = 5","∆Egrav = −mg∆h","λmaxT = 2.897 × 10−3 m K"] {
+            try check(Physics.compactRelation(raw),raw)
+        }
+        for raw in ["第二题 I = nqvA","I 二 nqvA","nqvA","I = work","Speed = 2","Fnet = ma",
+                    "F = kinetic energy","I = nqvA =","I = nqvA = solution","I = nqvA = x + 5"] {
+            try check(!Physics.compactRelation(raw),raw)
+        }
+        try check(Physics.compactRelation("Fnet = ma",lowerLabel:true),"a subscript with geometric support")
+        let blank=Gray(90,40)
+        try check(!Physics.intactEquation("I = nqvA",on:blank,in:blank.bounds),"no drawn equals sign")
+        let leak = #"vboldsymbol=-A\omega\sin\omega t"#
+        let fixed = #"v=-A\omega\sin\omega t"#
+        try check(Physics.leakedStyle(leak) && Physics.leakedStyle(#"vboxed{v=x}"#),"broken commands")
+        try check(!Physics.leakedStyle(#"\boldsymbol{v}=\mathrm{m}"#),"valid TeX commands")
+        try check(!Physics.valid(#"\sigma=\frac{F\}{A}"#),"escaped closing brace of numerator")
+        try check(!Physics.valid("V=\\"),"dangling escape")
+        try check(Physics.valid(#"\left\{x^{2}\right."#),"printed opening brace")
+        try check(Physics.valid(#"\sigma=\frac{F}{A}"#),"valid fraction")
+        try check(index.adjust(leak,ocr:"v = −Aω sin ωt").tex==fixed,"corroborated command repair")
+        for raw in ["V = −Aω sin ωt","v = Aω sin ωt","v = −Aω cos ωt",""] {
+            try check(index.adjust(leak,ocr:raw).tex==leak,"conflicting or incomplete OCR")
+        }
+        let joined = #"\lambda_{\mathrm{max}}T=2.897\times10^{-3}\mathrm{mK}"#
+        let spaced = #"\lambda_{\mathrm{max}}T=2.897\times10^{-3}\,\mathrm{m\,K}"#
+        try check(index.spacedUnit(joined,ocr:"λmaxT = 2.897 × 10−3 m K")==spaced,"spaced metre kelvin")
+        for hint in ["λmaxT = 2.897 × 10−3 mK","λmaxT = 2.898 × 10−3 m K",
+                     "λmaxT = 2.897 × 10−2 m K","m K","λmaxT = 2.897 × 10−3 M K"] {
+            try check(index.spacedUnit(joined,ocr:hint)==nil,"unsupported split of mK")
+        }
+        let lower = #"C=\frac{Q}{v}"#
+        try check(index.keepSpelling(lower,adjusted:correct,hint:"c=q",confident:false)==lower,"hidden denominator")
+        try check(index.keepSpelling("v^{2}=u^{2}+2aS",adjusted:"v^{2}=u^{2}+2as",
+                  hint:"v2 = u2 + 2aS",confident:true) != nil,"independent uppercase S")
+        try check(index.keepSpelling("F=-ma",adjusted:"F=ma",hint:"F=-ma",confident:true)==nil,"case-only guard")
+        try check(index.keepSpelling("V=-A\\omega\\operatorname{sin}\\omega t",adjusted:fixed,
+                  hint:"V = −Aω sin ωt",confident:true) != nil,"independent uppercase V")
+        try check(index.hasOppositeTerm("v^2=u^2-2as"),"a reversed direction")
+        for key in ["v^2=u^2-2aS","v^2=u^2-3as","v^2=u^2-2as=15","v^2=u^2-2as+3",
+                    "v^2=-u^2-2as","V^2=u^2-2as","v^2=u^2","v^2=u^2-2a"] {
+            try check(!index.hasOppositeTerm(key),"signed-term protection "+key)
+        }
         let all=book.entries.flatMap{[$0.tex]+$0.aliases}
         precondition(all.allSatisfy(Physics.valid))
         print("PASS",passed+3,"equation controls,",book.entries.count,"catalogue entries,",all.count,"spellings")

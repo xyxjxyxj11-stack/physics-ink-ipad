@@ -1,6 +1,7 @@
 // Synthetic typography, independent labels. Does not use or upload any real notes.
 import Foundation
 import CoreGraphics
+import CoreText
 
 private struct CellWorksheet {
     let edge:Int
@@ -78,7 +79,10 @@ private struct CellWorksheet {
         if !CommandLine.arguments.contains("--report") {
             try GridControls.verify(report.values.reduce(0,+)==total,"six reference formulas and fonts")
         }
-        if CommandLine.arguments.contains("--full") {try await GridControls.exercise(engine)}
+        if CommandLine.arguments.contains("--full") {
+            try await GridControls.exercise(engine)
+            try await GridControls.outsideFonts(engine)
+        }
     }
 }
 
@@ -118,6 +122,35 @@ private extension CellWorksheet {
 }
 
 private enum GridControls {
+    /// Shape templates and high-level formula matching must not conceal
+    /// failures on isolated symbols in fonts outside the reference set.
+    static func outsideFonts(_ engine:PageEngine) async throws {
+        let faces=["AvenirNext-Regular","CourierNewPSMT","Verdana","ChalkboardSE-Regular",
+                   "BradleyHandITCTT-Bold","Georgia"]
+        let commands=Dictionary(uniqueKeysWithValues:GreekSymbols.palette.map{($0.symbol,$0.tex)})
+        for mode:CellMode in [.physics,.greek] {
+            var hits=0,total=0
+            for (i,face) in faces.enumerated() {
+                let font=GreekFixtures.font(face)
+                guard CTFontCopyPostScriptName(font) as String == face else {continue}
+                let letters=mode == .greek ? "φϕΦΟοΠπκΚ0" : "vVuUsS0OoQ"
+                let edge=[91,111,79][i%3]
+                for symbol in letters {
+                    guard let path=GreekFixtures.path(symbol,font) else {continue}
+                    let raster=try GreekFixtures.raster(path,cap:82)
+                    var paper=CellWorksheet(edge,2,2)
+                    try paper.paste(raster.crop(raster.inkBox()!),0,0,.base)
+                    let result=try await engine.parseCells(paper.page,grid:paper.grid,mode:mode)
+                    let actual=result.rows.first?.first?.value ?? ""
+                    let expected=commands[String(symbol)] ?? String(symbol)
+                    total+=1
+                    if actual==expected {hits+=1}
+                    print(["OUTSIDE",face,mode.rawValue,expected,actual,actual==expected ? "ok":"miss"].joined(separator:"\t"))
+                }
+            }
+            print("REPORT outside-"+mode.rawValue,hits,"/",total)
+        }
+    }
     static func verify(_ valid:Bool,_ message:String) throws {
         if !valid {throw InkError.problem("Grid regression "+message)}
     }
@@ -185,6 +218,7 @@ private enum GridControls {
     static func exercise(_ engine:PageEngine) async throws {
         let vectors=["v_0^2","x^2","F=ma","v^2=u^2+2as","V=IR","Q=It"]
         let controls=["V=IR","Q=It","Q=CV","V_0^2","Q^2","V^2/R","O","Q=V","V^2=Q^2+2ab","v^2=u^2-2as","F=ma+Q"]
+        let contrast=["0","O","S","U","V","V^2","R=0","Q=0","v^2=u^2+2aS"]
         var total=[String:Int](),hits=[String:Int]()
         func record(_ set:String,_ face:String,_ type:CellMode,_ want:String,_ got:String) {
             let tag=set+"-"+type.rawValue
@@ -195,7 +229,7 @@ private enum GridControls {
         }
         for (i,font) in ["Georgia-Italic","Palatino-Italic","HelveticaNeue","TimesNewRomanPS-ItalicMT","STIXGeneral-Italic","Baskerville-Italic","pen","pen-small","pen-lean"].enumerated() {
             let step=[88,102,112,88,102,112,104,64,92][i]
-            let pen=font.hasPrefix("pen"),values=pen ? vectors:controls
+            let pen=font.hasPrefix("pen"),values=pen ? vectors:(controls+contrast)
             var page=CellWorksheet(step,values.count,10)
             for (row,s) in values.enumerated() {
                 if pen {try page.writePen(s,row,skew:[0,-0.09,0.13][i-6])}
@@ -208,11 +242,12 @@ private enum GridControls {
                 for (row,value) in values.enumerated() {
                     let output=result.rows.first(where:{$0.first?.cell?.at.row==row}) ?? []
                     let rendered=InkPage.transcription(output).replacingOccurrences(of:"$",with:"")
-                    record(pen ? "PEN":"CONTROL",font,mode,value,rendered)
+                    let paired = !pen && row>=controls.count
+                    record(pen ? "PEN":(paired ? "CONTRAST":"CONTROL"),font,mode,value,rendered)
                     if !CommandLine.arguments.contains("--report") {
                         if value.contains("-") {
-                            try verify(rendered.contains("-") && !rendered.contains("+"),"custom negative sign changed")
-                        } else if value != "O" {
+                            try verify(EquationSpelling.key(value)==EquationSpelling.key(rendered),"custom negative term changed")
+                        } else {
                             try verify(EquationSpelling.key(value)==EquationSpelling.key(rendered),"physics control "+value)
                         }
                     }

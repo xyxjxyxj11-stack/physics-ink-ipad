@@ -2,8 +2,8 @@ import Foundation
 import CoreText
 import CoreGraphics
 
-// Synthetic characters only, no student ink or captured notes. These typefaces
-// are independent of the recognizer's shape references.
+// Synthetic characters only, no student ink or captured notes. Some fonts also supply
+// local outline references. Keep font, pen and held-out results separate.
 struct GreekSample:Codable {
     let source:String, expected:String, image:Data
     let formula:String, f:Float, least:Float, text:String, t:Float, minimum:Float
