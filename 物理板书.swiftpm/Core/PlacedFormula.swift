@@ -53,7 +53,7 @@ struct PlacedFormula:Identifiable,Equatable,Codable,Sendable {
         id=replacing?.id ?? UUID()
         key=row.id;tex=row.tex;self.tone=tone
         let natural=source.crop.size
-        let preferred=max(0.65,min(1.6,step*0.72/36))
+        let preferred=FormulaSizing.scale(for:step)
         let factor=min(preferred,(limit.width-10)/natural.width,(limit.height-10)/natural.height)
         guard factor.isFinite,factor>0 else {throw Self.unavailable}
         frame=CGRect(x:0,y:0,width:natural.width*factor,height:natural.height*factor)

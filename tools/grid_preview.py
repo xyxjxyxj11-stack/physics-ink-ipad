@@ -29,7 +29,7 @@ science = [
 ]
 scenes=[]
 local=[('local','题纸混写','左边在局部小框里写积分和角标，右边直接在题纸上自由写。打开格线只会标出左边的模板。',32,44,692,203)]
-fractions=[('fraction','复合分式','左边从上到下写 F、A、ΔL、L₀。右边写向心力和向心加速度。0 和 2 各占自己的小框，分数线自动补齐。',32,32,352,246)]
+fractions=[('fraction','复合分式','左边从上到下写 F、A、ΔL、L₀。右边写向心力和向心加速度。写齐后分子、分母居中，0 和 2 跟随对应的字母。',32,32,352,246)]
 for name,title,caption,x,y,*size in science + labels + local + fractions:
     item = dict(title=title,caption=caption,x=x,y=y)
     if name=='local':
@@ -73,7 +73,7 @@ for filename,title,caption in [
     ('choices-fonts-G','正体与等宽','E 至 H 适合正文与逐格书写。G 便于区分大写 I、小写 l、数字 1 和 0。'),
     ('choices-fonts-K','手写与花体','I、J 有手写感。K、L 在无格英文词里更连贯。更换英文不改变数学公式和中文。'),
     ('choices-chinese','中文选字','志莽行、龙藏体、马善政楷书和流江毛笔草体可免费离线切换。'),
-    ('choices-fraction','分数模板','上半格写分子，下半格写分母。连续书写时，分数线跟随内容延长。'),
+    ('choices-fraction','分数模板','上半格写分子，下半格写分母。写齐后两边居中，分数线和插入公式一样按内容定长。'),
     ('choices-summation','求和模板','中间写求和号，上框写上限，下框写下限。'),
     ('choices-condition','反应条件','上半格写条件，下半格写反应箭头。'),
     ('structure-grid','结构提示','看浅色线落笔。提示不进入识别图像和 PDF。'),

@@ -13,7 +13,7 @@ enum FractionPencil {
         FormulaBand(start:CellAddress(row:3,col:5),kind:.stackedFraction,count:1)
     ]
     static let latex=[#"\frac{\frac{F}{A}}{\frac{\Delta L}{L_{0}}}"#,#"\frac{mv^{2}}{r}"#,#"\frac{v^{2}}{r}"#]
-    @MainActor static func sample()->PKDrawing {
+    @MainActor static func sample(scriptWidth:CGFloat=1.95)->PKDrawing {
         var strokes=[PKStroke]()
         func pen(_ row:Int,_ col:Int,_ path:[(Int,Int)],_ thickness:CGFloat=2.5) {
             var points=[PKStrokePoint]()
@@ -35,7 +35,7 @@ enum FractionPencil {
         func r(_ row:Int) {pen(row,5,[(11,16),(11,36),(11,26),(14,21),(18,17),(22,16),(26,17)])}
         func v2(_ row:Int,_ col:Int) {
             pen(row,col,[(6,16),(10,20),(16,36),(18,37),(20,35),(26,24),(30,15)])
-            pen(row,col,[(36,8),(38,5),(41,4),(45,5),(46,8),(44,11),(36,18),(41,18),(47,17)],1.95)
+            pen(row,col,[(36,8),(38,5),(41,4),(45,5),(46,8),(44,11),(36,18),(41,18),(47,17)],scriptWidth)
         }
         // F / A
         pen(1,1,[(9,10),(8,24),(7,41)])
@@ -47,7 +47,7 @@ enum FractionPencil {
         pen(3,1,[(5,39),(18,12),(31,39),(5,39)])
         pen(3,2,[(8,10),(7,39),(30,39)])
         pen(4,1,[(9,10),(8,40),(28,39)])
-        pen(4,1,[(42,33),(39,33),(36,37),(36,43),(38,46),(42,47),(46,44),(47,39),(46,35),(42,33)],1.95)
+        pen(4,1,[(42,33),(39,33),(36,37),(36,43),(38,46),(42,47),(46,44),(47,39),(46,35),(42,33)],scriptWidth)
         // mv² / r, then v² / r written from the denominator up.
         pen(1,5,[(5,16),(5,38),(6,24),(10,17),(14,16),(17,19),(17,37),(18,23),(21,17),(26,16),(29,20),(30,36),(32,37)])
         v2(1,6)

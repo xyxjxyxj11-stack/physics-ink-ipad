@@ -66,8 +66,13 @@ final class UpgradePreferences {
         #if BASELINE
         try check(!p.hasInk && p.count==1,"previous build starts in a clean transient directory")
         model.delay=0.66;model.cellMode = .physics
-        let original=try Data(contentsOf:Assets.root.appendingPathComponent("Web/ZhiMangXing-Regular.ttf"))
-        try await model.renderer.useFont(original,rightsConfirmed:true)
+        let testFont=Assets.root.appendingPathComponent("Web/ZhiMangXing-Regular.ttf")
+        #if FRACTION_UPGRADE
+        let selected=try await InputReview.prepare([testFont],kind:.font,authorized:true)
+        try await model.renderer.installFonts(selected)
+        #else
+        try await model.renderer.useFont(Data(contentsOf:testFont),rightsConfirmed:true)
+        #endif
         store.set("personal",forKey:"hanNoteFace")
         model.chooseEnglish(NoteFace.all[6]);try await wait()
         let sample=PenFixture.gridSample()
@@ -94,6 +99,17 @@ final class UpgradePreferences {
         try await enter(PenFixture.sample())
         try check(p.isPDF && !p.usesGrid && model.page.plain.contains("F=ma"),"previous build stores unruled annotated PDF")
         pages.append(capture())
+        #if FRACTION_UPGRADE
+        p.addPage();try await wait()
+        for band in FractionPencil.bands {try p.insertBand(band);try await wait()}
+        try await enter(FractionPencil.sample())
+        try check(FractionStack.groups(model.page,bands:p.bands).map(\.latex)==FractionPencil.latex,
+                  "B10 reads and stores three handwritten fractions")
+        guard let eq=InsertLibrary.lookup["NOTE-01"] else {throw PlacedFormula.unavailable}
+        try p.prepareFormula(eq);try p.place(at:CGPoint(x:620,y:440))
+        try check(p.formulas.count==1,"B10 stores editable insert on the same page")
+        pages.append(capture())
+        #endif
         p.go(1);try await wait();p.save()
         try p.backup(to:archive)
         try JSONEncoder().encode(pages).write(to:file)
@@ -101,9 +117,14 @@ final class UpgradePreferences {
         #else
         let pages=try JSONDecoder().decode([Snapshot].self,from:Data(contentsOf:file))
         let firstRun=CommandLine.arguments.contains("--upgrade")
-        try check(p.count==(firstRun ? 3:6) && p.index==1,"selection and page count preserved")
+        try check(p.count==(firstRun ? pages.count:pages.count*2) && p.index==1,"selection and page count preserved")
+        #if FRACTION_UPGRADE
+        let legacy=false
+        #else
+        let legacy=true
+        #endif
         try check(model.renderer.usingPersonal && model.renderer.myFaces.count==1 &&
-            model.renderer.activeFace?.legacy==true,"previous approved font available with no second import")
+            model.renderer.activeFace?.legacy==legacy,"previous approved font available with no second import")
         let folder=try Assets.userFolder()
         let bytes=try model.renderer.activeFace?.read(in:folder)
         let released=try Data(contentsOf:Assets.root.appendingPathComponent("Web/ZhiMangXing-Regular.ttf"))
@@ -122,6 +143,14 @@ final class UpgradePreferences {
                     $0.frame==a.frame && $0.originalFrame==a.originalFrame
                 }},"leaf \(i+offset+1) retains locked glyphs, locations and identities")
                 try check(i != 1 || !p.gridVisible,"leaf \(i+offset+1) keeps hidden guides")
+                #if FRACTION_UPGRADE
+                if i==3 {
+                    let eq=FractionStack.groups(model.page,bands:p.bands).map(\.latex)
+                    let shifted=now.parts.filter{model.visualFrame($0) != $0.frame}
+                    try check(eq==FractionPencil.latex && shifted.count==13 && p.formulas.map(\.key)==["NOTE-01"],
+                              "B10 fractions gain measured print positions, insert and ink remain intact")
+                }
+                #endif
                 let data=try p.exportPDF()
                 guard let source=CGDataProvider(data:data as CFData),CGPDFDocument(source)?.numberOfPages==1 else {
                     throw InkError.problem("PDF output failed")
@@ -131,9 +160,9 @@ final class UpgradePreferences {
         try await compare(0)
         if firstRun {
             let added=try p.restore(from:archive);try await wait()
-            try check(added==3 && p.count==6,"previous build's backup appends three copies without overwriting originals")
+            try check(added==pages.count && p.count==2*pages.count,"previous build's backup appends all copies without overwriting originals")
         }
-        try await compare(3)
+        try await compare(pages.count)
         p.go(1);try await wait();p.save()
         try check(model.errorMessage==nil,"no spurious missing-ink or recovery warning")
         #endif

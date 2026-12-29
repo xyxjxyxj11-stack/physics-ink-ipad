@@ -708,6 +708,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private var tileWindow=CGRect.null
     private var invalidateType=false
     private var regions: [CGRect] = []
+    // A completed fraction has two coordinate systems. Keep its original input
+    // area for new pen strokes and its measured glyph positions for taps.
+    private var fractionAreas:[CGRect]=[]
+    private var writingFraction:CGRect?
     // Free writing can be typeset wider than the original stroke. Reserve
     // both areas when placing a local template or translating a selection.
     private var printedAreas:[(ink:CGRect,output:CGRect)]=[]
@@ -1424,6 +1428,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         if takeDrawing() { scheduleSave() }
         inStroke = false
         lastPoint = nil
+        if !recordedStroke {settleFractionTouch()}
         // Final force samples can arrive after this callback.
         onChange?()
     }
@@ -1706,7 +1711,22 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         let ink=offset==snapped ? value:PKDrawing(strokes:strokes)
         return (ink,nextBands,Move(indices:move.indices,offset:snapped))
     }
+    func settleFractionTouch() {
+        guard writingFraction != nil else {return}
+        writingFraction=nil
+        updateMasks()
+    }
+    private func touchFraction(at point:CGPoint) {
+        guard !raw,!eraser,!lasso,!marker,!sketching,writingFraction==nil,
+              let area=fractionAreas.first(where:{$0.contains(point)}) else {return}
+        writingFraction=area
+        updateMasks()
+    }
     @objc private func track(_ gesture: UIGestureRecognizer) {
+        if !fractionAreas.isEmpty && gesture.state == .began {
+            touchFraction(at:gesture.location(in:canvas))
+        }
+        if gesture.state == .cancelled {settleFractionTouch()}
         guard !freezeDisplay, !raw, !regions.isEmpty, gesture.state == .began || gesture.state == .changed else {
             lastPoint = nil
             return
@@ -1853,7 +1873,9 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             key.latex=group.math ? group.value:""
             key.text=group.math ? "":group.value
             key.frame=group.frame
-            key.source=Data()
+            // After centering, a coloured letter can extend into a different
+            // tile. An edit must invalidate every part of its fraction.
+            key.source=group.fraction ? Data(group.items.map{$0.inkColor ?? ""}.joined(separator:"|").utf8):Data()
             for row in y0..<y1 {for col in x0..<x1 {grouped[.init(row:row,col:col),default:[]].append(key)}}
         }
         // A cell is a complete compositing group (base plus either script).
@@ -1912,6 +1934,8 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
     func show(_ result: RenderResult?, raw: Bool) {
         self.raw = raw
+        writingFraction=nil
+        fractionAreas.removeAll(keepingCapacity:true)
         if let result, !result.items.isEmpty,
            let provider = CGDataProvider(data: result.pdf as CFData),
            let pdf = CGPDFDocument(provider), let page = pdf.page(at: 1),
@@ -1937,6 +1961,28 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             personalOverlay = result.personalTypeface
             let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
             let transform = CGAffineTransform(scaleX: size.width, y: size.height)
+            var fractionIDs=Set<UUID>()
+            for group in result.composites where group.fraction {
+                fractionIDs.formUnion(group.items.map(\.id))
+                let occupied=group.items.compactMap(\.cell).reduce(CGRect.null){$0.union(cellRect($1.at))}
+                guard !occupied.isNull else {continue}
+                // Include unused columns of this fraction, but never another
+                // row pair or an independently written, unrecognized term.
+                // A touch in a spare column reveals the same input template.
+                var area=occupied
+                if let mark=group.leader.cell,let band=bands.first(where:{$0.contains(mark.at)}),
+                   band.kind == .fraction || band.rows>1 {
+                    let template=bandRect(band)
+                    if template.width>occupied.width+0.5 {
+                        let strip=CGRect(x:template.minX,y:occupied.minY,width:template.width,height:occupied.height)
+                        if !writing.strokes.contains(where:{stroke in
+                            let ink=stroke.renderBounds.intersection(strip)
+                            return !ink.isEmpty && !occupied.contains(ink)
+                        }) {area=strip}
+                    }
+                }
+                fractionAreas.append(area)
+            }
             if !usesGrid {
                 printedAreas=result.items.map { item in
                     let output=result.projected[item.id] ?? item.frame
@@ -1947,8 +1993,17 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                     printedAreas.append((ink.applying(transform),group.frame.applying(transform)))
                 }
             } else {printedAreas.removeAll()}
-            regions = result.items.compactMap {
-                let area = $0.originalFrame.intersection(unit)
+            regions = result.items.compactMap { item in
+                // OCR measures the dark core of a stroke. A pale script can
+                // extend beyond it. For successfully typeset operands hide
+                // the original input slot as well, never the new print box or
+                // an unrecognized neighbour. A manually relocated symbol can
+                // have a disjoint source, which stays at its original location.
+                var source=item.originalFrame
+                if !fractionIDs.isEmpty,fractionIDs.contains(item.id),source.intersects(item.frame) {
+                    source=source.union(item.frame)
+                }
+                let area = source.intersection(unit)
                 guard !area.isEmpty else { return nil }
                 return area.applying(transform).insetBy(dx: -0.9, dy: -0.9).intersection(rect)
             }
@@ -1966,11 +2021,23 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         scroll.typeset.isHidden = !visible
+        // Hide the local template and the underlying global grid together.
+        // On paper, the layout now has exactly the same background as an
+        // inserted formula. The overlay never enters the original drawing.
+        if visible,!fractionAreas.isEmpty {
+            let holes=CGMutablePath()
+            for area in fractionAreas where area != writingFraction {
+                holes.addRect(area.insetBy(dx:-0.56,dy:-0.56))
+            }
+            scroll.guides.layer.mask=holes.isEmpty ? nil:layerMask(CGPath(rect:rect,transform:nil).subtracting(holes))
+        } else {scroll.guides.layer.mask=nil}
         penPath = nil; printPath = nil; markerClip = nil
         if visible {
             let all = CGPath(rect: rect, transform: nil)
             let hidden = CGMutablePath(), removed = CGMutablePath()
+            if let writingFraction {removed.addRect(writingFraction)}
             for i in regions.indices {
+                if let writingFraction,writingFraction.contains(CGPoint(x:regions[i].midX,y:regions[i].midY)) {continue}
                 if revealed.contains(i) { removed.addRect(regions[i].insetBy(dx: -1.3, dy: -1.3)) }
                 else { hidden.addRect(regions[i]) }
             }

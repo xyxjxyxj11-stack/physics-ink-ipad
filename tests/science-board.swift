@@ -114,9 +114,12 @@ private extension Gray {
             if flags.contains("--fractions") {prefix=flags.contains("--pdf") ? "fraction-pdf-":"fraction-"}
             try data.write(to:root.appendingPathComponent(prefix+(raw ? "raw.pdf":"clean.pdf")),options:.atomic)
         }
+        return try proofRaster(page,size:paper.size)
+    }
+    func proofRaster(_ page:CGPDFPage,size:CGSize)throws->Gray {
         // The synthetic paper is unrotated. Draw at three pixels per point
         // so tiny handwritten indices are measured independently of display scale.
-        let w=Int(paper.size.width)*3,h=Int(paper.size.height)*3
+        let w=Int(size.width)*3,h=Int(size.height)*3
         var rendered=Gray(w,h)
         try rendered.pixels.withUnsafeMutableBytes{p in
             guard let context=CGContext(data:p.baseAddress,width:w,height:h,bitsPerComponent:8,
@@ -516,7 +519,9 @@ private extension Gray {
             try await settled()
         }
         session.cellMode = .chinese
-        let stack=FractionPencil.bands
+        var stack=FractionPencil.bands
+        // Intentionally leave the last column available for another term.
+        stack[2]=FormulaBand(start:stack[2].start,kind:.stackedFraction,count:2)
         for b in stack {try paper.insertBand(b);try await settled()}
         expect(paper.bands==stack && paper.usesGrid != pdf && !paper.hasInk,"empty fractions do not create ink")
         let drawing=FractionPencil.sample()
@@ -528,22 +533,59 @@ private extension Gray {
         let unindexed=FractionPencil.latex[0].replacingOccurrences(of:"L_{0}",with:"L")
         func formulas()->[String] {FractionStack.groups(session.page,bands:paper.bands).map(\.latex)}
         expect(formulas().first==unindexed && original.count==12,"no invented subscript or catalogue completion")
+        expect(paper.probeFractionEdit(at:CGPoint(x:94,y:248),neighbour:CGPoint(x:294,y:90)),
+               "touch reveals only the active fraction's original strokes and guide")
+        expect(paper.probeFractionEdit(at:CGPoint(x:338,y:182),neighbour:CGPoint(x:94,y:248)),
+               "spare columns stay clean and touching one reopens just its fraction")
         try await write(PKDrawing(strokes:withoutZero.strokes+[zero]))
         report("fractions with subscript")
         expect(unchanged(original) && formulas()==FractionPencil.latex,"later L subscript preserves all twelve earlier locks")
         let all=session.page.parts
         expect(all.count==13 && paper.canvas.layer.mask != nil,"only real handwritten slots are bound")
         let clean=try proof(save:true),raw=try proof(raw:true,save:true)
-        let rules=FractionStack.groups(session.page,bands:stack).flatMap(\.lines)
-        let complete=rules.allSatisfy { line in
-            let area=CGRect(x:line.minX+0.003,y:line.midY-0.004,width:line.width-0.006,height:0.008)
-            return clean.ink(in:area)>Int(area.width*CGFloat(clean.width)) && raw.ink(in:area)==0
+        let leaked=paper.probeUnmaskedFractionInk(raw)
+        print("Uncovered source pixels below gray 250",leaked)
+        expect(leaked==0,"writing mask covers the faint stroke ends as well as the OCR crop")
+        // The two handwritten superscripts sit farther right than their
+        // typeset versions. Inspect the exported pixels at both old positions.
+        let tails=[CGRect(x:347,y:54,width:14,height:19),CGRect(x:302,y:158,width:8,height:19)]
+            .map{$0.applying(.init(scaleX:1/paper.size.width,y:1/paper.size.height))}
+        expect(tails.allSatisfy{raw.ink(in:$0,below:250)>5 && clean.ink(in:$0,below:250)==0},
+               "no duplicate superscript in the export, including low-opacity pixels")
+        let groups=session.probeSpans.filter(\.fraction)
+        let rules=groups.flatMap(\.rules)
+        func bar(_ line:CGRect,_ image:Gray)->Bool {
+            let w=CGFloat(image.width),h=CGFloat(image.height)
+            let row=Int(line.midY*h),left=Int(ceil(line.minX*w))+2,right=Int(floor(line.maxX*w))-2
+            guard left>=0,right<image.width,right-left>10,row>4,row+4<image.height else {return false}
+            return (row-3...row+3).contains{y in
+                (left..<right).allSatisfy{x in image.pixels[y*image.width+x]<204}
+            }
         }
-        expect(complete && rules.count==5,"five exported fraction rules and no guide in original ink")
+        expect(rules.count==5 && rules.allSatisfy{bar($0,clean) && !bar($0,raw)},
+               "all five actual KaTeX rules in the exported layout, none in the manuscript")
+        expect(groups.count==3 && groups.allSatisfy { g in
+            g.rules.allSatisfy {abs($0.midX-g.frame.midX)*paper.size.width<0.5}
+        },"short denominators and nested bars centered on the template")
+        var picked=0
+        for fragment in all {
+            let box=session.visualFrame(fragment)
+            if clean.ink(in:box)>1 {
+                session.quickEdit=nil
+                paper.onFingerTap?(CGPoint(x:box.midX,y:box.midY))
+                if session.quickEdit?.id==fragment.id {picked+=1}
+            }
+        }
+        session.quickEdit=nil
+        expect(picked==13,"all 13 drawn operands and scripts can be selected at their printed positions")
+        session.raw=true
+        expect(paper.probeOriginalFractions && unchanged(all),"raw view restores all original cells and strokes")
+        session.raw=false
         paper.configureGrid(visible:false)
         let hidden=try proof()
         expect(hidden.pixels==clean.pixels && unchanged(all),"hiding guides preserves every symbol and exported rule")
         session.select(.eraser)
+        expect(session.showingOriginal && paper.probeOriginalFractions,"eraser exposes the original subscript")
         try await write(withoutZero)
         expect(formulas().first==unindexed && unchanged(original),"erasing only zero keeps the full expression and all other locks")
         paper.undo()
@@ -572,6 +614,19 @@ private extension Gray {
         if pdf {
             paper.go(2);try await settled()
             expect(paper.bands.isEmpty && session.page.empty,"second exam page is unaffected")
+            guard let document=paper.document else {throw InkError.problem("Missing fraction exam")}
+            var composed=0
+            let file=try await paper.exportPDFPages(in:document.id,pages:[1,2],raw:false,render:{ page in
+                composed+=1
+                return try await self.session.renderer.renderExistingPDFInk(page)
+            },progress:{_,_ in})
+            defer {try? FileManager.default.removeItem(at:file.url.deletingLastPathComponent())}
+            guard let result=CGPDFDocument(file.url as CFURL),let first=result.page(at:1),result.numberOfPages==2
+            else {throw InkError.problem("Missing offscreen fraction page")}
+            let again=try proofRaster(first,size:paper.size)
+            expect(file.fallbackPages==0 && composed==1 && paper.index==2 && rules.allSatisfy{bar($0,again)} &&
+                   tails.allSatisfy{again.ink(in:$0,below:250)==0},
+                   "export from a different page retains all five rules without a second handwritten exponent")
             paper.go(1);try await settled()
             expect(unchanged(kept) && formulas()==FractionPencil.latex,"exam page round trip preserves fractions")
         }

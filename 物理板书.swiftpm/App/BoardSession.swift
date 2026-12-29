@@ -236,7 +236,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     // Grouped type can sit far from its ink. Erase and move the source,
     // then restore the user's display preference when leaving that tool.
     var editingOriginal:Bool {
-        lasso || (eraser && printed?.composites.contains(where:{$0.word || ($0.items.count>1 && !$0.fraction)})==true)
+        lasso || (eraser && printed?.composites.contains(where:{$0.word || $0.items.count>1})==true)
     }
     var showingOriginal:Bool {raw || editingOriginal}
     enum Tool {case writing,marker,eraser,lasso}
@@ -427,6 +427,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             do {try saveMetadata()} catch {storageNotice(error.localizedDescription)}
         }
         if !immediate,let lastWriting,lastWriting==paper.handwriting {
+            paper.settleFractionTouch()
             status=marker ? "已标记，原字不变":drawingOnly ? "纯手写，保留图形":"已保留原位排版"
             return
         }
@@ -504,6 +505,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         // Keep the displayed PDF and its mask in that case.
         if let printed,printed.failed.isEmpty,next.rows==page.rows,fontLabel==renderer.fontLabel,printedBands==paper.bands {
             page=next;lastWriting=paper.handwriting
+            paper.settleFractionTouch()
             checking=false;waiting=false;status="已保留原位排版"
             return
         }

@@ -1,5 +1,12 @@
 import Foundation
 
+/// The shipped vector pages are set at 36 points per em. Use the same
+/// optical size for a fraction recognized in a writing grid of this pitch.
+enum FormulaSizing {
+    static let plateEm:CGFloat = 36
+    static func scale(for step:CGFloat)->CGFloat {max(0.65,min(1.6,step*0.72/plateEm))}
+}
+
 /// A local rectangle of writing guides. It carries geometry, never
 /// generated text. Blank cells do not participate in transcription or export.
 struct FormulaBand: Codable, Equatable, Sendable {

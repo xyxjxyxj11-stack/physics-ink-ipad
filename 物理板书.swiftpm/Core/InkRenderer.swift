@@ -234,7 +234,7 @@ struct RenderResult {
         initialized=false
         throw InkError.problem("本地公式排版引擎未能启动。原稿已保留。")
     }
-    func render(_ page:InkPage,size:CGSize,individual:Bool=false,bands:[FormulaBand]=[]) async throws -> RenderResult {
+    func render(_ page:InkPage,size:CGSize,individual:Bool=false,bands:[FormulaBand]=[],separate:Set<UUID>=[]) async throws -> RenderResult {
         guard !installingFace else {throw CancellationError()}
         stamp+=1;let ownStamp=stamp
         try await ready()
@@ -261,46 +261,30 @@ struct RenderResult {
         let w=Int(max(480,min(1600,size.width.rounded()))),h=Int((Double(w)*size.height/max(1,size.width)).rounded())
         guard h>=64,h<=4800 else {throw InkError.problem("页面过长，请先裁切需要排版的范围。")}
         web.frame=CGRect(x:0,y:0,width:w,height:h)
-        let layout=PrintLayout(page,natural:naturalEnglish,individual:individual,bands:bands)
-        let items=layout.items,data=layout.spans.map(\.payload)
-        let rules=layout.composites.flatMap(\.rules)
-        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true, rules);",
-                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal,"rules":rules],in:nil,contentWorld:.page)
+        let layout=PrintLayout(page,natural:naturalEnglish,individual:individual,bands:bands,separate:separate)
+        let items=layout.items,data=layout.spans.map{$0.payload(height:CGFloat(h))}
+        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true);",
+                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal],in:nil,contentWorld:.page)
         guard ownStamp==stamp else {throw CancellationError()}
         guard let response=value as? [String:Any],let layoutErrors=response["failed"] as? [String],
               let boxes=response["projections"] as? [String:[Double]] else {
             throw InkError.problem("无法核对排版结果，原笔画已保留。")
         }
-        // Fractions are painted per slot, with separate rules. An invalid
-        // child should preserve the original stroke, not leave a bar above
-        // a missing denominator or remove other intact fractions on the page.
-        func missingSlots(_ failed:Set<String>)->InkPage? {
-            guard !failed.isEmpty,layout.composites.contains(where:{span in
-                span.fraction && span.items.contains{failed.contains($0.id.uuidString)}
-            }) else {return nil}
-            var partial=page
-            for row in partial.rows.indices {
-                for col in partial.rows[row].indices where failed.contains(partial.rows[row][col].id.uuidString) {
-                    partial.rows[row][col].kind = .ink
-                }
-            }
-            return partial
-        }
-        let rejectedSlots=Set(layoutErrors)
-        if let partial=missingSlots(rejectedSlots) {
-            var fresh=try await render(partial,size:size,bands:bands)
-            fresh.failed.formUnion(rejectedSlots)
-            return fresh
-        }
+        // A failed composite is retried as individual handwritten symbols.
+        // This isolates a bad denominator without dismantling other formulas
+        // or mistaking the group's first glyph for the failed one.
         var projected=[UUID:CGRect]()
-        var grouped=Set<UUID>()
-        for run in layout.composites {
-            guard !layoutErrors.contains(run.id),run.project(boxes[run.id],into:&projected) else {
-                // Fall back to independent original fragments, never partial
-                // replacements or a missing denominator after a layout error.
-                return try await render(page,size:size,individual:true,bands:bands)
+        var grouped=Set<UUID>(),retry=separate
+        var composites=layout.composites
+        for i in composites.indices {
+            if layoutErrors.contains(composites[i].id) || !composites[i].project(boxes[composites[i].id],into:&projected) {
+                retry.formUnion(composites[i].items.map(\.id))
+            } else if !composites[i].fraction {
+                grouped.formUnion(composites[i].items.map(\.id))
             }
-            if !run.fraction {grouped.formUnion(run.items.map(\.id))}
+        }
+        if retry != separate {
+            return try await render(page,size:size,bands:bands,separate:retry)
         }
         guard ownStamp==stamp else {throw CancellationError()}
         try Task.checkCancellation()
@@ -317,27 +301,28 @@ struct RenderResult {
                   let gray=PDFSheet.proof(pg,width:w,height:h) else {continue}
             var failed=Set(layoutErrors)
             let rejected=failed.count
-            for span in layout.composites {
+            for span in composites {
                 let b=span.frame.applying(.init(scaleX:CGFloat(gray.width),y:CGFloat(gray.height))).integral
                 let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
                 if gray.inkBox(q,below:214)==nil {
                     if attempt==0 {failed.insert(span.id);continue}
-                    return try await render(page,size:size,individual:true,bands:bands)
+                    retry.formUnion(span.items.map(\.id))
                 }
             }
             for v in items where !grouped.contains(v.id) && !failed.contains(v.id.uuidString) {
-                let b=v.frame.applying(.init(scaleX:CGFloat(gray.width),y:CGFloat(gray.height))).integral
+                let b=(projected[v.id] ?? v.frame).applying(.init(scaleX:CGFloat(gray.width),y:CGFloat(gray.height))).integral
                 let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
                 if gray.inkBox(q,below:214)==nil {failed.insert(v.id.uuidString)}
             }
             if failed.count==rejected || attempt==1 {
-                if let partial=missingSlots(failed) {
-                    var fresh=try await render(partial,size:size,bands:bands)
-                    fresh.failed.formUnion(failed)
-                    return fresh
+                for group in composites where group.fraction && group.items.contains(where:{failed.contains($0.id.uuidString)}) {
+                    retry.formUnion(group.items.map(\.id))
+                }
+                if retry != separate {
+                    return try await render(page,size:size,bands:bands,separate:retry)
                 }
                 return RenderResult(pdf:pdf,items:items.filter{!failed.contains($0.id.uuidString)},failed:failed,
-                                    personalTypeface:usingPersonal || (chinese?.previewOnly==true && items.contains(where:{$0.kind == .text && $0.text.unicodeScalars.contains(where:{(0x3400...0x9fff).contains($0.value)})})),projected:projected,composites:layout.composites)
+                                    personalTypeface:usingPersonal || (chinese?.previewOnly==true && items.contains(where:{$0.kind == .text && $0.text.unicodeScalars.contains(where:{(0x3400...0x9fff).contains($0.value)})})),projected:projected,composites:composites)
             }
         }
         throw InkError.problem("无法核对排版层，原笔画已保留。")

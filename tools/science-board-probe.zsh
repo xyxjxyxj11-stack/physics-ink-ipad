@@ -37,6 +37,10 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         text = text.replace('UserDefaults.standard','SciencePreferences.shared')
         if any(x in text for x in ('.applicationSupportDirectory','.documentDirectory','.documentsDirectory','UserDefaults.standard')):
             raise RuntimeError('Unexpected storage access in '+source.name)
+        if source.name=='Paper.swift':
+            text+='\n'+Path('tests/fraction-view.swift').read_text()
+        if source.name=='BoardSession.swift':
+            text+='\nextension BoardSession {var probeSpans:[PrintSpan] {printed?.composites ?? []}}\n'
         target.write_text(text)
         files.append(target)
     if not scan:

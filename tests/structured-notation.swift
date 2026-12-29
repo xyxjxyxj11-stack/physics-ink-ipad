@@ -176,9 +176,8 @@ private struct NotationFixture {
         try check(stacks.map(\.latex)==expected &&
                   expected.allSatisfy{ideal.plain(bands:bands).contains($0)},"nested Young modulus, circular motion, full script transcription")
         let stack=stacks[0]
-        try check(stack.lines.count==3 && stack.lines[1].width>stack.lines[2].width &&
-                  stack.lines[1].height>stack.lines[0].height && stack.lines[0].midY<stack.lines[1].midY,
-                  "outer bar distinguishable from inner fractions")
+        try check(stack.rowCount==4 && stacks.dropFirst().allSatisfy{$0.rowCount==2},
+                  "both inner pairs belong to one four-row fraction")
         let clean=InkPage(rows:[])
         try check(FractionStack.groups(clean,bands:bands).isEmpty && clean.plain(bands:bands).isEmpty,"no invented value in empty slots")
         let stress=InkPage.gridded(Array(stack.items.prefix(4)),skipped:0)
@@ -195,7 +194,30 @@ private struct NotationFixture {
         let result=try await renderer.render(ideal,size:grid.size,bands:bands)
         try check(result.items==ideal.rows.flatMap{$0} && result.composites.map(\.value)==expected &&
                   result.composites.flatMap(\.rules).count==7 && result.failed.isEmpty,"one or three rules, no synthetic locked glyphs")
-        try check(result.items.allSatisfy{result.projected[$0.id]==$0.frame},"every script preserves its exact correction frame")
+        let nested=result.composites[0]
+        try check(nested.rules.count==3 && nested.rules[1].width>nested.rules[0].width &&
+                  nested.rules[1].width>nested.rules[2].width && nested.rules[0].maxY<nested.rules[1].minY &&
+                  nested.rules[1].maxY<nested.rules[2].minY,"actual outer fraction bar longer than either inner bar")
+        for group in result.composites {
+            let center=group.frame.midX
+            try check(group.rules.allSatisfy{abs($0.midX-center)*grid.size.width<0.5} &&
+                      abs(group.rules[group.rules.count/2].midY-group.frame.midY)*grid.size.height<0.5,
+                      "all KaTeX rules centered on the same axis")
+            try check(group.items.allSatisfy{v in
+                guard let target=result.projected[v.id] else {return false}
+                return !target.isEmpty && group.frame.insetBy(dx:-0.0001,dy:-0.0001).contains(target)
+            },"each printed glyph retains a measured tap target")
+        }
+        let force=result.composites[1],r=force.items.first{$0.value=="r"}!
+        let v=force.items.first{$0.value=="v"}!,power=force.items.first{$0.value=="2"}!
+        try check(abs(result.projected[r.id]!.midX-force.frame.midX)*grid.size.width<2 &&
+                  result.projected[r.id] != r.frame &&
+                  result.projected[power.id]!.midY<result.projected[v.id]!.midY &&
+                  result.projected[power.id]!.midX>result.projected[v.id]!.midX,
+                  "short denominator centered and exponent beside its own base")
+        let both=try await renderer.render(ideal,size:grid.size,bands:bands)
+        try check(result.projected==both.projected && result.composites.flatMap(\.rules)==both.composites.flatMap(\.rules),
+                  "cached fraction projection preserves rule and glyph coordinates")
         try result.pdf.write(to:URL(fileURLWithPath:root).appendingPathComponent("fractions.pdf"))
         var unreadable=fixture.expected
         guard let child=unreadable.firstIndex(where:{$0.cell?.at==CellAddress(row:2,col:4)}) else {
@@ -208,10 +230,10 @@ private struct NotationFixture {
                   "unrenderable denominator keeps its ink and drops only its own rule")
         guard let provider=CGDataProvider(data:result.pdf as CFData),let doc=CGPDFDocument(provider),
               let sheet=doc.page(at:1),let proof=PDFSheet.proof(sheet,width:1100,height:600) else {throw InkError.problem("fraction proof")}
-        for rule in stacks.flatMap(\.lines) {
+        for rule in result.composites.flatMap(\.rules) {
             let y=Int((rule.midY*600).rounded())
             let x0=Int(rule.minX*1100)+6,x1=Int(rule.maxX*1100)-6
-            try check((x0..<x1).allSatisfy{x in (y-2...y+2).contains{proof.pixels[$0*1100+x]<204}},"continuous bar at row boundary")
+            try check((x0..<x1).allSatisfy{x in (y-2...y+2).contains{proof.pixels[$0*1100+x]<204}},"continuous KaTeX bar across measured width")
         }
         let actual=try await engine.parseCells(fixture.page,grid:grid,mode:.chinese)
         for f in actual.rows.joined() {
@@ -282,6 +304,7 @@ private struct NotationFixture {
         }
         let renderer=InkRenderer()
         let result=try await renderer.render(actual,size:fixture.grid.size)
+        try check(result.composites.filter(\.fraction).allSatisfy{$0.rules.count==1},"compact fractions use KaTeX bars")
         try check(result.items==recognized && result.composites.count==groups.count && result.failed.isEmpty,
                   "actual model fragments survive grouped rendering, identity and PDF validation")
         try check(result.projected.count==recognized.count && result.projected.values.allSatisfy{!$0.isEmpty},
@@ -306,6 +329,13 @@ private struct NotationFixture {
         try check(printed.failed.isEmpty && printed.composites.flatMap(\.rules).count==5,
                   "PencilKit ratios keep all five rules")
         try printed.pdf.write(to:URL(fileURLWithPath:root).appendingPathComponent("handwritten-fractions.pdf"))
+        let regular=FractionPencil.sample(scriptWidth:2.5)
+        let reference=regular.image(from:CGRect(origin:.zero,size:size),scale:2)
+        let source=try await engine.parseCells(Gray(blackInk:reference.cgImage!),grid:CellGrid(size:size,step:52,bands:marks),mode:.physics)
+        try check(FractionStack.groups(source,bands:marks).map(\.latex)==FractionPencil.latex,
+                  "standard-width PencilKit samples agree with fine scripts")
+        let typeset=try await renderer.render(source,size:size,bands:marks)
+        try FractionParity.prove(typeset,ink:regular,in:URL(fileURLWithPath:root))
     }
     @MainActor static func main() async {
         do {try await run();exit(0)}

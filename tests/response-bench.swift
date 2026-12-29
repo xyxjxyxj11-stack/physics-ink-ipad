@@ -66,7 +66,11 @@ struct Report:Codable {
         // same time before the first pen stroke. Report this sample separately.
         try await Task.sleep(nanoseconds:5_000_000_000)
         guard !paper.hasInk,paper.usesGrid,paper.gridStep==52 else {throw InkError.problem("Expected an isolated blank grid")}
+        #if FRACTION_RESPONSE
+        let grid=CellGrid(size:paper.size,step:paper.gridStep,bands:FractionPencil.bands)
+        #else
         let grid=CellGrid(size:paper.size,step:paper.gridStep)
+        #endif
         var report=Report()
         var warm=true
         func append(_ row:Sample) {
@@ -91,7 +95,13 @@ struct Report:Codable {
             if parts.count != expect {result.issues.append("expected \(expect), got \(parts.count)")}
             if let values,parts.map(\.value) != values {result.issues.append("unexpected symbols")}
             if canvas.drawing != value {result.issues.append("original strokes changed")}
-            if canvas.layer.mask == nil || board.page.truncated || (board.page.outsideGrid ?? 0)>0 {result.issues.append("missing overlay or skipped cells")}
+            #if FRACTION_RESPONSE
+            // The eraser may intentionally show only the original strokes.
+            let invalidMask=(canvas.layer.mask == nil) != board.showingOriginal
+            #else
+            let invalidMask=canvas.layer.mask == nil
+            #endif
+            if invalidMask || board.page.truncated || (board.page.outsideGrid ?? 0)>0 {result.issues.append("incorrect ink mask or skipped cells")}
             if !keeping.allSatisfy({ old in parts.contains{new in
                 old.id==new.id && old.value==new.value && old.frame==new.frame && old.originalFrame==new.originalFrame &&
                 old.cell==new.cell && old.inkColor==new.inkColor
@@ -195,6 +205,28 @@ struct Report:Codable {
             print(warm ? "Warming models and renderer":"Round \(round)/\(n)")
             if round>0 {paper.addPage();paper.configureGrid(enabled:true)}
             board.select(.writing)
+            #if FRACTION_RESPONSE
+            // Feed each version exactly the same strokes, including the final
+            // subscript. Keep ink coordinates and identities as invariants,
+            // while deliberately allowing the printed appearance to change.
+            for band in FractionPencil.bands {
+                try paper.insertBand(band)
+                if board.pending {await board.benchWait()}
+            }
+            let ink=FractionPencil.sample(scriptWidth:round%2==0 ? 1.95:2.5)
+            let strokes=ink.strokes.enumerated().compactMap{$0.offset==8 ? nil:$0.element}
+            let before=PKDrawing(strokes:strokes)
+            let old=try await changed(before,"fractions.three",expect:12)
+            let indexed=PKDrawing(strokes:strokes+[ink.strokes[8]])
+            let all=try await changed(indexed,"fractions.addZero",expect:13,keeping:old)
+            guard FractionStack.groups(board.page,bands:paper.bands).map(\.latex)==FractionPencil.latex
+            else {throw InkError.problem("Changed nested or scripted ratio")}
+            _=try await changed(indexed,"fractions.unchanged",expect:13,keeping:all)
+            board.select(.eraser)
+            _=try await changed(before,"fractions.eraseZero",expect:12,keeping:old)
+            board.select(.writing)
+            guard canvas.layer.mask != nil && !board.showingOriginal else {throw InkError.problem("Lost overlay after editing")}
+            #else
             let first=clone(0,round*1000),upper=clone(2,round*1000+1)
             let v=PKDrawing(strokes:[first])
             let base=try await changed(v,"single.v",expect:1,values:["v"])
@@ -278,6 +310,7 @@ struct Report:Codable {
                 throw InkError.problem("Vertical formula changed direction")
             }
             if warm {try pdfProof(column)}
+            #endif
             paper.save()
         }
         try JSONEncoder().encode(report).write(to:URL(fileURLWithPath:folder).appendingPathComponent("response.json"),options:.atomic)

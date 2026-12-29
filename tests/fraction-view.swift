@@ -1,0 +1,35 @@
+// Included only in a temporary Paper.swift by tools/science-board-probe.zsh.
+extension Paper {
+    func probeFractionEdit(at point:CGPoint,neighbour:CGPoint)->Bool {
+        func visible(_ view:UIView,_ p:CGPoint)->Bool {
+            guard !view.isHidden else {return false}
+            guard let mask=view.layer.mask as? CAShapeLayer,let path=mask.path else {return true}
+            return path.contains(p)
+        }
+        guard !visible(scroll.guides,point),!visible(scroll.guides,neighbour),
+              visible(scroll.typeset,point),visible(scroll.typeset,neighbour) else {return false}
+        touchFraction(at:point)
+        let success=visible(scroll.guides,point) && !visible(scroll.guides,neighbour) &&
+            !visible(scroll.typeset,point) && visible(scroll.typeset,neighbour) &&
+            visible(canvas,point)
+        settleFractionTouch()
+        return success && !visible(scroll.guides,point) && visible(scroll.typeset,point)
+    }
+    // The page contains only recognized test operands below the PDF title.
+    // A low-opacity remnant can escape an OCR crop even if all dark pixels fit.
+    func probeUnmaskedFractionInk(_ source:Gray)->Int {
+        guard let penPath else {return -1}
+        let scale=CGFloat(source.width)/size.width
+        var bits=0
+        for y in Int(50*scale)..<Int(263*scale) {
+            for x in Int(50*scale)..<Int(366*scale) where source.pixels[y*source.width+x]<250 {
+                let p=CGPoint(x:(CGFloat(x)+0.5)/scale,y:(CGFloat(y)+0.5)/scale)
+                if penPath.contains(p) {bits+=1}
+            }
+        }
+        return bits
+    }
+    var probeOriginalFractions:Bool {
+        raw && scroll.typeset.isHidden && scroll.guides.layer.mask==nil && canvas.layer.mask==nil
+    }
+}

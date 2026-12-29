@@ -4,7 +4,7 @@
 
 [使用说明](使用说明.md) · [测试范围](验证记录.md) · [离线资源](SOURCES.md)
 
-**1.0（10）** 直接打开 iPad 上的「物理板书」。点顶部九宫格，展开「中文、英文、公式、∫」一排开关。再次点按收起。日常书写、阅读和反馈都不需要打开 Xcode。
+**1.0（11）** 直接打开 iPad 上的「物理板书」。点顶部九宫格，展开「中文、英文、公式、∫」一排开关。再次点按收起。日常书写、阅读和反馈都不需要打开 Xcode。
 
 **第一次试写**　点右上角「更多 → 添加一页试写」。新页带五组小格和一处自由书写区，可以分三次写 v、右下角的 0 和右上角的 2。原笔记会保留。
 
@@ -14,13 +14,17 @@
 
 - **批量导卷**　点「更多 → 导入 PDF 试卷（可多选）」。在「文件」中选好试卷，再检查封面、调顺序。点底部页码按卷名切换。重复文件默认跳过，可以主动勾选再做一次。[看导入预览](docs/exams.png)
 - **直接插入**　点「更多 → 插入物理公式」，选公式，再点纸面空白处。200 项可按名称、单元、符号查找。手指点公式可以移动、缩放、换色、更换、复制 LaTeX 或删除。开启手指书写后用「更多 → 本页公式」。[看常用分式](docs/insert.png)
-- **自己写**　点「x² 模板 → 分数」，带角标的分式用「两行」。杨氏模量用「复合」，四行依次写 F、A、ΔL、L₀。每个字母占一格，0 写进末行 L 的右下小格。停笔后补分数线，仍能逐格校对。[看格位](docs/compound.png) · [看实际导出对照](docs/ratios.png)
+- **自己写**　点「x² 模板 → 分数」，带角标的分式用「两行」。杨氏模量用「复合」，四行依次写 F、A、ΔL、L₀。每个字母占一格，0 写进末行 L 的右下小格。分子和分母写齐后自动居中，角标跟随字母。手指点排好的符号可以只改一个字。补写时在原格落笔，格线会重新出现。[看格位](docs/compound.png) · [看实际导出对照](docs/ratios.png)
+
+![同格距下杨氏模量和圆周运动的原笔迹、手写排版与插入公式](docs/fraction-parity.png)
+
+三个例子来自 52 点格距下的模拟 PencilKit 笔迹。中栏保留原笔色，只排写过的分式。右栏为公式库中的蓝色整式。紧凑格会等比缩小以留在原位。完整步骤见[使用说明](使用说明.md)。
 
 公式库里有 194 条参考式和 6 条方便插入的常用变式。变式只用于选择，不会替手写补全缺少的项。页面保持离线可写，文件须先保存在本机。
 
 [杨氏模量试写实测](docs/young.png) · [匀速圆周运动试写实测](docs/circle.png)
 
-这两页为原创的可选练习，放在应用包外。两张图都是在 Mac Catalyst 临时窗口中，用实际导入和恢复流程加载同一份可编辑练习后，以模拟 PencilKit 笔迹填写。青灰格是手写区，蓝色公式可以选中并编辑。
+这两页为原创的可选练习，放在应用包外。两张图都是在 Mac Catalyst 临时窗口中，用实际导入和恢复流程加载同一份可编辑练习后，以模拟 PencilKit 笔迹填写。左侧的字母和等号预印在题纸上。分式由笔迹排出，右侧的蓝色公式可以选中并编辑。
 
 ## 一页内混写
 
@@ -54,7 +58,7 @@
 
 ## 从旧版升级
 
-第 6 版和第 9 版均可直接安装第 10 版，无需依次安装中间版本。重要笔记先用「更多 → 备份与恢复」另存一份。请保留旧应用，使用原团队和应用标识覆盖安装。
+第 6、9、10 版均可直接安装第 11 版，无需依次安装中间版本。重要笔记先用「更多 → 备份与恢复」另存一份。请保留旧应用，使用原团队和应用标识覆盖安装。
 
 | 版本 | 试用建议 |
 | --- | --- |
@@ -62,6 +66,7 @@
 | 1.0（8） | 选自然词距，试一行英文。打开分数、导数或反应条件模板。可以在本机启用或关闭个人字形学习。 |
 | 1.0（9） | 打开内置试写页，在同一张题纸写式子和正文。试试搜讲义、跳到命中处、只分享作答的几页。 |
 | 1.0（10） | 一次导入几份试卷，手写一个复合分式，或从公式库插入整条公式。 |
+| 1.0（11） | 打开旧页的两行或复合手写分式，查看自动居中的分子、分母和角标。切到「原笔迹」对照，试试单独校对一个角标。 |
 
 ## 仅供开发者构建和验证
 
@@ -75,9 +80,9 @@
 6. 运行 `zsh tests/ial-print.zsh --extra`，可在本机把 100 行 IAL 参考式及 30 条自定义变式转为四种字号的图像，分别开关公式辅助，复核排版输出。测试使用已有的 Node、Playwright 和 Chrome 或 Chromium，浏览器在离线模式下运行。可以通过 `CHROME_BIN` 指定浏览器路径。
 7. `python3 tools/check_fonts.py` 和 `node tests/font-audit.cjs` 核对字体和声明。运行 `zsh tools/science-board-probe.zsh --fonts`，再使用带有 ReportLab 的 Python 运行 `tools/specimen.py`，可从原生 PDF 导出两页字样。需要 Poppler。
 8. 用带有 ReportLab 的 Python 运行 `tools/practice.py`，再执行 `zsh tools/science-board-probe.zsh --practice`。核对内置 [Practice.pdf](物理板书.swiftpm/Assets/Practice.pdf)、五组格位和追加后的旧页。另生成 `tmp/practice/practice.physicsink` 供手动导入，无用户笔记。把文件保存到 iPad，在「更多 → 备份与恢复 → 从备份添加副本」里选它。用 `python3 tests/ui-layout.py --practice` 核对练习页放格与填写效果。
-9. 在带有旧版本标签的 Git 工作树运行 `python3 tests/upgrade.py --baseline ipad-b6` 和 `python3 tests/upgrade.py --baseline ipad-b9`，用原构建生成样本笔记，验证原位升级、跨版本备份和二次冷启动。
+9. 在带有旧版本标签的 Git 工作树运行 `python3 tests/upgrade.py --baseline ipad-b6`、`python3 tests/upgrade.py --baseline ipad-b9` 和 `python3 tests/upgrade.py --baseline ipad-b10`，用原构建生成样本笔记，验证原位升级、跨版本备份和二次冷启动。
 10. 用 `zsh tests/backup-probe.zsh --batch --scans` 复测批量导入。用 `zsh tests/structured-notation.zsh --proof`、`zsh tools/science-board-probe.zsh --fractions --pdf --proof` 和 `zsh tests/document-export.zsh --proof` 复测分式及插入。运行 `node tests/render-reuse.cjs` 比较连续编辑与从头排版的结果。
-11. 运行 `python3 tests/type-samples.py` 比较七款中文样张的准备开销。`zsh tools/response-bench.zsh --baseline ipad-b9 --rounds 60` 比较两版相同的模拟笔迹。计时排除人为停笔等待，不等于 iPad 的屏幕响应时间。使用 Xcode 工程为 iPad 构建 Release 时，调试符号随独立 dSYM 留在 Mac 上，便于按版本排查问题。
+11. 运行 `python3 tests/type-samples.py` 比较七款中文样张的准备开销。`zsh tools/response-bench.zsh --baseline ipad-b10 --rounds 60` 比较两版相同的模拟笔迹。计时排除人为停笔等待，不等于 iPad 的屏幕响应时间。使用 Xcode 工程为 iPad 构建 Release 时，调试符号随独立 dSYM 留在 Mac 上，便于按版本排查问题。
 12. 在带有 ReportLab 的环境中运行 `python3 tools/exam_pair.py`，随后运行 `zsh tests/document-export.zsh --pair`。会在 `tmp/exam-pair` 生成两份试卷和 `exercises.physicsink`。另运行 `python3 tests/ui-layout.py --pair`，用模拟笔迹复测两卷。运行 `zsh tests/moving-index.zsh --lengths`，在 286 个位置检查原长的下标及 11 种轨迹条件。
 13. 用 `python3 tests/release-footprint.py` 按类别核算 iPad Release 包的文件大小，和项目里的离线资源逐字节比较，核查是否误带调试文件。加 `--max-mib 113` 可用这次的构建作对照，不影响安装或自动更新。
 

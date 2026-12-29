@@ -1,7 +1,7 @@
 'use strict';
 let chosen = null;
 let previousCells = new Map();
-let paintedGeneration=0, fontRevision=0, previousRules=[];
+let paintedGeneration=0, fontRevision=0;
 async function registerType(src){
   // Only bytes the user has approved for this device. Never search local
   // font names. Keep the current face in place if the new one fails.
@@ -48,15 +48,110 @@ function buildColumn(el, value) {
   }
 }
 
+// Build the same display fractions as the vector insert catalogue. Temporary
+// per-token paint lets KaTeX do the spacing, centering and script placement
+// while still giving us a target for each original, independently locked cell.
+// No HTML commands or trusted input. Restore actual pen colours before paint.
+function fractionInput(v) {
+  if (![2,4].includes(v.lanes) || !Number.isFinite(v.em) || v.em<=0 ||
+      !Array.isArray(v.parts) || !v.parts.length) throw Error('Invalid fraction');
+  const rows=Array(v.lanes).fill(''), indices=new Map(), test=document.createElement('span');
+  for (const [i,p] of v.parts.entries()) {
+    if (!Number.isInteger(p.row) || p.row<0 || p.row>=rows.length || !p.value ||
+        !['base','lower','upper'].includes(p.slot)) throw Error('Invalid lane');
+    const key='#'+(0x780000+i).toString(16);
+    test.style.color=key;
+    indices.set(test.style.color,i);
+    const token='\\textcolor{'+key+'}{'+p.value+'}';
+    if (p.slot==='base') rows[p.row]+=token;
+    else rows[p.row]+=(p.slot==='upper'?'^':'_')+'{'+token+'}';
+  }
+  if (rows.some(v=>!v)) throw Error('Incomplete fraction');
+  const frac=(a,b)=>'\\dfrac{'+a+'}{'+b+'}';
+  const top=frac(rows[0],rows[1]);
+  return {tex:rows.length===2 ? top:frac(top,frac(rows[2],rows[3])),indices};
+}
+
+// Match the plate generator's 48 px design size. CSS snaps rule borders
+// to device pixels before the outer transform, so matching the final em
+// alone would leave handwritten rules visibly heavier.
+const plateEm=48;
+function fractionNodes(el,v,trace) {
+  const parts=v.parts.map(()=>[]);
+  for (const node of el.querySelectorAll('[style*="color"]')) {
+    const index=trace.indices.get(node.style.color);
+    if (index===undefined) continue;
+    const ink=v.parts[index].color;
+    node.style.color=/^#[0-9a-f]{6}$/i.test(ink || '') ? ink:'#14202B';
+    // Include the actual ink height, not the em box. An exponent and a
+    // subscript can occupy the same column without sharing a hit target.
+    const baseline=node.childNodes.length===1 && node.firstChild.nodeType===3 ?
+      makeSpan('','ink-baseline'):null;
+    if (baseline) node.append(baseline);
+    parts[index].push({node,baseline});
+  }
+  const bars=Array.from(el.querySelectorAll('.frac-line'));
+  const axis=bars.find(line=>!line.closest('.mfrac')?.parentElement?.closest('.mfrac'));
+  if (!axis || parts.some(p=>!p.length)) throw Error('Unmapped operand');
+  return {parts,bars,axis,em:v.em};
+}
+
+function fractionFit(run,w,h) {
+  const {parts,bars,axis,em}=run.fraction;
+  const base=run.el.getBoundingClientRect();
+  function rect(node) {
+    const b=node.getBoundingClientRect();
+    return {left:b.left-base.left,top:b.top-base.top,right:b.right-base.left,bottom:b.bottom-base.top};
+  }
+  function union(list) {
+    return {left:Math.min(...list.map(r=>r.left)),top:Math.min(...list.map(r=>r.top)),
+            right:Math.max(...list.map(r=>r.right)),bottom:Math.max(...list.map(r=>r.bottom))};
+  }
+  const hits=parts.map(marks=>union(marks.map(({node,baseline})=>{
+    const box=rect(node);
+    if (!baseline) return box;
+    const m=glyphs(node), y=rect(baseline).top;
+    if (m.actualBoundingBoxAscent+m.actualBoundingBoxDescent>0) {
+      // Italic f, j and Greek descenders can reach beyond the advance.
+      // The parent clips to the template, so include these pixels in the fit.
+      box.right=Math.max(box.right,box.left+m.actualBoundingBoxRight);
+      box.left-=Math.max(0,m.actualBoundingBoxLeft);
+      box.top=y-m.actualBoundingBoxAscent;
+      box.bottom=y+m.actualBoundingBoxDescent;
+    }
+    return box;
+  })));
+  const rules=bars.map(rect).sort((a,b)=>a.top-b.top);
+  const boxes=hits.concat(rules);
+  if (boxes.some(r=>!(r.right>r.left && r.bottom>r.top))) return null;
+  const b=union(boxes), line=rect(axis);
+  const cx=(line.left+line.right)*.5, cy=(line.top+line.bottom)*.5;
+  const pad=Math.min(2,w*.047,h*.047);
+  const k=Math.min(em/plateEm,(w*.5-pad)/Math.max(cx-b.left,b.right-cx),
+                           (h*.5-pad)/Math.max(cy-b.top,b.bottom-cy));
+  if (!(k>0 && Number.isFinite(k))) return null;
+  const dx=w*.5-cx*k,dy=h*.5-cy*k;
+  const geometry=[b,...boxes].flatMap(a=>[dx+a.left*k,dy+a.top*k,(a.right-a.left)*k,(a.bottom-a.top)*k]);
+  return {run,b,k,dx,dy,geometry,score:k,tight:false};
+}
+
 function buildRun(v, inline) {
   const el = document.createElement('div');
   el.className = 'run';
   if (v.math) {
-    const value=v.role==='summation' && v.project ? v.value.replace(/^\\sum(?=[_^])/,'\\sum\\limits'):v.value;
+    let value=v.role==='summation' && v.project ? v.value.replace(/^\\sum(?=[_^])/,'\\sum\\limits'):v.value;
+    // A complete freehand ratio can arrive as a single TeX fragment.
+    // Use the same full-sized inner quotients as the Young-modulus plate.
+    if (!v.slot && /\\d?frac\b[\s\S]*\{\s*\\d?frac\b/.test(value))
+      value=value.replace(/\\frac(?![A-Za-z])/g,'\\dfrac');
     katex.render((inline ? '\\textstyle ' : '\\displaystyle ') + value, el, {
       displayMode:false, output:'html', throwOnError:true, trust:false, strict:'ignore',
       minRuleThickness:0.05, maxSize:6, maxExpand:180
     });
+    if (v.parts || (!v.slot && /\\d?frac(?![A-Za-z])/.test(value))) {
+      el.style.fontSize=plateEm+'px';
+      el.querySelector('.katex').style.lineHeight='normal';
+    }
     if (/^[±∓=+−×÷∼∝≤≥]$/u.test(el.textContent)) el.append(makeSpan('', 'ink-baseline'));
     // When space is tight we may reduce only automatic relation and binary
     // operator spacing. Keep explicit thin spaces in numbers and SI units.
@@ -210,6 +305,7 @@ function fitColumn(run,w,h) {
 }
 
 function fit(run,w,h) {
+  if (run.fraction) return fractionFit(run,w,h);
   if (run.el.classList.contains('ink-column')) return fitColumn(run,w,h);
   const b = measure(run.el,run.math);
   if (!b) return null;
@@ -276,7 +372,7 @@ function localProjection(g,run,b,k,dx,dy) {
   for (let i=0;i<text.length;i++) if (text.data[i]!==' ') ink.push(edges[i],edges[i+1]);
   return ink;
 }
-async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false,rules=[]) {
+async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false) {
   const ticket=++generation;
   const main=document.querySelector('main');
   const family='Note'+(/^[A-L]$/.test(face) ? face : 'A');
@@ -289,9 +385,8 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
   // identical glyphs causes WebKit to shape and lay out the whole page again.
   // Reconcile in document order, so PDF text extraction order stays stable.
   const patch=paintedGeneration===ticket-1 && previousCells.size>0 &&
-    previousCells.size+previousRules.length===main.childElementCount && items.every(v=>!!v.slot);
+    previousCells.size===main.childElementCount && items.every(v=>!!v.slot);
   if (patch) {
-    for (const bar of previousRules) bar.remove();
     const kept=new Set(items.map(v=>v.id));
     for (const [id,cell] of previousCells) if (!kept.has(id)) cell.box.remove();
   } else main.replaceChildren();
@@ -302,28 +397,14 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     else main.insertBefore(node,cursor);
   }
   main.style.width=W+'px';main.style.height=H+'px';
-  // A fraction shares one vector rule but retains a distinct printed
-  // glyph and color in each original numerator and denominator box.
-  const bars=[];
-  for (const rule of rules) {
-    if (![rule.x,rule.y,rule.w,rule.h].every(Number.isFinite) || rule.w<=0 || rule.h<=0) continue;
-    const thickness=Math.max(.9,Math.min(3.2,rule.h*H*.027));
-    const width=rule.w*W, pad=rule.fitted===true ? 0:Math.min(5,width*.06);
-    const bar=document.createElement('div');
-    bar.className='fraction-rule';
-    Object.assign(bar.style,{position:'absolute',left:(rule.x*W+pad)+'px',top:(rule.y*H-thickness*.5)+'px',
-      width:Math.max(1,width-pad*2)+'px',height:thickness+'px',borderRadius:(thickness/2)+'px',
-      background:/^#[0-9a-f]{6}$/i.test(rule.color || '') ? rule.color:'#141f2a'});
-    main.insertBefore(bar,cursor);
-    bars.push(bar);
-  }
   const failed=[],groups=[],columnCache=new Map(),projections={};
   const locations=new Map();
-  function remember(id,box) {
+  function remember(id,box,fraction) {
     if(!project || !box?.length) return;
     const p=locations.get(id);
     if(!p)return;
-    projections[id]=box.map((n,i)=> i<4 ? (i%2===0 ? (n+(i===0?p.x:0))/W:(n+(i===1?p.y:0))/H) : (n+p.x)/W);
+    projections[id]=box.map((n,i)=> fraction ?
+      (i%2===0 ? (n+(i%4===0?p.x:0))/W:(n+(i%4===1?p.y:0))/H) : i<4 ? (i%2===0 ? (n+(i===0?p.x:0))/W:(n+(i===1?p.y:0))/H) : (n+p.x)/W);
   }
   for (const v of items) {
     const x=v.x*W,y=v.y*H,w=v.w*W,h=v.h*H;
@@ -331,13 +412,14 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     // frame. A correction, color change or font change always builds anew.
     if (v.project) locations.set(v.id,{x,y});
     const previous=v.slot && previousCells.get(v.id);
-    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,!!v.project,v.color,w,h,v.math?'':family,v.math?'':chinese,!!personal]);
+    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,!!v.project,v.color,w,h,
+      v.math?'':family,v.math?'':chinese,!!personal,v.parts?.map(p=>[p.row,p.slot,p.value,p.color]),v.lanes,v.em]);
     if (previous && previous.key===key && Number.isFinite(x) && Number.isFinite(y)) {
       if (previous.box.style.left!==x+'px') previous.box.style.left=x+'px';
       if (previous.box.style.top!==y+'px') previous.box.style.top=y+'px';
       appendBox(previous.box);
       cells.set(v.id,previous);
-      remember(v.id,previous.geometry);
+      remember(v.id,previous.geometry,v.parts);
       continue;
     }
     if (patch && previous) {
@@ -356,11 +438,15 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     }
     Object.assign(box.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
     const choices=[];
-    const styles=v.math && v.role!=='summation' && v.role!=='limit' && /\\(?:frac|sum|prod|int|lim|sqrt|binom)(?![A-Za-z])/.test(v.value) ? [false,true] : [false];
+    const displayFraction=v.parts || /\\d?frac(?![A-Za-z])/.test(v.value);
+    const styles=v.math && !displayFraction && v.role!=='summation' && v.role!=='limit' &&
+      /\\(?:sum|prod|int|lim|sqrt|binom)(?![A-Za-z])/.test(v.value) ? [false,true] : [false];
     for (const inline of styles) {
       try {
-        const el=buildRun(v,inline);
-        box.append(el);choices.push({el,math:v.math,inline,columnCache,slot:v.slot,role:v.role,value:v.value});
+        const trace=v.parts ? fractionInput(v):null;
+        const el=buildRun(trace ? {...v,value:trace.tex}:v,inline);
+        const fraction=trace ? fractionNodes(el,v,trace):null;
+        box.append(el);choices.push({el,math:v.math,inline,columnCache,slot:v.slot,role:v.role,value:v.value,fraction});
       } catch {}
     }
     if (!choices.length) {failed.push(v.id);continue}
@@ -396,7 +482,8 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     const {w,h}=group;
     const options=group.choices.map(run=>fit(run,w,h)).filter(Boolean);
     group.best=options.sort((a,b)=>b.score-a.score)[0];
-    if (group.best?.tight && group.best.run.el.querySelector('.ink-rel-gap, .ink-bin-gap')) compress.push(group);
+    if (group.best?.tight && !/\\d?frac(?![A-Za-z])/.test(group.best.run.value) &&
+        group.best.run.el.querySelector('.ink-rel-gap, .ink-bin-gap')) compress.push(group);
   }
   for (const g of compress) g.best.run.el.classList.add('compact');
   for (const g of compress) g.best=fit(g.best.run,g.w,g.h);
@@ -411,12 +498,12 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
       }
       continue;
     }
-    const dx=run.role === 'naturalWord' ? Math.min(1.6,g.w*.02)-b.left*k :
+    const dx=run.fraction ? g.best.dx : run.role === 'naturalWord' ? Math.min(1.6,g.w*.02)-b.left*k :
       run.role === 'numbers' ? g.w - Math.min(.64,g.w*.03) - b.right*k :
       run.role === 'element' ? Math.min(1,g.w*.05)-b.left*k :
       run.slot ? g.w/2-(b.left+b.right)*k/2 : Math.min(run.math ? .64:1.6,g.w*.047)-b.left*k;
     const letter=run.role && run.slot==='base' && /^[aceimnorsuvwxz]$/.test(run.value);
-    const dy=Number.isFinite(g.best.baseline) ? g.best.baseline-b.baseline*k :
+    const dy=run.fraction ? g.best.dy : Number.isFinite(g.best.baseline) ? g.best.baseline-b.baseline*k :
       letter ? g.h*.89-b.bottom*k : g.h/2 - (b.bottom+b.top)*k/2;
     run.el.style.transform='translate('+dx+'px,'+dy+'px) scale('+k+')';
     if (locations.has(g.id)) g.offset={dx,dy};
@@ -426,11 +513,11 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
   if (ticket===generation) {
     for (const g of groups) if(g.offset && g.best) {
       const {run,b,k}=g.best;
-      const geometry=localProjection(g,run,b,k,g.offset.dx,g.offset.dy);
+      const geometry=g.best.geometry || localProjection(g,run,b,k,g.offset.dx,g.offset.dy);
       if (cells.has(g.id)) cells.get(g.id).geometry=geometry;
-      remember(g.id,geometry);
+      remember(g.id,geometry,run.fraction);
     }
-    previousCells=cells;previousRules=bars;paintedGeneration=ticket;
+    previousCells=cells;paintedGeneration=ticket;
   }
   return project ? {failed,projections}:failed;
 }

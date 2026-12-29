@@ -128,7 +128,7 @@ struct FractionStack: Sendable {
     let items:[Fragment]
     let latex:String
     let frame:CGRect
-    let lines:[CGRect] // midY = rule position, height = local weight reference
+    let rowCount:Int
 
     static func groups(_ page:InkPage, bands:[FormulaBand])->[Self] {
         let templates=bands.filter{$0.rows>1}
@@ -149,7 +149,7 @@ struct FractionStack: Sendable {
             }
             func make(_ range:Range<Int>)->Self? {
                 let rows=range.map{lanes[$0]}
-                guard let group=assemble(rows,band:band) else {return nil}
+                guard let group=assemble(rows) else {return nil}
                 let members=Set(group.items.map(\.id))
                 guard !values.contains(where:{!members.contains($0.id) &&
                     ($0.frame.intersects(group.frame) || $0.originalFrame.intersects(group.frame))}) else {return nil}
@@ -164,7 +164,7 @@ struct FractionStack: Sendable {
         return result
     }
 
-    private static func assemble(_ lanes:[[Fragment]],band:FormulaBand)->Self? {
+    private static func assemble(_ lanes:[[Fragment]])->Self? {
         guard lanes.allSatisfy({!$0.isEmpty}) else {return nil}
         var w=CGFloat.zero,h=CGFloat.zero,seen=Set<CellMark>(),ids=Set<UUID>()
         var bounds=[CGRect](),terms=[String]()
@@ -196,28 +196,10 @@ struct FractionStack: Sendable {
             terms.append(value);bounds.append(row)
         }
         let whole=bounds.reduce(CGRect.null){$0.union($1)}
-        // A lone F occupies the left base box, not a complete square.
-        // Span the written slots, including scripts, with just enough
-        // overhang to clear their edges. Never move a locked symbol.
-        func rule(_ area:CGRect,_ range:Range<Int>,_ weight:CGFloat)->CGRect {
-            let ink=range.reduce(CGRect.null){all,i in lanes[i].reduce(all){$0.union($1.frame)}}
-            let pad:CGFloat=weight>1 ? 0.31:weight==1 ? 0.105:0.045
-            let x=max(area.minX+0.017*w,ink.minX-pad*w)
-            let end=min(area.maxX-0.017*w,ink.maxX+pad*w)
-            return CGRect(x:x,y:area.midY-h*weight/2,width:end-x,height:h*weight)
-        }
         func pair(_ i:Int)->String {#"\frac{\#(terms[i])}{\#(terms[i+1])}"#}
-        var lines=[CGRect](),latex=pair(0)
-        if lanes.count==4 {
-            latex=#"\frac{\#(pair(0))}{\#(pair(2))}"#
-            lines=[rule(bounds[0].union(bounds[1]),0..<2,0.84),
-                   rule(whole,0..<4,1.55),
-                   rule(bounds[2].union(bounds[3]),2..<4,0.84)]
-        } else {
-            lines=[rule(whole,0..<2,band.rows==4 ? 0.84:1)]
-        }
+        let latex=lanes.count==4 ? #"\frac{\#(pair(0))}{\#(pair(2))}"#:pair(0)
         guard Physics.valid(latex) else {return nil}
-        return Self(items:lanes.flatMap{$0},latex:latex,frame:whole.insetBy(dx:w*0.015,dy:h*0.016),lines:lines)
+        return Self(items:lanes.flatMap{$0},latex:latex,frame:whole.insetBy(dx:w*0.015,dy:h*0.016),rowCount:lanes.count)
     }
 }
 
