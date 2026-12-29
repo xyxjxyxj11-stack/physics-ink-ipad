@@ -27,19 +27,19 @@ const {chromium}=require("playwright"), assert=require("assert"), {pathToFileURL
    await page.locator('#guide').click();
   }
   await page.locator('#swap').click();
-  assert.equal(await page.locator('.choices button').count(),33);
-  for(let i=0;i<33;i++){
+  assert.equal(await page.locator('.choices button').count(),35);
+  for(let i=0;i<35;i++){
    await page.locator('.choices button').nth(i).click();
    await page.locator('#native img').evaluate(img=>img.decode());
    assert.equal(await page.locator('.choices button[aria-pressed="true"]').count(),1);
    const [scroll,windowWidth,source]=await page.evaluate(()=>[document.documentElement.scrollWidth,window.innerWidth,document.querySelector('#native img').naturalWidth]);
-   assert(scroll<=windowWidth);assert.equal(source,[1194,1194,1194,1194,772,772,1194,1194,1194,1194,1194,1194,834,320,355,1194,1000,700,1000,980,772,772,772,1194,1194,1194,1194,1194,1194,834,834,680,920][i]);
+   assert(scroll<=windowWidth);assert.equal(source,[1194,1194,1194,1194,1194,1194,772,772,1194,1194,1194,1194,1194,1194,834,320,355,1194,1000,700,1000,980,772,772,772,1194,1194,1194,1194,1194,1194,834,834,680,920][i]);
    if(width===1050&&i===0)await page.screenshot({path:'output/应用界面实测.png',fullPage:true});
   }
   await page.locator('#swap').click();
   assert.equal(await page.locator('#pairs').isVisible(),true)
   assert.equal(errors.length+urls.length,0,JSON.stringify([errors,urls]));
-  console.log("PASS",width,height,"12 native sample pairs, 33 app views, grid, offline");
+  console.log("PASS",width,height,"12 native sample pairs, 35 app views, grid, offline");
   await page.close()
  }
  }finally{await browser.close()}

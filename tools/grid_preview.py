@@ -1,7 +1,9 @@
 """Pack native PencilKit PDF crops as a standalone offline comparison.
 First run zsh tools/board-grid-probe.zsh --regular --proof.
 Also run zsh tools/science-board-probe.zsh --proof and repeat with --lasso and --local, separately.
-Run python3 tests/ui-layout.py for native captures. Requires pdftoppm.
+Run python3 tests/ui-layout.py for native captures. Generate the handout with
+python3 tools/practice.py and capture it with python3 tests/ui-layout.py --practice.
+Requires pdftoppm.
 """
 from pathlib import Path
 import base64
@@ -48,6 +50,8 @@ for name,title,caption,x,y,*size in science + labels + local:
     scenes.append(item)
 screens=[]
 for filename,title,caption in [
+    ('practice-blank','一页试写','点「更多 → 添加一页试写」。左上写主字母 v，再把 0 写进右下小格、2 写进右上小格。'),
+    ('practice-filled','试写结果','同一页练习上下标、定积分、分数、水分子和核衰变。右下直接自由写 F = ma，可以点原笔迹查看。'),
     ('english-integral','英文和 ∫','点开顶部方格按钮，勾选英文和 ∫，再点纸上的一格。只有选中的格子显示积分号和上下限。'),
     ('expanded','展开开关','中文、英文、公式和 ∫ 可以组合。再点一次方格按钮即可收起这一排。'),
     ('science-guides','落笔前','浅色框提示下笔的位置。空着的格子不会生成公式，格线和提示不会导出。'),

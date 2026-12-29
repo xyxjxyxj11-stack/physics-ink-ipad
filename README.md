@@ -40,6 +40,16 @@
 | 正体与等宽 | E Libre Baskerville · F Lora · G Atkinson Hyperlegible · H IBM Plex Mono |
 | 手写与花体 | I Kalam · J Caveat · K Dancing Script · L Allura |
 
+## 从第 6 版升级
+
+可直接安装第 9 版，无需依次安装中间版本。重要笔记先用「更多 → 备份与恢复」另存一份。请保留旧应用，使用原团队和应用标识覆盖安装。
+
+| 版本 | 试用建议 |
+| --- | --- |
+| 1.0（7） | 写一列字，等排好后局部擦除、补角标。点一个字快速纠错。关掉四个识别开关画图，再开回文字。 |
+| 1.0（8） | 选自然词距，试一行英文。打开分数、导数或反应条件模板。可以在本机启用或关闭个人字形学习。 |
+| 1.0（9） | 打开内置试写页，在同一张题纸写式子和正文。试试搜讲义、跳到命中处、只分享作答的几页。 |
+
 ## 仅供开发者构建和验证
 
 推荐使用装有 iPadOS 27 SDK 的 Xcode。工程部署目标为 iPadOS 18，部分接口按系统版本启用。源码、模型、字体和本地排版资源均随仓库提供。
@@ -48,7 +58,7 @@
 2. 无签名编译可执行 `./tools/build.zsh --unsigned`。iPad 类型检查用 `zsh tools/check-device.sh`。`物理板书.swiftpm` 是独立的 Swift 包，使用另一个应用标识。
 3. `tests/` 只使用人工构造的样本。`zsh tools/board-probe.zsh` 在临时 Mac Catalyst 容器测试笔迹和 PDF，`python3 tests/book-audit.py` 核对公式库。部分扩展测试需要 Python ReportLab、Poppler 或本机字体。
 4. 编译、真机安装和自动更新工具只供本项目开发设备使用。设备名称存于受忽略的 `LocalDevice.txt`。签名设置、凭证、个人笔记和构建产物不入库。
-5. 复现离线对照时依次运行 `zsh tools/board-grid-probe.zsh --regular --proof`、`zsh tools/science-board-probe.zsh --proof`、`zsh tools/science-board-probe.zsh --lasso --proof`、`zsh tools/science-board-probe.zsh --local --proof`、`python3 tests/ui-layout.py` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 可切换 12 对 PDF 实测图和 33 张 Mac Catalyst 界面截图。预览页不接收手写输入。`node tests/preview.cjs` 可离线验证预览页。
+5. 复现离线对照时依次运行 `zsh tools/board-grid-probe.zsh --regular --proof`、`zsh tools/science-board-probe.zsh --proof`、`zsh tools/science-board-probe.zsh --lasso --proof`、`zsh tools/science-board-probe.zsh --local --proof`、`python3 tests/ui-layout.py`、`python3 tools/practice.py`、`python3 tests/ui-layout.py --practice` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 可切换 12 对 PDF 实测图和 35 张 Mac Catalyst 界面截图。预览页不接收手写输入。`node tests/preview.cjs` 可离线验证预览页。
 6. 运行 `zsh tests/ial-print.zsh --extra`，可在本机把 100 行 IAL 参考式及 30 条自定义变式转为四种字号的图像，分别开关公式辅助，复核排版输出。测试使用已有的 Node、Playwright 和 Chrome 或 Chromium，浏览器在离线模式下运行。可以通过 `CHROME_BIN` 指定浏览器路径。
 7. `python3 tools/check_fonts.py` 和 `node tests/font-audit.cjs` 核对字体和声明。运行 `zsh tools/science-board-probe.zsh --fonts`，再使用带有 ReportLab 的 Python 运行 `tools/specimen.py`，可从原生 PDF 导出两页字样。需要 Poppler。
 8. 用带有 ReportLab 的 Python 运行 `tools/practice.py`，再执行 `zsh tools/science-board-probe.zsh --practice`。核对内置 [Practice.pdf](物理板书.swiftpm/Assets/Practice.pdf)、五组格位和追加后的旧页。另生成 `tmp/practice/practice.physicsink` 供手动导入，无用户笔记。把文件保存到 iPad，在「更多 → 备份与恢复 → 从备份添加副本」里选它。用 `python3 tests/ui-layout.py --practice` 核对练习页放格与填写效果。
