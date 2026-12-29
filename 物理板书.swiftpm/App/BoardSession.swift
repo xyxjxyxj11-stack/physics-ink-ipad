@@ -454,6 +454,14 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                     var grid=paper.recognitionGrid
                     grid.mixedScripts=scriptsAtPenLift
                     let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
+                    if assist && formulaEnabled {
+                        for binding in fixed.current {
+                            let f=binding.fragment
+                            guard f.kind == .formula,f.latex=="v",f.role==nil || f.role == .math,
+                                  let mark=f.cell,mark.slot == .base else {continue}
+                            grid.fixedVelocityBases.insert(mark.at)
+                        }
+                    }
                     if paper.usesGrid {
                         result=try await engine.parseCells(fresh,grid:grid,mode:selectedMode,fixed:occupied,assist:assist)
                     } else {

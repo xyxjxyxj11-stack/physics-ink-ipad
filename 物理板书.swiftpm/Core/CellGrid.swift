@@ -41,6 +41,9 @@ struct CellGrid:Sendable {
     let step:CGFloat
     private var placement:[CellAddress:FormulaRole]
     var mixedScripts=false
+    /// Transient evidence for a fresh, faint subscript. Never restore a base
+    /// from this set or use it without its surviving .base lock.
+    var fixedVelocityBases=Set<CellAddress>()
     var cols:Int {Int(size.width/step)}
     var rows:Int {Int(size.height/step)}
     init(size:CGSize,step:CGFloat,bands:[FormulaBand]=[]) {

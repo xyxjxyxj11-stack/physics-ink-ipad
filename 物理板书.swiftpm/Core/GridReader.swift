@@ -262,6 +262,45 @@ struct GridReader {
         let equation=mode == .chinese ? Reading.empty:try math.read(g)
         return Self.choose(g,ocr:ocr,math:equation,mode:mode,script:script,tall:tall)
     }
+    /// Thin, subpixel-shifted PencilKit strokes can be lighter than the usual
+    /// cutoff along a complete arc. Only reconsider a weak, clipped script in
+    /// its own lane. Never rescan a body letter, a chemical token or a lock.
+    private func faintScript(_ page:Gray,in q:Box,sample:CellGrid.Sample,crop:Gray,first:Answer?,
+                             velocity:Bool)throws->(Answer,Box)? {
+        let b=sample.box,lower=sample.slot == .lower
+        if lower {
+            // An explicit lowercase velocity in this cell supports an initial
+            // value. A point label P_O or a lone O has no such prior.
+            guard velocity,first?.value=="O" || first?.value=="C" else {return nil}
+        } else {
+            guard sample.slot == .upper,b.width*2<b.height,
+                  first==nil || (first?.note.isEmpty==false && first?.value.count==1 &&
+                     first?.value.first?.isNumber==false && first?.value.first?.isLetter==false) else {return nil}
+        }
+        guard crop.inkBox(below:90)==nil else {return nil}
+        let lane=Box(q.l+q.width*62/100,lower ? q.cy:q.t,q.r,lower ? q.b:q.cy)
+        guard let wider=page.inkBox(lane,below:235),wider != b,wider.shared(b)==b,
+              wider.l>lane.l,wider.r<lane.r,wider.t>lane.t,wider.b<lane.b,
+              wider.height*100<=q.height*42 else {return nil}
+        let full=page.crop(wider,margin:max(3,wider.height/9)).normalized(cleanPaper:false)
+        if lower {
+            guard wider.height*5>=wider.width*6,let ring=full.inkBox(below:185),
+                  Self.ovalIndex(full,ring),!GreekSymbols.letterOval(full,ring) else {return nil}
+            // Reuse the original two model readings. Only their geometric
+            // cross-check gets the missing light pixels.
+            let text=try words.read(crop)
+            guard text.value=="O" || text.value=="0",
+                  let answer=Self.choose(full,ocr:text,math:try math.read(crop),mode:.physics,script:true),
+                  answer.value=="0" else {return nil}
+            return (answer,wider)
+        }
+        guard wider.width>=2*b.width else {return nil}
+        let text=try words.read(full)
+        guard text.score>0.95,text.value.count==1,text.value.first?.isNumber==true,
+              let answer=Self.choose(full,ocr:text,math:try math.read(full),mode:.physics,script:true),
+              answer.value==text.value else {return nil}
+        return ((.formula,answer.value,"核对浅色上标"),wider)
+    }
     func parse(_ page:Gray,grid:CellGrid,mode:CellMode,locked:Set<CellMark>,assist:Bool) throws -> InkPage {
         let scan=grid.scan(page,fixed:locked)
         let grid=grid.resolving(scan.tiles,on:page,mathOnly:mode.math)
@@ -291,19 +330,28 @@ struct GridReader {
                 var parts=[Fragment]()
                 for sample in samples {
                     try Task.checkCancellation()
-                    let b=sample.box
-                    let crop=page.crop(b,margin:max(3,b.height/9))
+                    var b=sample.box
+                    var crop=page.crop(b,margin:max(3,b.height/9))
                     let script=sample.slot.isScript
                     let replacingBase=sample.slot == .base && tile.fixed.contains(where:{$0.isScript})
                     let symbolMode=sample.slot == .base && (contextual == .auto || (replacingBase && contextual != .greek))
                     let type:CellMode=script || symbolMode ? .physics:contextual
-                    let answer:Answer?
+                    var answer:Answer?
                     // A capital in a numerator or denominator occupies
                     // about half as much page height as a full-cell letter.
                     let tall=b.height*100>=tile.box.height*(role?.splitHalves == true ? 32:58)
                     if let role {answer=try scientific(crop,role:role,slot:sample.slot,mode:type,tall:tall)}
                     else if let hint {answer=(.text,hint,"")}
                     else {answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)}
+                    if script && assist && (role==nil || role == .math) && (contextual == .physics || contextual == .auto) {
+                        let velocity=tile.fixed.contains(.base) ? grid.fixedVelocityBases.contains(tile.at) :
+                            parts.contains{$0.cell?.slot == .base && $0.kind == .formula && $0.latex=="v"}
+                        if let retry=try faintScript(page,in:tile.box,sample:sample,crop:crop,first:answer,velocity:velocity) {
+                            answer=retry.0
+                            b=retry.1
+                            crop=page.crop(b,margin:max(3,b.height/9))
+                        }
+                    }
                     let kind=answer?.kind ?? .ink
                     let value=answer?.value ?? ""
                     let slot:CellSlot = sample.slot == .whole && kind == .formula ? .base:sample.slot
