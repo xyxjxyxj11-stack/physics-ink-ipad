@@ -7,6 +7,10 @@ struct EnglishChoices: View {
 
     var body: some View {
         VStack(spacing:0) {
+            Picker("英文排版",selection:Binding(get:{model.naturalEnglish},set:{model.setNaturalEnglish($0)})) {
+                Text("一格一字").tag(false)
+                Text("自然词距").tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal,18).padding(.top,12)
             Picker("字形", selection:$group) {
                 ForEach(NoteFace.groups.indices,id:\.self) { index in
                     Text(NoteFace.groups[index]).tag(index)
@@ -19,7 +23,7 @@ struct EnglishChoices: View {
                             row(face)
                         }
                     }
-                    Text(group==2 ? "连笔花体适合无格整词书写，方格会逐字排版。":"点选即应用到英文。中文、公式和原笔迹保持不变。")
+                    Text(model.naturalEnglish ? "同一行相邻的同色字母按单词排版。空一格分词，仍可点选每个字母。":"一格一个字母，原位对齐。自然词距适合连笔花体。")
                         .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         .padding(.top,6)
                 }.padding(.horizontal,18).padding(.bottom,20)
@@ -50,7 +54,6 @@ struct EnglishChoices: View {
                     }
                 }
                 Text("Initial velocity").font(.custom(face.id,size:group==2 ? 34:29))
-                    .fontWeight(.regular)
                     .lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(Color.ink)
                     .frame(minHeight:42,alignment:.leading)
             }.padding(.horizontal,16).padding(.vertical,13).frame(maxWidth:.infinity,alignment:.leading)

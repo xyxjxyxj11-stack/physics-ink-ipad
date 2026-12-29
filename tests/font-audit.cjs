@@ -80,6 +80,8 @@ const inventory=JSON.parse(read('tools/font_inventory.json'));
 const pkg='物理板书.swiftpm/';
 const assets=pkg+'Assets/';
 const css=read(assets+'Web/notes.css');
+const hanCSS=read(assets+'Web/ink.css');
+const chosenChinese=new Set();
 const picker=read(pkg+'Core/NoteFaces.swift');
 const sheet=read(pkg+'Core/InkRenderer.swift');
 const codes=new Set(), titles=new Set(), families=new Set();
@@ -110,11 +112,16 @@ for (const [file,meta] of Object.entries(inventory.fonts)) {
             assert(css.includes('font-family:Note'+meta.code+";src:url('"+id+".ttf')"),file);
             assert(picker.includes('code:"'+meta.code+'",id:"'+id+'",title:"'+meta.title+'",hint:"'+meta.hint+'"'),file);
         } else {
-            assert.equal(id,'ZhiMangXing-Regular');
+            assert(['ZhiMangXing-Regular','LongCang-Regular','LiuJianMaoCao-Regular','MaShanZheng-Regular'].includes(id));
+            assert(picker.includes('id:"'+id+'"'));
+            assert(hanCSS.includes("url('"+id+".ttf')"));
+            chosenChinese.add(id);
             assert(sheet.includes('"'+id+'"'));
         }
     }
 }
+assert.equal(chosenChinese.size,4);
+assert(!/(https?:|local\s*\(|@import|data:)/i.test(hanCSS));
 assert.equal(woff,20);
 assert.equal(families.size,12);
 assert.equal([...codes].sort().join(''),'ABCDEFGHIJKL');
@@ -125,4 +132,4 @@ assert(read(assets+'Web/atlas.css').includes("url('LibreBaskerville-Italic.ttf')
 assert(!/(Baskerville-Italic\.ttc|local\s*\()/i.test(read(assets+'Web/ink.css')));
 assert(!sheet.includes('王羲之') && !sheet.includes('"Chinese.font"'));
 assert(sheet.includes('UserAuthorizedChinese-v1.font'));
-console.log('Verified 33 original SFNT names, embedding flags, OFL notices, 12 picker styles and 12 KaTeX families.');
+console.log('Verified 36 original SFNT names, embedding flags, OFL notices, 4 Chinese and 12 English picker styles and 12 KaTeX families.');

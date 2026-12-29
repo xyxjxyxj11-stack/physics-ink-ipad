@@ -34,7 +34,7 @@ def font_file(file):
 def audit(root):
     library = json.loads(INVENTORY.read_text(encoding='utf-8'))
     fonts, notices = library['fonts'], library['notices']
-    if (library['schema'], len(fonts), len(notices)) != (1, 33, 14):
+    if (library['schema'], len(fonts), len(notices)) != (1, 36, 17):
         raise ValueError('字体清单版本或数量不符')
     if {item['license'] for item in fonts.values()} != set(notices) - {'KaTeX-LICENSE.txt'}:
         raise ValueError('字体原始许可未逐项对应')

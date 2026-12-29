@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         out=Path('tmp/font-proof')
         if out.is_symlink() or out.parent.is_symlink():raise RuntimeError('Unexpected font directory link')
         out.mkdir(exist_ok=True,parents=True)
-        for name in ['font-'+letter+'.pdf' for letter in 'ABCDEFGHIJKL']+['personal.pdf']:
+        for name in ['font-'+letter+'.pdf' for letter in 'ABCDEFGHIJKL']+['personal.pdf']+['han-'+letter+'.pdf' for letter in 'ZLMC']:
             path=tmp/name
             target=out/name
             if target.is_symlink() or path.is_symlink():raise RuntimeError('Unexpected font file link')

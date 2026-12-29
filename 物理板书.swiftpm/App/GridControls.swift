@@ -157,7 +157,13 @@ struct GridOptions:View {
                             .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     }
                     Toggle("显示浅色格线",isOn:Binding(get:{paper.gridVisible},set:{paper.configureGrid(visible:$0)}))
-                    Text("隐藏后仍按格识别。格线不会导出。").font(.footnote).foregroundStyle(.secondary)
+                    if paper.gridVisible {
+                        Toggle("中文田字格与英文辅助线",isOn:$model.guideLines)
+                        Text("单独开中文或英文时显示。开公式时只显示角标小框。辅助线不会导出。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("隐藏后仍按格识别。格线不会导出。").font(.footnote).foregroundStyle(.secondary)
+                    }
                     Divider()
                     if paper.canChangeGrid {
                         HStack {

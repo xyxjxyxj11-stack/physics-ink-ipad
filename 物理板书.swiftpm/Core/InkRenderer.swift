@@ -29,6 +29,8 @@ struct RenderResult {
     var items:[Fragment]
     var failed:Set<String>
     var personalTypeface:Bool = false
+    var projected=[UUID:CGRect]()
+    var composites=[PrintSpan]()
 }
 @MainActor final class InkRenderer:NSObject,WKNavigationDelegate {
     let web:WKWebView
@@ -43,10 +45,26 @@ struct RenderResult {
     private var pendingNavigation:WKNavigation?
     private(set) var fontLabel="志莽行"
     private var dataFont:Data?
+    private(set) var personalName:String?
+    private(set) var chinese:HanFace? = .standard
     var hasPersonalFont:Bool {dataFont != nil}
+    var usingPersonal:Bool {chinese==nil && dataFont != nil}
+
+    func selectChinese(_ choice:HanFace?) {
+        guard let choice else {
+            guard hasPersonalFont,let personalName,!usingPersonal else {return}
+            stamp+=1;chinese=nil;fontKey="personal";fontLabel=personalName
+            return
+        }
+        guard HanFace.all.contains(choice),choice != chinese else {return}
+        stamp+=1;chinese=choice;fontKey=choice.id;fontLabel=choice.title
+    }
     private static let approvedCopy="UserAuthorizedChinese-v1.font"
     // Process scope only. The web renderer separately loads the same OFL
     // bytes by URL, never a system face selected by family name.
+    var naturalEnglish=false {
+        didSet {if oldValue != naturalEnglish {stamp+=1}}
+    }
     var english=NoteFace.standard {
         didSet {if oldValue != english {stamp += 1}}
     }
@@ -86,7 +104,7 @@ struct RenderResult {
         // import from an older build. The original file is left untouched.
         if let folder=try? Assets.userFolder(),let d=try? Data(contentsOf:folder.appendingPathComponent(Self.approvedCopy)),
            let label=try? Self.nameOfFont(d) {
-            dataFont=d;fontKey=UUID().uuidString;fontLabel=label
+            dataFont=d;chinese=nil;personalName=label;fontKey="personal";fontLabel=label
         }
         #endif
     }
@@ -141,12 +159,12 @@ struct RenderResult {
         guard (ok as? Bool)==true else {throw InkError.problem("排版引擎无法加载该字体。")}
         do {try d.write(to:Assets.userFolder().appendingPathComponent(Self.approvedCopy),options:.atomic)}
         catch {initialized=false;scriptsReady=false;loadedFont="";throw error}
-        stamp+=1; fontKey=UUID().uuidString;loadedFont=fontKey;dataFont=d;fontLabel=label
+        stamp+=1;chinese=nil;personalName=label;fontKey="personal";loadedFont=fontKey;dataFont=d;fontLabel=label
     }
     func removePersonalFont() throws {
         let copy=try Assets.userFolder().appendingPathComponent(Self.approvedCopy)
         if FileManager.default.fileExists(atPath:copy.path) {try FileManager.default.removeItem(at:copy)}
-        stamp+=1; dataFont=nil;fontKey="standard";fontLabel="志莽行"
+        stamp+=1;dataFont=nil;personalName=nil;chinese = .standard;fontKey="standard";fontLabel=HanFace.standard.title
         initialized=false;scriptsReady=false;loadedFont=""
     }
     func prepareForWriting() async {
@@ -176,31 +194,45 @@ struct RenderResult {
         initialized=false
         throw InkError.problem("本地公式排版引擎未能启动。原稿已保留。")
     }
-    func render(_ page:InkPage,size:CGSize) async throws -> RenderResult {
+    func render(_ page:InkPage,size:CGSize,individual:Bool=false) async throws -> RenderResult {
         stamp+=1;let ownStamp=stamp
         try await ready()
         try Task.checkCancellation()
         guard ownStamp==stamp else {throw CancellationError()}
         if loadedFont != fontKey {
-            if let dataFont {
+            if usingPersonal,let dataFont {
                 do {
                     _=try await web.callAsyncJavaScript("return await registerType(data);",
                         arguments:["data":dataFont.base64EncodedString()],in:nil,contentWorld:.page)
-                } catch {fontLabel="志莽行（原字体未能加载）"}
+                } catch {throw InkError.problem("个人字体加载失败，原笔迹已保留。请换用内置字体。")}
+            } else if loadedFont=="personal" {
+                _=try await web.callAsyncJavaScript("return await registerType(null);",arguments:[:],in:nil,contentWorld:.page)
             }
+            guard ownStamp==stamp else {throw CancellationError()}
             loadedFont=fontKey
         }
         let w=Int(max(480,min(1600,size.width.rounded()))),h=Int((Double(w)*size.height/max(1,size.width)).rounded())
         guard h>=64,h<=4800 else {throw InkError.problem("页面过长，请先裁切需要排版的范围。")}
         web.frame=CGRect(x:0,y:0,width:w,height:h)
-        let items=Array(page.rows.joined()).filter{$0.kind != .ink && $0.frame.width>0 && $0.frame.height>0}
-        let data:[[String:Any]]=items.map{v in
-            ["id":v.id.uuidString,"value":v.value,"math":v.kind == .formula,"vertical":v.vertical ?? false,"slot":v.cell?.slot.rawValue ?? "","color":v.inkColor ?? "","x":v.frame.minX,"y":v.frame.minY,
-             "w":v.frame.width,"h":v.frame.height,"role":v.role?.rawValue ?? ""]
+        let layout=PrintLayout(page,natural:naturalEnglish,individual:individual)
+        let items=layout.items,data=layout.spans.map(\.payload)
+        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true);",
+                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal],in:nil,contentWorld:.page)
+        guard ownStamp==stamp else {throw CancellationError()}
+        guard let response=value as? [String:Any],let layoutErrors=response["failed"] as? [String],
+              let boxes=response["projections"] as? [String:[Double]] else {
+            throw InkError.problem("无法核对排版结果，原笔画已保留。")
         }
-        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face);",
-                                                    arguments:["items":data,"width":w,"height":h,"face":english.code],in:nil,contentWorld:.page)
-        guard let layoutErrors=value as? [String] else {throw InkError.problem("无法核对排版结果，原笔画已保留。")}
+        var projected=[UUID:CGRect]()
+        var grouped=Set<UUID>()
+        for run in layout.composites {
+            guard !layoutErrors.contains(run.id),run.project(boxes[run.id],into:&projected) else {
+                // Fall back to independent original fragments, never partial
+                // replacements or a missing denominator after a layout error.
+                return try await render(page,size:size,individual:true)
+            }
+            grouped.formUnion(run.items.map(\.id))
+        }
         guard ownStamp==stamp else {throw CancellationError()}
         try Task.checkCancellation()
         let c=WKPDFConfiguration(); c.rect=CGRect(x:0,y:0,width:w,height:h); c.allowTransparentBackground=true
@@ -216,14 +248,22 @@ struct RenderResult {
                   let gray=PDFSheet.proof(pg,width:w,height:h) else {continue}
             var failed=Set(layoutErrors)
             let rejected=failed.count
-            for v in items where !failed.contains(v.id.uuidString) {
+            for span in layout.composites {
+                let b=span.frame.applying(.init(scaleX:CGFloat(gray.width),y:CGFloat(gray.height))).integral
+                let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
+                if gray.inkBox(q,below:214)==nil {
+                    if attempt==0 {failed.insert(span.id);continue}
+                    return try await render(page,size:size,individual:true)
+                }
+            }
+            for v in items where !grouped.contains(v.id) && !failed.contains(v.id.uuidString) {
                 let b=v.frame.applying(.init(scaleX:CGFloat(gray.width),y:CGFloat(gray.height))).integral
                 let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
                 if gray.inkBox(q,below:214)==nil {failed.insert(v.id.uuidString)}
             }
             if failed.count==rejected || attempt==1 {
                 return RenderResult(pdf:pdf,items:items.filter{!failed.contains($0.id.uuidString)},failed:failed,
-                                    personalTypeface:hasPersonalFont)
+                                    personalTypeface:usingPersonal,projected:projected,composites:layout.composites)
             }
         }
         throw InkError.problem("无法核对排版层，原笔画已保留。")
@@ -236,7 +276,8 @@ enum PDFSheet {
         // WebKit emits the 400-weight instance of the Cormorant variable
         // file under this name. Its default SFNT name is the light instance.
         "CormorantGaramond-Italic",
-        "ZhiMangXing-Regular","KaTeX_AMS-Regular","KaTeX_Caligraphic-Bold",
+        "ZhiMangXing-Regular","LongCang-Regular","MaShanZheng-Regular","LiuJianMaoCao-Regular",
+        "KaTeX_AMS-Regular","KaTeX_Caligraphic-Bold",
         "KaTeX_Caligraphic-Regular","KaTeX_Fraktur-Bold","KaTeX_Fraktur-Regular",
         "KaTeX_Main-Bold","KaTeX_Main-BoldItalic","KaTeX_Main-Italic","KaTeX_Main-Regular",
         "KaTeX_Math-BoldItalic","KaTeX_Math-Italic","KaTeX_SansSerif-Bold",

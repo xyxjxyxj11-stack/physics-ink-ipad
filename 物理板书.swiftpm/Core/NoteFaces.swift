@@ -40,3 +40,28 @@ struct NoteFace: Identifiable, Hashable, Sendable {
     @MainActor private static var active=Set<String>()
     @MainActor static func preparePreviews() {for face in all {face.register()}}
 }
+
+/// IDs come from name table 6 of the unmodified release fonts. The names
+/// here also serve as the complete set of on-device choices.
+struct HanFace: Identifiable, Hashable, Sendable {
+    let code:String
+    let id:String
+    let title:String
+    let hint:String
+    static let all=[
+        Self(code:"Z",id:"ZhiMangXing-Regular",title:"志莽行",hint:"流畅行书"),
+        Self(code:"L",id:"LongCang-Regular",title:"龙藏体",hint:"轻松手写"),
+        Self(code:"M",id:"MaShanZheng-Regular",title:"马善政楷书",hint:"工整楷书"),
+        Self(code:"C",id:"LiuJianMaoCao-Regular",title:"流江毛笔草体",hint:"草书连笔")
+    ]
+    static let standard=all[0]
+    static func named(_ id:String?) -> Self? {all.first{$0.id==id}}
+    static let licenses=all.map{String($0.id.prefix(while:{$0 != "-"}))+"-OFL.txt"}
+    @MainActor static func preparePreviews() {
+        for face in all where !active.contains(face.id) {
+            let url=Assets.root.appendingPathComponent("Web/"+face.id+".ttf")
+            if CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil) {active.insert(face.id)}
+        }
+    }
+    @MainActor private static var active=Set<String>()
+}

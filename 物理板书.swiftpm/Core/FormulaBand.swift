@@ -5,6 +5,8 @@ import Foundation
 struct FormulaBand: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable, CaseIterable {
         case math, integral, integralSign, differential, partial, chemistry, reaction, isotope, decay
+        case fraction, radical, vector, overline, derivative, secondDerivative
+        case summation, limit, dot, doubleDot, condition
     }
     enum Variable: String, Codable, Sendable, CaseIterable {
         case x, t, custom
@@ -51,6 +53,19 @@ struct FormulaBand: Codable, Equatable, Sendable {
             return side + [.arrow] + side
         case .isotope: return [.numbers, .element]
         case .decay: return [.numbers, .element, .arrow, .numbers, .element, .plus, .numbers, .element]
+        // A distinct first role prevents a run from consuming a second
+        // adjacent template, even after the page is restored or moved.
+        case .fraction: return [.fraction] + Array(repeating: .fractionPart, count: count-1)
+        case .radical: return [.radical] + Array(repeating: .radicand, count: count-1)
+        case .overline: return [.overline] + Array(repeating: .overlinePart, count: count-1)
+        case .vector: return [.vector]
+        case .derivative: return [.derivative]
+        case .secondDerivative: return [.secondDerivative]
+        case .summation: return [.summation]
+        case .limit: return [.limit]
+        case .dot: return [.dot]
+        case .doubleDot: return [.doubleDot]
+        case .condition: return [.condition]
         }
     }
     func contains(_ a: CellAddress) -> Bool {
@@ -78,16 +93,48 @@ struct FormulaBand: Codable, Equatable, Sendable {
 
 enum FormulaRole: String, Codable, Sendable {
     case math, integral, differential, partial, x, t, variable, chemical, numbers, element, arrow, plus
+    case fraction, fractionPart, radical, radicand, vector, overline, overlinePart
+    case derivative, secondDerivative, summation, limit, dot, doubleDot, condition
 
+    var structure: FormulaRole? {
+        switch self {
+        case .fractionPart: return .fraction
+        case .radicand: return .radical
+        case .overlinePart: return .overline
+        case .fraction, .radical, .vector, .overline, .derivative, .secondDerivative,
+             .summation, .limit, .dot, .doubleDot, .condition: return self
+        default: return nil
+        }
+    }
+    var splitHalves: Bool {
+        self == .fraction || self == .fractionPart || self == .derivative || self == .secondDerivative
+    }
     var scripts: Bool { self == .integral || self == .math || self == .chemical }
     var slots: [CellSlot] {
-        if self == .numbers { return [.upper, .lower] }
+        if self == .numbers || splitHalves { return [.upper, .lower] }
+        if self == .summation { return [.upper, .base, .lower] }
+        if self == .limit { return [.base, .lower] }
+        if self == .condition { return [.upper, .base] }
         return scripts ? [.base, .upper, .lower] : [.base]
     }
     // All outlines, placeholder text and typeset boxes share paper coordinates.
     func unit(_ slot: CellSlot) -> CGRect {
-        if self == .numbers, slot.isScript {
+        if (self == .numbers || splitHalves), slot.isScript {
             return CGRect(x: 0.055, y: slot == .upper ? 0.053 : 0.537, width: 0.89, height: 0.41)
+        }
+        switch self {
+        case .summation:
+            if slot == .base { return CGRect(x:0.22,y:0.334,width:0.56,height:0.332) }
+            return CGRect(x:0.05,y:slot == .upper ? 0.036:0.723,width:0.9,height:0.241)
+        case .limit:
+            return CGRect(x:slot == .base ? 0.035:0.587,y:0.456,width:0.378,height:0.48)
+        case .condition:
+            return CGRect(x:0.045,y:slot == .upper ? 0.05:0.566,width:0.91,height:0.383)
+        case .radical:
+            return CGRect(x:0.26,y:0.238,width:0.676,height:0.632)
+        case .radicand, .vector, .overline, .overlinePart, .dot, .doubleDot:
+            return CGRect(x:0.08,y:0.265,width:0.84,height:0.608)
+        default:break
         }
         if scripts {
             if slot.isScript {
@@ -108,6 +155,10 @@ enum FormulaRole: String, Codable, Sendable {
     }
     func hint(_ slot: CellSlot) -> String? {
         if self == .numbers { return slot == .upper ? "A" : "Z" }
+        if self == .derivative || self == .secondDerivative {return slot == .upper ? "y":"x"}
+        if self == .limit {return slot == .base ? "x":"0"}
+        if self == .condition {return slot == .upper ? "加热":"→"}
+        if self == .summation {return slot == .base ? "∑":slot == .upper ? "n":"i=1"}
         guard slot == .base else { return nil }
         switch self {
         case .integral: return "∫"
@@ -118,6 +169,31 @@ enum FormulaRole: String, Codable, Sendable {
         case .arrow: return "→"
         case .plus: return "+"
         default: return nil
+        }
+    }
+
+    /// Display-only strokes are shared by the picker preview and paper.
+    /// All coordinates are fractional cell positions, independent of zoom.
+    var guideLines: [[CGPoint]] {
+        func p(_ x:CGFloat,_ y:CGFloat)->CGPoint { CGPoint(x:x,y:y) }
+        if splitHalves {return [[p(0.014,0.5),p(0.986,0.5)]]}
+        switch self {
+        case .radical:
+            return [[p(0.035,0.55),p(0.09,0.50),p(0.16,0.81),p(0.24,0.161),p(1,0.161)]]
+        case .radicand: return [[p(0,0.161),p(1,0.161)]]
+        case .overline, .overlinePart: return [[p(0,0.175),p(1,0.175)]]
+        case .vector:
+            return [[p(0.19,0.168),p(0.81,0.168)],[p(0.693,0.092),p(0.81,0.168),p(0.693,0.244)]]
+        case .limit:
+            return [[p(0.427,0.696),p(0.573,0.696)],[p(0.523,0.655),p(0.573,0.696),p(0.523,0.737)]]
+        default: return []
+        }
+    }
+    var accent: (text:String,frame:CGRect)? {
+        switch self {
+        case .dot,.doubleDot: return (self == .dot ? "•":"••",CGRect(x:0.2,y:0.05,width:0.6,height:0.22))
+        case .limit: return ("lim",CGRect(x:0.08,y:0.019,width:0.84,height:0.386))
+        default:return nil
         }
     }
 }

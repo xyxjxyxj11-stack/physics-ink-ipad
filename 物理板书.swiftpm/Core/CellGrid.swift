@@ -182,7 +182,26 @@ struct CellGrid:Sendable {
             add(.upper,Box(left,q.t,q.r,half))
             add(.lower,Box(left,half,q.r,q.b))
         }
-        if role == .numbers {indices(q.l)}
+        if role == .numbers || role.splitHalves {indices(q.l)}
+        else if role == .condition {
+            guard page.inkBox(Box(q.l,q.cy-1,q.r,q.cy+1),below:cutoff)==nil else {return []}
+            add(.upper,Box(q.l,q.t,q.r,q.cy))
+            add(.base,Box(q.l,q.cy,q.r,q.b))
+        } else if role == .limit {
+            // The printed lim and arrow are guides only. Two handwritten
+            // operands occupy the lower lane, ordered variable then target.
+            let y=q.t+q.height*37/100
+            guard tile.ink.t>=y,page.inkBox(Box(q.cx-1,y,q.cx+1,q.b),below:cutoff)==nil else {return []}
+            add(.base,Box(q.l,y,q.cx,q.b))
+            add(.lower,Box(q.cx,y,q.r,q.b))
+        } else if role == .summation {
+            let top=q.t+q.height*3/10,bottom=q.t+q.height*7/10
+            guard page.inkBox(Box(q.l,top-1,q.r,top+1),below:cutoff)==nil,
+                  page.inkBox(Box(q.l,bottom-1,q.r,bottom+1),below:cutoff)==nil else {return []}
+            add(.base,Box(q.l,top,q.r,bottom))
+            add(.upper,Box(q.l,q.t,q.r,top))
+            add(.lower,Box(q.l,bottom,q.r,q.b))
+        }
         else if role.scripts {
             let center=q.l+q.width*62/100
             let tolerance=max(1,q.width/16)
@@ -261,6 +280,8 @@ extension InkPage {
     }
     static func transcription(_ row:[Fragment])->String {
         var line="",formula="",prev:Fragment?
+        var groups=StructuredNotation.groups(row).makeIterator()
+        var pending=groups.next(),next=0
         func append(_ part:String,spaced:Bool) {
             if !line.isEmpty && spaced {line+=" "}
             line+=part
@@ -268,19 +289,28 @@ extension InkPage {
         func finishFormula(){
             if !formula.isEmpty {append("$"+formula+"$",spaced:true);formula=""}
         }
-        for v in row where v.kind != .ink {
+        for (i,v) in row.enumerated() where i>=next && v.kind != .ink {
+            let group=pending?.items.first?.id==v.id ? pending:nil
+            if let group {
+                next=i+group.items.count
+                pending=groups.next()
+            }
             let last=prev?.cell,here=v.cell
             let together:Bool
             if let last,let here {together=here.at.row==last.at.row && here.at.col<=last.at.col+1}
             else {together=false}
             if v.kind == .formula,let here {
                 if !together {finishFormula()}
-                if here.slot.isScript {
+                // A lone numerator or limit target is an operand, not a
+                // floating exponent. Keep it legible while awaiting its mate.
+                let script=v.role?.structure==nil || (v.role == .summation && last?.at==here.at)
+                if group==nil && here.slot.isScript && script {
                     if prev?.cell?.at != here.at {formula+="{}"}
                     formula+=(here.slot == .lower ? "_{":"^{")+v.latex+"}"
                 } else {
-                    if formula.hasRx(#"\\[A-Za-z]+$"#) && v.latex.first?.isLetter==true {formula+=" "}
-                    formula+=v.latex
+                    let token=group?.latex ?? v.latex
+                    if formula.hasRx(#"\\[A-Za-z]+$"#) && token.first?.isLetter==true {formula+=" "}
+                    formula+=token
                 }
             } else {
                 finishFormula()
@@ -288,7 +318,7 @@ extension InkPage {
                     (together || (prev?.text.hasHan==true && v.text.hasHan && here==nil))
                 append(v.copied,spaced:!contiguous)
             }
-            prev=v
+            prev=group?.items.last ?? v
         }
         finishFormula()
         return line

@@ -210,7 +210,7 @@ private struct LicensesView:View {
         List {
             Text("公式参考 Pearson Edexcel IAL Physics 2018 Issue 3 和 WPH15/01 公式表。题名及检索词独立整理。其他课程与课堂延伸另列。本应用与考试局无隶属关系。")
             Text("文字识别采用 PP-OCRv6，公式识别采用 PP-FormulaNet Plus-S，均以 Core ML 运行。KaTeX 排版程序使用 MIT 许可。")
-            Text("志莽行、12 款英文字体和 KaTeX 数学字体均随附 SIL 开放字体许可 1.1。个人导入的字体与原始 PDF 中的字体适用各自许可。分享前请确认使用范围。")
+            Text("4 款中文字体、12 款英文字体和 KaTeX 数学字体均随附 SIL 开放字体许可 1.1。个人导入的字体与原始 PDF 中的字体适用各自许可。分享前请确认使用范围。")
             ForEach(notices,id:\.self){ item in
                 NavigationLink {
                     ScrollView {
@@ -222,7 +222,7 @@ private struct LicensesView:View {
         }.navigationTitle("离线资源与许可")
     }
     private var notices:[String] {
-        ["Licenses/ZhiMangXing-OFL.txt","Licenses/KaTeX-Fonts-OFL.txt","Licenses/KaTeX-LICENSE.txt"] +
-        NoteFace.licenses.map{"Licenses/"+$0} + ["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt"]
+        ["Licenses/KaTeX-Fonts-OFL.txt","Licenses/KaTeX-LICENSE.txt"] +
+        (HanFace.licenses+NoteFace.licenses).map{"Licenses/"+$0} + ["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt"]
     }
 }

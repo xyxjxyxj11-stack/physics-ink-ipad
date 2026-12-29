@@ -32,8 +32,11 @@ struct InkSwatch:Identifiable,Hashable {
     override class var layerClass: AnyClass { CAShapeLayer.self }
     private var lines: CAShapeLayer { layer as! CAShapeLayer }
     private let scripts = CAShapeLayer()
+    private let reference = CAShapeLayer()
+    private var lastReference:CellMode?
     private let outlines = CAShapeLayer()
     private let boxes = CAShapeLayer()
+    private let notation = CAShapeLayer()
     private var labels = [UILabel]()
     private var lastBands = [FormulaBand]()
     private var lastScripts = false
@@ -56,6 +59,10 @@ struct InkSwatch:Identifiable,Hashable {
         scripts.strokeColor = UIColor(red: 0.31, green: 0.42, blue: 0.53, alpha: 0.12).cgColor
         scripts.isHidden = true
         lines.addSublayer(scripts)
+        reference.fillColor=nil
+        reference.strokeColor=UIColor(red:0.17,green:0.46,blue:0.46,alpha:0.16).cgColor
+        reference.lineWidth=0.55
+        lines.addSublayer(reference)
         let teal = UIColor(red: 0.04, green: 0.37, blue: 0.35, alpha: 1)
         outlines.fillColor = teal.withAlphaComponent(0.043).cgColor
         outlines.strokeColor = teal.withAlphaComponent(0.33).cgColor
@@ -63,16 +70,23 @@ struct InkSwatch:Identifiable,Hashable {
         boxes.fillColor = UIColor.white.withAlphaComponent(0.56).cgColor
         boxes.strokeColor = teal.withAlphaComponent(0.31).cgColor
         boxes.lineWidth = 0.65
+        notation.fillColor = nil
+        notation.strokeColor = teal.withAlphaComponent(0.36).cgColor
+        notation.lineWidth = 0.86
+        notation.lineCap = .round
+        notation.lineJoin = .round
         lines.addSublayer(outlines)
         lines.addSublayer(boxes)
+        lines.addSublayer(notation)
     }
     required init?(coder: NSCoder) { nil }
-    func display(step: CGFloat, visible: Bool, showScripts: Bool, bands: [FormulaBand], drawing: PKDrawing) {
+    func display(step:CGFloat,visible:Bool,showScripts:Bool,bands:[FormulaBand],drawing:PKDrawing,ruling:CellMode?=nil) {
         isHidden = !visible
         scripts.isHidden = !visible || !showScripts
         let size = bounds.size
         guard visible, step > 0, size.width > 0, size.height > 0,
-              lastStep != step || lastSize != size || showScripts != lastScripts || bands != lastBands else { return }
+              lastStep != step || lastSize != size || showScripts != lastScripts || bands != lastBands || ruling != lastReference else {return}
+        lastReference=ruling
         lastBands = bands
         lastScripts = showScripts
         lastSize = size
@@ -96,6 +110,26 @@ struct InkSwatch:Identifiable,Hashable {
         // Local formula guides replace the page's global corner marks.
         let grid = CellGrid(size: size, step: step, bands: bands)
         let zoom = CGAffineTransform(scaleX: step, y: step)
+        let guides=CGMutablePath()
+        if (ruling == .chinese || ruling == .english) && !showScripts {
+            let yFractions:[CGFloat] = ruling == .english ? [0.18,0.42,0.735,0.895]:[0.5]
+            // All guide geometry lives below PencilKit. No guide pixels are
+            // present in the recognition snapshot, original ink or PDF.
+            for row in 0..<rows {
+                for col in 0..<columns where grid.role(.init(row:row,col:col))==nil {
+                    let x=CGFloat(col)*step,y=CGFloat(row)*step
+                    let gap=ruling == .english ? 0.04*step:0
+                    for offset in yFractions {
+                        guides.move(to:CGPoint(x:x+gap,y:y+step*offset))
+                        guides.addLine(to:CGPoint(x:x+step-gap,y:y+step*offset))
+                    }
+                    if ruling == .chinese {
+                        guides.move(to:CGPoint(x:x+step/2,y:y))
+                        guides.addLine(to:CGPoint(x:x+step/2,y:y+step))
+                    }
+                }
+            }
+        }
         let corners = CGMutablePath()
         if showScripts {
             for row in 0..<rows {
@@ -109,36 +143,56 @@ struct InkSwatch:Identifiable,Hashable {
         }
         for label in labels { label.removeFromSuperview() }
         labels.removeAll(keepingCapacity: true)
-        let strips = CGMutablePath(), details = CGMutablePath()
+        let strips = CGMutablePath(), details = CGMutablePath(), marks = CGMutablePath()
+        func hint(_ text:String,_ frame:CGRect,_ scale:CGFloat,variable:Bool=false) {
+            let label = UILabel(frame: frame)
+            label.isAccessibilityElement = false
+            label.text = text
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.43
+            let pointSize = frame.height * scale
+            label.font = variable ? UIFont(name:Assets.latinPostScript,size:pointSize) ?? .italicSystemFont(ofSize:pointSize) :
+                .systemFont(ofSize:pointSize)
+            label.textColor = UIColor(red: 0.02, green: 0.32, blue: 0.30, alpha: 0.32)
+            addSubview(label)
+            labels.append(label)
+        }
         for band in bands {
             let x = CGFloat(band.start.col), y = CGFloat(band.start.row), roles = band.roles
             let zone = CGRect(x: x, y: y, width: CGFloat(roles.count), height: 1).applying(zoom)
             strips.addRoundedRect(in: zone.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 3, cornerHeight: 3)
             for (offset, role) in roles.enumerated() {
+                let dx=x+CGFloat(offset)
+                for line in role.guideLines {
+                    func point(_ p:CGPoint)->CGPoint { CGPoint(x:(dx+p.x)*step,y:(y+p.y)*step) }
+                    guard let start=line.first else {continue}
+                    marks.move(to:point(start))
+                    for p in line.dropFirst() {marks.addLine(to:point(p))}
+                }
+                if let accent=role.accent {
+                    hint(accent.text,accent.frame.offsetBy(dx:dx,dy:y).applying(zoom),0.85)
+                }
                 for slot in role.slots {
-                    let area = role.unit(slot).offsetBy(dx: x + CGFloat(offset), dy: y).applying(zoom)
-                    if slot.isScript { details.addRect(area) }
+                    let area = role.unit(slot).offsetBy(dx:dx,dy:y).applying(zoom)
+                    if slot.isScript || role == .limit { details.addRect(area) }
                     guard let text = role.hint(slot) else { continue }
-                    let label = UILabel(frame: area)
-                    label.isAccessibilityElement = false
-                    label.text = text
-                    label.textAlignment = .center
-                    let pointSize = area.height * (slot.isScript ? 0.65 : 0.84)
                     let variable = role == .numbers || role == .x || role == .t
-                    label.font = variable ? UIFont(name:Assets.latinPostScript,size:pointSize) ?? .italicSystemFont(ofSize:pointSize) :
-                        .systemFont(ofSize:pointSize)
-                    label.textColor = UIColor(red: 0.02, green: 0.32, blue: 0.30, alpha: 0.32)
-                    addSubview(label)
-                    labels.append(label)
+                    hint(text,area,slot.isScript ? 0.65:0.84,variable:variable)
                 }
             }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        reference.frame=bounds
+        reference.lineDashPattern=ruling == .chinese ? [2,2]:nil
+        reference.path=guides.isEmpty ? nil:guides
         outlines.frame = bounds
         outlines.path = strips
         boxes.frame = bounds
         boxes.path = details
+        notation.frame = bounds
+        notation.path = marks
         scripts.frame = bounds
         scripts.path = showScripts ? corners : nil
         lines.path = path
@@ -334,6 +388,9 @@ struct PaperDocument: Sendable, Equatable {
     var canChangeGrid: Bool { !hasInk && bands.isEmpty && placement == nil }
     var recognitionGrid: CellGrid { CellGrid(size: size, step: gridStep, bands: bands) }
     private lazy var select = UITapGestureRecognizer(target: self, action: #selector(tappedPaper(_:)))
+    var ruling:CellMode? {
+        didSet {if oldValue != ruling {drawGuides()}}
+    }
     var showsScriptGuides: Bool = false {
         didSet { if showsScriptGuides != oldValue { drawGuides() } }
     }
@@ -571,7 +628,7 @@ struct PaperDocument: Sendable, Equatable {
     }
     private func drawGuides() {
         scroll.guides.display(step: gridStep, visible: placement != nil || (usesGrid && gridVisible),
-                              showScripts: showsScriptGuides, bands: bands.filter{!$0.isRetainedSign}, drawing: drawing)
+                              showScripts: showsScriptGuides, bands: bands.filter{!$0.isRetainedSign}, drawing: drawing,ruling:ruling)
     }
     private func applyGrid(_ settings: GridSettings) {
         if settings.step != gridStep { gridStep = settings.step }
@@ -1258,7 +1315,7 @@ struct PaperDocument: Sendable, Equatable {
         printCells.removeAll()
         tileWindow = .null
     }
-    private func useTiles(_ items:[Fragment])->Bool {
+    private func useTiles(_ items:[Fragment],groups:[PrintSpan]=[])->Bool {
         guard usesGrid else {return false}
         var grouped=[CellAddress:[Fragment]]()
         let cols=Int(size.width/gridStep),rows=Int(size.height/gridStep)
@@ -1267,6 +1324,25 @@ struct PaperDocument: Sendable, Equatable {
             guard let at=item.cell?.at,(0..<cols).contains(at.col),(0..<rows).contains(at.row),
                   cellRect(at).contains(item.frame.applying(zoom)) else {return false}
             grouped[at,default:[]].append(item)
+        }
+        // A typeset group can span several cells. Its value and entire
+        // footprint participate in each tile's key, including an empty middle
+        // square underneath a long fraction bar.
+        for group in groups {
+            let area=group.frame.applying(zoom)
+            guard !area.isEmpty,rect.contains(area) else {return false}
+            let x0=max(0,Int(floor(area.minX/gridStep)))
+            let y0=max(0,Int(floor(area.minY/gridStep)))
+            let x1=min(cols,Int(ceil(area.maxX/gridStep)))
+            let y1=min(rows,Int(ceil(area.maxY/gridStep)))
+            guard x0<x1,y0<y1 else {return false}
+            var key=group.leader
+            key.kind=group.math ? .formula:.text
+            key.latex=group.math ? group.value:""
+            key.text=group.math ? "":group.value
+            key.frame=group.frame
+            key.source=Data()
+            for row in y0..<y1 {for col in x0..<x1 {grouped[.init(row:row,col:col),default:[]].append(key)}}
         }
         // A cell is a complete compositing group (base plus either script).
         // Retaining the native views avoids moving or flickering other cells.
@@ -1330,10 +1406,11 @@ struct PaperDocument: Sendable, Equatable {
            Self.matches(page, size: size) {
             let changed=result.pdf != overlayBytes
             overlay = page
-            if changed, !useTiles(result.items) {
+            if changed, !useTiles(result.items,groups:result.composites) {
                 clearTiles()
                 let zoom = CGAffineTransform(scaleX: size.width, y: size.height)
-                let occupied = result.items.reduce(CGRect.null) { $0.union($1.frame) }.applying(zoom)
+                let range = result.items.reduce(CGRect.null) { $0.union($1.frame) }
+                let occupied=result.composites.reduce(range){$0.union($1.frame)}.applying(zoom)
                 let crop = occupied.insetBy(dx:-4,dy:-4).integral.intersection(rect)
                 let bounds = crop.isEmpty ? rect:crop
                 scroll.printImage.frame = bounds

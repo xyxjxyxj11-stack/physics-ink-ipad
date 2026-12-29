@@ -298,7 +298,9 @@ struct GridReader {
                     let symbolMode=sample.slot == .base && (contextual == .auto || (replacingBase && contextual != .greek))
                     let type:CellMode=script || symbolMode ? .physics:contextual
                     let answer:Answer?
-                    let tall=b.height*100>=tile.box.height*58
+                    // A capital in a numerator or denominator occupies
+                    // about half as much page height as a full-cell letter.
+                    let tall=b.height*100>=tile.box.height*(role?.splitHalves == true ? 32:58)
                     if let role {answer=try scientific(crop,role:role,slot:sample.slot,mode:type,tall:tall)}
                     else if let hint {answer=(.text,hint,"")}
                     else {answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)}

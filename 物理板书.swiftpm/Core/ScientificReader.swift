@@ -7,6 +7,8 @@ extension GridReader {
     func scientific(_ ink:Gray,role:FormulaRole,slot:CellSlot,mode:CellMode,tall:Bool) throws -> Answer? {
         guard role.slots.contains(slot),let box=ink.inkBox(below:role == .numbers ? 235:185) else {return nil}
         if slot == .base,let literal=ScientificReader.fixed(role) {return (.formula,literal,"")}
+        if let structure=role.structure,[.fraction,.radical,.overline].contains(structure),
+           let op=Self.operatorSign(ink,box) {return (.formula,op,"")}
         // Contrast-stretch faint pencil only. Normalizing a solid minus
         // would invert the dark rectangle into a white centre and black rim.
         let faint=role == .numbers && ink.inkBox(below:185)==nil
@@ -25,6 +27,23 @@ extension GridReader {
             return reader.recheckedElement(try words.read(source.crop(box,margin:1)))
         case .variable:
             return reader.variable(tall:tall)
+        case .condition:
+            return reader.condition()
+        case .derivative,.secondDerivative:
+            return reader.variable(tall:tall)
+        case .limit:
+            if slot == .base {return reader.variable(tall:false)}
+            if let limit=reader.limit() {return limit}
+            return Self.choose(ink,ocr:text,math:formula,mode:.physics,script:true)
+        case .summation:
+            if let bound=reader.sumBound() {return bound}
+            return Self.choose(ink,ocr:text,math:formula,mode:.physics,script:true)
+        case .fraction,.fractionPart,.radical,.radicand,.vector,.overline,.overlinePart,.dot,.doubleDot:
+            if role.splitHalves,let sign=reader.sign() {return (.formula,sign,"")}
+            if let letter=reader.coordinate(tall:tall) {return letter}
+            if role.splitHalves,let letter=reader.compactLatin(tall:tall) {return letter}
+            if let limit=reader.limit() {return limit}
+            return Self.choose(ink,ocr:text,math:formula,mode:.physics,script:slot.isScript,tall:tall)
         case .integral,.math:
             if slot.isScript,let limit=reader.limit() {return limit}
             if !slot.isScript && mode != .greek,let letter=reader.coordinate(tall:tall) {return letter}
@@ -48,6 +67,8 @@ private struct ScientificReader {
         case .x:return "x"
         case .t:return "t"
         case .arrow:return #"\to"#
+        case .condition:return #"\to"#
+        case .summation:return #"\sum"#
         case .plus:return "+"
         default:return nil
         }
@@ -66,7 +87,7 @@ private struct ScientificReader {
             .replacingOccurrences(of:"—",with:"-")
         return s.replacingRx(#"^\\(?:mathrm|mathsf|mathit|mathbf|mathcal|text|operatorname)\{([a-zA-Z0-9+-]{1,5})\}$"#,"$1")
     }
-    private func sign()->String? {
+    func sign()->String? {
         if GridReader.operatorSign(ink,box)=="+" {return "+"}
         // The centre line of three adjacent digits may span the width of a
         // dash. Require a single unbroken stroke, not its bounding rectangle.
@@ -151,6 +172,34 @@ private struct ScientificReader {
         }
         return nil
     }
+    func sumBound()->Answer? {
+        if let result=limit() {return result}
+        let t=token(ocr.value),m=token(math.value)
+        // The lower lane can hold a compact assignment such as i=1. A
+        // solitary number stays a number: never invent an index or start.
+        let pattern=#"^[a-zA-Z]=(?:[a-zA-Z]|[+-]?[0-9]{1,3})$"#
+        if t.hasRx(pattern),ocr.score>=0.62 {return (.formula,t,t==m ? "":"核对求和范围")}
+        if m.hasRx(pattern),math.score>=0.74 {return (.formula,m,"核对求和范围")}
+        return nil
+    }
+    func condition()->Answer? {
+        let t=token(ocr.value),m=token(math.value)
+        if t.hasRx(#"^[\u3400-\u9FFF]{1,5}$"#),ocr.score>=0.55 {
+            return (.formula,#"\text{\#(t)}"#,ocr.score>0.83 ? "":"核对反应条件")
+        }
+        if (["Δ","∆","△"].contains(t) && ocr.score>=0.55) ||
+            ([#"\Delta"#,#"\triangle"#].contains(m) && math.score>=0.78) {
+            return (.formula,#"\Delta"#,"")
+        }
+        if t.hasRx(#"^[A-Za-z][A-Za-z0-9]{0,6}$"#),ocr.score>=0.69 {
+            return (.formula,#"\mathrm{\#(t)}"#,t==m ? "":"核对反应条件")
+        }
+        if t.hasRx(#"^[0-9]{1,4}(?:°C|℃|K)$"#),ocr.score>=0.69 {
+            let value=t.replacingOccurrences(of:"℃",with:"°C")
+            return (.formula,#"\text{\#(value)}"#,"核对反应温度")
+        }
+        return nil
+    }
     func coordinate(tall:Bool)->Answer? {
         let t=token(ocr.value),m=token(math.value)
         if ["X","Y","Z"].contains(t),!tall,ocr.score>0.45,
@@ -166,6 +215,15 @@ private struct ScientificReader {
             return (.formula,t.lowercased(),"核对变量大小写")
         }
         return nil
+    }
+    func compactLatin(tall:Bool)->Answer? {
+        // These shapes differ primarily in their x-height. Use this cue
+        // only when both sequence readers agree on the letter itself.
+        let t=token(ocr.value),m=token(math.value)
+        let outline=m == #"\complement"# ? "C":m.uppercased()
+        guard !tall,["C","S","U","V","W"].contains(t),t==outline,
+              ocr.score>0.65,math.score>0.6 else {return nil}
+        return (.formula,t.lowercased(),"核对半格字母大小写")
     }
     func variable(tall:Bool)->Answer? {
         if let v=coordinate(tall:tall) {return v}

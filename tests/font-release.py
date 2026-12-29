@@ -23,7 +23,7 @@ class FontReleaseTests(unittest.TestCase):
         self.ttf = self.web/'LibreBaskerville-Italic.ttf'
 
     def test_original_files(self):
-        self.assertEqual(audit(self.root), (33, 14))
+        self.assertEqual(audit(self.root), (36, 17))
 
     def test_unlisted_copy_outside_assets(self):
         shutil.copyfile(self.ttf, self.root/'AppFont.ttf')

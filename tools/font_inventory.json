@@ -203,6 +203,21 @@
       "source": "https://registry.npmjs.org/katex/-/katex-0.19.4.tgz#package/dist/fonts/KaTeX_Typewriter-Regular.woff2",
       "sha256": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b",
       "license": "KaTeX-Fonts-OFL.txt"
+    },
+    "Web/LongCang-Regular.ttf": {
+      "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/longcang/LongCang-Regular.ttf",
+      "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc",
+      "license": "LongCang-OFL.txt"
+    },
+    "Web/MaShanZheng-Regular.ttf": {
+      "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/mashanzheng/MaShanZheng-Regular.ttf",
+      "sha256": "6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb",
+      "license": "MaShanZheng-OFL.txt"
+    },
+    "Web/LiuJianMaoCao-Regular.ttf": {
+      "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/liujianmaocao/LiuJianMaoCao-Regular.ttf",
+      "sha256": "cab396b91a5b7c0b4005a35891180d06e6751f5ac261fe680aec65c1ae209033",
+      "license": "LiuJianMaoCao-OFL.txt"
     }
   },
   "notices": {
@@ -262,6 +277,18 @@
       "source": "https://registry.npmjs.org/katex/-/katex-0.19.4.tgz#package/dist/fonts",
       "description": "Original SFNT name 13 notices for all 12 families plus the complete SIL OFL 1.1.",
       "sha256": "f1167b2c5558664342dd196159d4b9434fe46ffc8e507894d6a4f18fa403cb34"
+    },
+    "LongCang-OFL.txt": {
+      "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/longcang/OFL.txt",
+      "sha256": "603546b7219a94bb59bf8294458194a5010119486354092b66a09a3fd61aeacc"
+    },
+    "MaShanZheng-OFL.txt": {
+      "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/mashanzheng/OFL.txt",
+      "sha256": "d7bdb1cee215b689e23c2f95672a6084c790542170648267a55114103d756a08"
+    },
+    "LiuJianMaoCao-OFL.txt": {
+      "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/liujianmaocao/OFL.txt",
+      "sha256": "ff56684b0212481e7c3886c26d5a655de9b211c8119e5ccc756138a97b066acc"
     }
   }
 }

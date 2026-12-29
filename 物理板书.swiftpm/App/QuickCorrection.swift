@@ -15,7 +15,7 @@ struct QuickCorrection:View {
     var body:some View {
         GeometryReader { bounds in
             let choices=QuickChoice.suggestions(for:chosen,among:model.page.parts,grid:model.paper.recognitionGrid)
-            let anchor=projected ?? model.paper.editorAnchor(for:chosen.frame)
+            let anchor=projected ?? model.paper.editorAnchor(for:model.visualFrame(chosen))
             let proposed=CGFloat(choices.count*46+112)
             let width=min(max(1,bounds.size.width-14),proposed)
             let x=min(bounds.size.width-7-width/2,max(7+width/2,anchor.midX))
@@ -69,7 +69,7 @@ struct QuickCorrection:View {
                 // split width. Reproject after that layout pass.
                 await Task.yield()
                 guard !Task.isCancelled else {return}
-                projected=model.paper.editorAnchor(for:chosen.frame)
+                projected=model.paper.editorAnchor(for:model.visualFrame(chosen))
             }
         }.accessibilityAction(.escape){model.quickEdit=nil}
     }

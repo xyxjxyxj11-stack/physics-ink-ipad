@@ -179,6 +179,7 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             try bytes.write(to:dir.appendingPathComponent("choices-"+name+".png"))
             menu.willMove(toParent:nil);menu.view.removeFromSuperview();menu.removeFromParent()
         }
+        try await options(NavigationStack{ChineseChoices(model:model)},"chinese",width:490,height:688)
         try await options(RecentTypefaces(model:model),"recent",width:350,height:593)
         for kind in [FormulaBand.Kind.integral,.decay] {
             try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),

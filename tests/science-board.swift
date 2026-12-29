@@ -721,6 +721,37 @@ private extension Gray {
             styles.insert(Data(gray.crop(Box(28,50,500,132),margin:0).pixels))
         }
         expect(styles.count==12,"12 distinct Latin runs on exported pages")
+        var hanSamples=Set<Data>(),stable:[UInt8]?
+        let sentence="初速度与动量守恒"
+        let hanRow=[item(sentence,36,940,y:82,h:78)]
+        let cells=sentence.enumerated().map{item(String($1),42+80*$0,75,col:$0,y:216,h:75)}
+        let scientific=[item("Initial velocity",40,470,y:375,h:75),item("v_{0}^{2}",663,132,math:true,y:375,h:75)]
+        let hand=InkPage(rows:[hanRow,cells,scientific])
+        HanFace.preparePreviews()
+        renderer.english = .standard
+        for face in HanFace.all {
+            renderer.selectChinese(face)
+            expect(UIFont(name:face.id,size:32) != nil && renderer.fontLabel==face.title,face.id+" Chinese preview")
+            let out=try await renderer.render(hand,size:size)
+            let printLayer=try page(out.pdf)
+            expect(out.failed.isEmpty && out.items==hand.parts && PDFSheet.canEmbed(printLayer,personal:out.personalTypeface),face.id+" approved and complete")
+            paper.invalidatePrintCache()
+            paper.show(out,raw:false)
+            let bytes=try paper.exportPDF()
+            try bytes.write(to:root.appendingPathComponent("han-"+face.code+".pdf"))
+            guard let proof=PDFSheet.proof(try page(bytes),width:1194,height:834) else {throw InkError.problem("No Chinese export")}
+            let latin=proof.crop(Box(15,353,850,480)).pixels
+            let hanPixels=Data(proof.crop(Box(25,60,990,180)).pixels)
+            expect(hanPixels.contains(where:{$0<160}) && cells.allSatisfy({proof.ink(in:$0.frame)>44}),
+                   face.id+" all Chinese glyphs are visible")
+            hanSamples.insert(hanPixels)
+            if stable==nil {stable=latin}
+            expect(stable==latin && latin.contains(where:{$0<160}),face.id+" Latin and formula untouched")
+        }
+        expect(hanSamples.count==4,"four distinct Chinese rendering styles")
+        renderer.selectChinese(.standard)
+        session.chooseChinese(HanFace.all[1])
+        expect(BoardSession().renderer.chinese==HanFace.all[1],"Chinese selection is stored locally")
         session.chooseEnglish(NoteFace.all[2])
         expect(BoardSession().englishFace==NoteFace.all[2],"local preference restored on a new session")
         let flags:[UInt16]=[2,4,0x100,0x200,0x108,0x20,0xffff]
@@ -749,6 +780,14 @@ private extension Gray {
         try raster.write(to:root.appendingPathComponent("personal.pdf"))
         guard let probe=PDFSheet.proof(try page(raster),width:1194,height:834) else {throw InkError.problem("No raster")}
         expect(row.allSatisfy{probe.ink(in:$0.frame)>25},"raster export retains every region")
+        renderer.selectChinese(HanFace.all[2])
+        let fallback=try await renderer.render(hand,size:size)
+        expect(renderer.hasPersonalFont && !fallback.personalTypeface && fallback.failed.isEmpty,
+               "bundled face can be selected without losing the authorized copy")
+        renderer.selectChinese(nil)
+        let selected=try await renderer.render(hand,size:size)
+        let privatePage=try page(selected.pdf)
+        expect(selected.personalTypeface && !PDFSheet.canEmbed(privatePage,personal:true),"reselect personal font remains raster-only")
         try renderer.removePersonalFont()
         expect(!renderer.hasPersonalFont && !InkRenderer().hasPersonalFont && FileManager.default.fileExists(atPath:previous.path),
                "only the approved app copy removed")

@@ -5,6 +5,7 @@ struct Preferences:View {
     var importFont:(Bool)->Void
     @State private var confirmRights=false
     @State private var confirmRemove=false
+    @State private var confirmClear=false
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
@@ -25,7 +26,13 @@ struct Preferences:View {
                     Toggle("爱德思公式辅助校正",isOn:$model.assist)
                 } footer:{Text("随笔迹比对 IAL 公式与常用写法，帮助区分速度 v、电压 V 和下标。可能影响含义的改动会标记供核对。")}
                 Section {
-                    LabeledContent("中文行书",value:model.fontLabel)
+                    NavigationLink {
+                        ChineseChoices(model:model)
+                    } label:{
+                        LabeledContent("中文"){
+                            Text(model.fontLabel).foregroundStyle(Color.pine).lineLimit(1).minimumScaleFactor(0.74)
+                        }
+                    }
                     NavigationLink {
                         EnglishChoices(model:model)
                     } label:{
@@ -45,14 +52,23 @@ struct Preferences:View {
                             Text("请确认许可覆盖在本应用中加载字体、排版和导出文档。用于授课、公开分享或商业用途时，也需有相应授权。仅安装或购买字体并不能说明获准全部用途。")
                         }
                     if model.renderer.hasPersonalFont {
-                        Button("恢复内置志莽行"){confirmRemove=true}
+                        Button("移除个人字体并恢复志莽行"){confirmRemove=true}
                             .alert("移除应用中的字体副本？",isPresented:$confirmRemove){
                                 Button("恢复志莽行",role:.destructive){model.removePersonalFont()}
                                 Button("取消",role:.cancel){}
                             } message:{Text("保留你选取的原文件和所有笔迹。排版将使用默认行书。")}
                     }
                 } header:{Text("免费默认字体")}
-                footer:{Text("志莽行和 12 款英文字体均可免费离线使用。个人字体文件不会进入笔记备份，导出时会把使用个人字体的排版层转为图像。")}
+                footer:{Text("4 款中文和 12 款英文字体均可免费离线使用。个人字体文件不会进入笔记备份，导出时会把使用个人字体的排版层转为图像。")}
+                Section {
+                    Toggle("从我的改字中学习",isOn:$model.learnLocally)
+                    Button("清除字形记录（\(model.learnedCount)）",role:.destructive){confirmClear=true}
+                        .alert("清除本机字形记录？",isPresented:$confirmClear){
+                            Button("清除",role:.destructive){model.clearLearning()}
+                            Button("取消",role:.cancel){}
+                        } message:{Text("笔记、已改好的字和原笔迹都保留。")}
+                } header:{Text("个人字形")}
+                footer:{Text("同类易混字有至少三次一致的改字记录后，新笔迹才会参考你的写法，并标记供核对。仅在本机存少量笔形统计，不存原图或整词，不进备份。关闭后停止学习和使用记录。")}
                 Section("上课时使用"){
                     Text("每格只写一个字或主符号。右上放指数，右下放下标。擦掉最后一笔才会删除对应的字或角标。")
                     Text("点顶部方格按钮，勾选中文、英文、公式或 ∫。只开 ∫ 时点纸面放一个积分号格。完整积分、微分、化学式和核衰变在“模板”中。提示不会导出。")

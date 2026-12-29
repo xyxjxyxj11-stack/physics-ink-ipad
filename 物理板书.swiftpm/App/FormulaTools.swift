@@ -12,6 +12,17 @@ extension FormulaBand.Kind {
         case .reaction: return "反应式"
         case .isotope: return "核素"
         case .decay: return "核衰变"
+        case .fraction: return "分数"
+        case .radical: return "根号"
+        case .vector: return "向量"
+        case .overline: return "上横线"
+        case .derivative: return "一阶导"
+        case .secondDerivative: return "二阶导"
+        case .summation: return "求和"
+        case .limit: return "极限"
+        case .dot: return "单点"
+        case .doubleDot: return "双点"
+        case .condition: return "反应条件"
         }
     }
     var symbol: String {
@@ -24,6 +35,17 @@ extension FormulaBand.Kind {
         case .reaction: return "→"
         case .isotope: return "⁴₂He"
         case .decay: return "α"
+        case .fraction: return "a⁄b"
+        case .radical: return "√x"
+        case .vector: return "v⃗"
+        case .overline: return "x̅"
+        case .derivative: return "dy⁄dx"
+        case .secondDerivative: return "d²y⁄dx²"
+        case .summation: return "∑"
+        case .limit: return "lim"
+        case .dot: return "ẋ"
+        case .doubleDot: return "ẍ"
+        case .condition: return "⟶"
         }
     }
     var guidance: String {
@@ -36,12 +58,23 @@ extension FormulaBand.Kind {
         case .reaction: return "中格写 →。系数和加号各占一格，元素右下写原子数，右上写电荷。"
         case .isotope: return "左上写质量数 A，左下写原子序数 Z。右格写元素或粒子，如 He。"
         case .decay: return "左上写质量数，左下写原子序数，右格写元素或粒子。第 3 格写 →，第 6 格写 +。"
+        case .fraction: return "上半格写分子，下半格写分母。每个字母、数字或运算符占半格。两边都写好后，分数线随连续写入的格子延长。"
+        case .radical: return "在根号下每格写一个符号，横线会随连续写入的内容延长。不必另画根号。"
+        case .vector: return "在箭头下写一个变量，排版后保留向量箭头。"
+        case .overline: return "每格写一个符号，连续写入的内容共用一条上横线。"
+        case .derivative: return "上半格写函数，下半格写自变量。例如上写 y、下写 x，排成 dy/dx。"
+        case .secondDerivative: return "上半格写函数，下半格写自变量。例如上写 y、下写 x，排成 d²y/dx²。"
+        case .summation: return "中间写 ∑，上框写上限，下框写下限。下限可写 1 或 i=1。"
+        case .limit: return "在 lim 下方左框写变量，右框写趋近值。例如左写 x、右写 0，表示 x 趋近 0。"
+        case .dot: return "在提示点下写变量，排成带一点的时间导数。"
+        case .doubleDot: return "在提示点下写变量，排成带两点的时间导数。"
+        case .condition: return "下半格写反应箭头，上半格写条件，例如加热、Δ 或 Pt。"
         }
     }
     var hasVariable: Bool { self == .integral || self == .differential || self == .partial }
     var countLabel: String? {
         switch self {
-        case .math, .chemistry: return "格数"
+        case .math, .chemistry, .fraction, .radical, .overline: return "格数"
         case .integral: return "被积式格数"
         case .reaction: return "箭头每侧格数"
         default: return nil
@@ -50,11 +83,23 @@ extension FormulaBand.Kind {
     func capacity(columns: Int) -> Int {
         switch self {
         case .integral: return columns - 3
-        case .integralSign: return columns >= 1 ? 1 : 0
+        case .integralSign, .vector, .dot, .doubleDot, .derivative, .secondDerivative,
+             .summation, .limit, .condition: return columns >= 1 ? 1 : 0
         case .reaction: return (columns - 1) / 2
-        case .math, .chemistry: return columns
+        case .math, .chemistry, .fraction, .radical, .overline: return columns
         case .decay: return columns >= 8 ? 1 : 0
         default: return columns >= 2 ? 1 : 0
+        }
+    }
+}
+
+private enum FormulaCategory:String,CaseIterable {
+    case common="常用",calculus="微积分",chemistry="化学与核"
+    var choices:[FormulaBand.Kind] {
+        switch self {
+        case .common:return [.math,.fraction,.radical,.vector,.overline,.dot,.doubleDot]
+        case .calculus:return [.integral,.differential,.partial,.summation,.derivative,.secondDerivative,.limit]
+        case .chemistry:return [.chemistry,.reaction,.condition,.isotope,.decay]
         }
     }
 }
@@ -68,8 +113,18 @@ struct FormulaOptions: View {
     @Environment(\.dismiss) private var dismiss
 
     private var capacity: Int { kind.capacity(columns: paper.recognitionGrid.cols) }
+    private var category:FormulaCategory {
+        if kind == .integralSign {return .calculus}
+        return FormulaCategory.allCases.first{$0.choices.contains(kind)} ?? .common
+    }
     private var length: Int {
-        let initial = kind == .integral ? 1 : kind == .reaction ? 5 : 4
+        let initial:Int
+        switch kind {
+        case .integral,.overline:initial=1
+        case .fraction,.radical:initial=3
+        case .reaction:initial=5
+        default:initial=4
+        }
         return max(1, min(lengths[kind] ?? initial, capacity))
     }
     private var band: FormulaBand {
@@ -85,7 +140,8 @@ struct FormulaOptions: View {
             kind = item
         } label: {
             VStack(spacing: 1) {
-                Text(item.symbol).font(.system(size:23,design:.serif)).frame(height: 26)
+                Text(item.symbol).font(.system(size:23,design:.serif))
+                    .lineLimit(1).minimumScaleFactor(0.6).frame(height: 27)
                 Text(item.title).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
             }
             .frame(maxWidth: .infinity, minHeight: 56)
@@ -102,13 +158,13 @@ struct FormulaOptions: View {
                     Spacer()
                     Button("取消") { dismiss() }.frame(minHeight: 44)
                 }
-                VStack(spacing: 6) {
-                    HStack(spacing: 6) {
-                        choice(.math); choice(.integral); choice(.differential); choice(.partial)
-                    }
-                    HStack(spacing: 6) {
-                        choice(.chemistry); choice(.reaction); choice(.isotope); choice(.decay)
-                    }
+                Picker("公式类别",selection:Binding(get:{category},set:{ group in
+                    if let first=group.choices.first {kind=first}
+                })) {
+                    ForEach(FormulaCategory.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:6) {
+                    ForEach(category.choices,id:\.self) { item in choice(item) }
                 }
                 if kind.hasVariable {
                     let prefix = kind == .partial ? "∂" : "d"
@@ -166,14 +222,28 @@ private struct BandDiagram: View {
                     let role = roles[n]
                     ZStack(alignment: .topLeading) {
                         Color.pine.opacity(0.045)
+                        Path { path in
+                            for line in role.guideLines {
+                                guard let start=line.first else {continue}
+                                path.move(to:CGPoint(x:step*start.x,y:step*start.y))
+                                for point in line.dropFirst() {path.addLine(to:CGPoint(x:step*point.x,y:step*point.y))}
+                            }
+                        }.stroke(Color.pine.opacity(0.72),lineWidth:1.1)
+                        if let label=role.accent {
+                            Text(label.text).font(.system(size:step*label.frame.height*0.86,design:.serif))
+                                .foregroundStyle(Color.pine)
+                                .frame(width:step*label.frame.width,height:step*label.frame.height)
+                                .offset(x:step*label.frame.minX,y:step*label.frame.minY)
+                        }
                         ForEach(role.slots, id: \.self) { slot in
                             let box = role.unit(slot)
                             ZStack {
-                                if slot.isScript {
+                                if slot.isScript || role == .limit {
                                     Rectangle().fill(.white).overlay(Rectangle().stroke(Color.pine.opacity(0.42), lineWidth: 0.7))
                                 }
                                 if let value = role.hint(slot) {
                                     Text(value).font(.system(size:step * box.height * 0.82,design:.serif))
+                                        .lineLimit(1).minimumScaleFactor(0.42)
                                         .foregroundStyle(Color.pine)
                                 }
                             }.frame(width: step * box.width, height: step * box.height)

@@ -17,7 +17,8 @@ function makeSpan(txt,style) {
 // A large reference em improves precision of thin rules, scripts and nested
 // positions in WebKit. The resulting PDF retains real fonts and vector paths.
 let generation = 0;
-let operatorFonts, chineseFace;
+let operatorFonts;
+const chineseFaces=new Map();
 const englishFaces = new Map();
 // Bind measurements to the same document and FontFaceSet as the PDF.
 const measuringCanvas = document.createElement('canvas');
@@ -217,7 +218,7 @@ function fit(run,w,h) {
   const sizeLimit = run.role === 'element' ? h/99 : (run.slot ? h/75 : Infinity);
   let k = Math.min(horizontal,vertical,sizeLimit);
   let baseline;
-  if (!run.math && run.slot==='whole' && /^[A-Za-z]$/.test(run.value)) {
+  if (!run.math && (run.slot==='whole' || run.slot==='word') && /^[A-Za-z]+$/.test(run.value)) {
     // Keep the relative x-height of small letters and the descenders of g,
     // p, q and y. A common baseline is local to a cell, independent of the
     // neighbours, so even a word written one letter at a time stays steady.
@@ -241,26 +242,67 @@ function fit(run,w,h) {
   return {run,b,k,baseline,score,tight:horizontal < vertical*.97};
 }
 
-async function layoutInk(items,W,H,face='A') {
+// Geometry in a reusable cell remains local to the cell, even after moving
+// it with the lasso. Use DOM text ranges after shaping to find tap targets.
+function localProjection(g,run,b,k,dx,dy) {
+  const ink=[dx+b.left*k,dy+b.top*k,(b.right-b.left)*k,(b.bottom-b.top)*k];
+  if (run.role!=='naturalWord') return ink;
+  const text=run.el.querySelector('.latin')?.firstChild;
+  if (!text || text.nodeType!==3 || text.length!==run.value.length) return [];
+  const left=g.box.getBoundingClientRect().left, range=document.createRange();
+  const bounds=[];
+  for (let i=0;i<text.length;i++) {
+    range.setStart(text,i);
+    range.setEnd(text,i+1);
+    const a=range.getBoundingClientRect();
+    bounds.push([a.left-left,a.right-left]);
+  }
+  // Ligatures can share an advance. Interpolate the caret positions of
+  // multi-letter glyphs while keeping the glyph connected for printing.
+  const edges=[Math.max(0,Math.min(ink[0],bounds[0][0]))];
+  for (let i=1;i<bounds.length;i++) edges.push((bounds[i-1][1]+bounds[i][0])/2);
+  edges.push(Math.min(g.w,Math.max(ink[0]+ink[2],bounds[bounds.length-1][1])));
+  const first=edges[0], width=edges[edges.length-1]-first;
+  if (!(width>0)) return [];
+  for (let i=1;i<edges.length-1;i++) {
+    const proposed=edges[i]*.92+(first+width*i/text.length)*.08;
+    edges[i]=Math.max(edges[i-1]+.05,Math.min(edges[edges.length-1]-.05*(text.length-i),proposed));
+  }
+  for (let i=0;i<text.length;i++) ink.push(edges[i],edges[i+1]);
+  return ink;
+}
+async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false) {
   const ticket=++generation;
   const main=document.querySelector('main');
   const family='Note'+(/^[A-L]$/.test(face) ? face : 'A');
   main.style.setProperty('--english-note',family);
+  const chinese='InkChinese'+(/^[LMC]$/.test(hanChoice)?hanChoice:'');
+  main.style.setProperty('--han-note',chinese);
+  main.style.setProperty('--han-front',personal && chosen?'RequestedInk':chinese);
   const cells=new Map();
   main.replaceChildren();
   main.style.width=W+'px';main.style.height=H+'px';
-  const failed=[],groups=[],columnCache=new Map();
+  const failed=[],groups=[],columnCache=new Map(),projections={};
+  const locations=new Map();
+  function remember(id,box) {
+    if(!project || !box?.length) return;
+    const p=locations.get(id);
+    if(!p)return;
+    projections[id]=box.map((n,i)=> i<4 ? (i%2===0 ? (n+(i===0?p.x:0))/W:(n+(i===1?p.y:0))/H) : (n+p.x)/W);
+  }
   for (const v of items) {
     const x=v.x*W,y=v.y*H,w=v.w*W,h=v.h*H;
     // Reuse only an already measured, identical cell from the previous
     // frame. A correction, color change or font change always builds anew.
+    if (v.project) locations.set(v.id,{x,y});
     const previous=v.slot && previousCells.get(v.id);
-    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,v.color,w,h,v.math?'':family]);
+    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,v.color,w,h,v.math?'':family,v.math?'':chinese,!!personal]);
     if (previous && previous.key===key && Number.isFinite(x) && Number.isFinite(y)) {
       previous.box.style.left=x+'px';
       previous.box.style.top=y+'px';
       main.appendChild(previous.box);
       cells.set(v.id,previous);
+      remember(v.id,previous.geometry);
       continue;
     }
     const box=document.createElement('div');
@@ -301,12 +343,12 @@ async function layoutInk(items,W,H,face='A') {
   // fonts.ready can be fulfilled before a newly inserted Chinese run has
   // requested its font. This matters just as much for a single Han cell as
   // it does for a vertical column. Keep only completed face-load promises.
-  if (!chineseFace && main.querySelector('.zh'))
-    chineseFace=document.fonts.load('108px InkChinese','物理').catch(()=>null);
+  if (!chineseFaces.has(chinese) && main.querySelector('.zh'))
+    chineseFaces.set(chinese,document.fonts.load('108px '+chinese,'物理'));
   if (!englishFaces.has(family) && main.querySelector('.latin')) {
     englishFaces.set(family,document.fonts.load('100px '+family,'Physics').catch(()=>null));
   }
-  if (chineseFace || englishFaces.has(family)) await Promise.all([chineseFace,englishFaces.get(family)]);
+  if (chineseFaces.has(chinese) || englishFaces.has(family)) await Promise.all([chineseFaces.get(chinese),englishFaces.get(family)]);
   await document.fonts.ready;
   if (ticket!==generation) return items.map(v=>v.id);
   const compress=[];
@@ -329,16 +371,26 @@ async function layoutInk(items,W,H,face='A') {
       }
       continue;
     }
-    const dx=run.role === 'numbers' ? g.w - Math.min(.64,g.w*.03) - b.right*k :
+    const dx=run.role === 'naturalWord' ? Math.min(1.6,g.w*.02)-b.left*k :
+      run.role === 'numbers' ? g.w - Math.min(.64,g.w*.03) - b.right*k :
       run.role === 'element' ? Math.min(1,g.w*.05)-b.left*k :
       run.slot ? g.w/2-(b.left+b.right)*k/2 : Math.min(run.math ? .64:1.6,g.w*.047)-b.left*k;
     const letter=run.role && run.slot==='base' && /^[aceimnorsuvwxz]$/.test(run.value);
     const dy=Number.isFinite(g.best.baseline) ? g.best.baseline-b.baseline*k :
       letter ? g.h*.89-b.bottom*k : g.h/2 - (b.bottom+b.top)*k/2;
     run.el.style.transform='translate('+dx+'px,'+dy+'px) scale('+k+')';
+    if (locations.has(g.id)) g.offset={dx,dy};
   }
   void main.offsetHeight;
   await document.fonts.ready;
-  if (ticket===generation) previousCells=cells;
-  return failed;
+  if (ticket===generation) {
+    for (const g of groups) if(g.offset && g.best) {
+      const {run,b,k}=g.best;
+      const geometry=localProjection(g,run,b,k,g.offset.dx,g.offset.dy);
+      if (cells.has(g.id)) cells.get(g.id).geometry=geometry;
+      remember(g.id,geometry);
+    }
+    previousCells=cells;
+  }
+  return project ? {failed,projections}:failed;
 }
