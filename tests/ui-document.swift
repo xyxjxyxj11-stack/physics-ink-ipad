@@ -21,6 +21,11 @@ enum UIDocumentSample {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"
         ]
         for i in titles.indices {
+            let heading = i == 0 ? "Practice notation" : "Check your reasoning"
+            let task = i == 0 ? "Write the integral of x squared from zero to one in the guide." :
+                "Describe how the motion changes during the experiment."
+            let hint = i == 0 ? "Write x squared again on the right, outside the guide." :
+                "Mark the interval you used and explain your choice."
             let page = """
             0.06 0.33 0.30 rg 48 698 444 2 re f
             BT /B 10 Tf 48 714 Td (PHYSICS     /     MECHANICS) Tj ET
@@ -39,9 +44,9 @@ enum UIDocumentSample {
             BT /B 11 Tf 72 500 Td (Velocity  /  m per second) Tj ET
             BT /S 11 Tf 390 293 Td (Time  /  s) Tj ET
             0.09 0.16 0.21 rg
-            BT /B 15 Tf 48 216 Td (Check your reasoning) Tj ET
-            BT /S 13 Tf 48 183 Td (Describe how the motion changes during the experiment.) Tj ET
-            BT /S 13 Tf 48 162 Td (Mark the interval you used and explain your choice.) Tj ET
+            BT /B 15 Tf 48 216 Td (\(heading)) Tj ET
+            BT /S 13 Tf 48 183 Td (\(task)) Tj ET
+            BT /S 13 Tf 48 162 Td (\(hint)) Tj ET
             0.78 0.84 0.85 RG 0.8 w 48 113 m 492 113 l 48 78 m 492 78 l S
 
             """

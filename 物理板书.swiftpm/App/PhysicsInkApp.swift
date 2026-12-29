@@ -472,12 +472,13 @@ private struct PDFExportPicker: View {
             .navigationTitle("导出 PDF").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button(chosen.map { "导出 \($0.count) 页" } ?? "导出") {
                         guard let chosen else { return }
                         submit(PDFExportRequest(document: document, pages: chosen, raw: raw))
                         dismiss()
-                    }.disabled(chosen == nil)
+                    }.fontWeight(.semibold).foregroundStyle(chosen == nil ? Color.secondary : Color.pine)
+                        .disabled(chosen == nil)
                 }
             }
         }.tint(Color.pine)

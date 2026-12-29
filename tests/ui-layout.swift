@@ -169,7 +169,7 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             container.view.addSubview(menu.view)
             menu.didMove(toParent:container)
             menu.view.layoutIfNeeded()
-            try await Task.sleep(nanoseconds:260_000_000)
+            try await Task.sleep(nanoseconds:name.hasPrefix("search") ? 1_100_000_000:260_000_000)
             let format=UIGraphicsImageRendererFormat()
             format.scale=2;format.opaque=true
             let image=UIGraphicsImageRenderer(bounds:menu.view.bounds,format:format).image { _ in
@@ -317,6 +317,33 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         paper.jump(in:pdf.id,page:target.page,area:target.area)
         try await capture("pdf-focus",1194,834)
         try await capture("pdf-narrow",355,720)
+        let side=DocumentSidebar(document:pdf,tab:.constant(.chapters),select:{_,_ in},close:{})
+        try await options(side.entering("velocity"),"search",width:340,height:620)
+        try await options(side.entering("zzmissing"),"search-none",width:312,height:552)
+        try await options(testExportView(pdf,"1、3-4"),"pdf-range",width:460,height:420)
+        try await options(testExportView(pdf,"3-9"),"pdf-invalid",width:320,height:460)
+        model.browsingPDF=false
+        paper.fit()
+        paper.jump(in:pdf.id,page:1,area:nil)
+        try await settle()
+        guard !paper.usesGrid else {throw InkError.problem("PDF wrongly switched to a grid")}
+        // Original velocity worksheet, one handwritten x² and a local integral.
+        let free=PKDrawing(strokes:Array(PenFixture.sample().strokes[2...4]))
+            .transformed(using:.init(translationX:440,y:806))
+        try await enter(free)
+        let beforeLocal=model.page.parts
+        try paper.insertBand(ScienceInk.bands[0].at(.init(row:19,col:3)))
+        try await settle()
+        try await capture("pdf-guide",834,1194)
+        let area=science.drawing{$0.row==1}.transformed(using:.init(translationX:104,y:936))
+        try await enter(PKDrawing(strokes:free.strokes+area.strokes))
+        guard paper.hasLocalBands,beforeLocal.count>0,model.page.parts.count==beforeLocal.count+7,
+              model.page.plain.contains(#"\int_{0}^{1}"#),
+              beforeLocal.allSatisfy({model.page.parts.contains($0)}) else {
+            throw InkError.problem("Mixed handout failed "+model.page.plain)
+        }
+        print("Mixed handout",model.page.plain)
+        try await capture("pdf-local",834,1194)
         print("PASS four independent switches and three PDF browser tabs")
         print("PASS all three English typeface panels")
         print("PASS 11 widths, 14 fixed glyphs, portrait and landscape")

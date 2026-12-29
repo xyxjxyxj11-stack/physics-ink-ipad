@@ -23,6 +23,32 @@ with tempfile.TemporaryDirectory(prefix='InkUI-') as folder:
         code=code.replace('UserDefaults.standard','Testing.defaults').replace('store:UserDefaults = .standard','store:UserDefaults = Testing.defaults')
         if any(x in code for x in ['.applicationSupportDirectory','.documentDirectory','.documentsDirectory','UserDefaults.standard','store:UserDefaults = .standard']):
             raise RuntimeError('Storage isolation failed in '+source.name)
+        # Only the isolated host sets initial presentation state. The actual
+        # views, search task, backing file, page range logic and labels run normally.
+        if source.name=='DocumentSidebar.swift':
+            code+="""
+extension DocumentSidebar {
+    func entering(_ value:String)->Self {
+        var view=self
+        view._query=State(initialValue:value)
+        return view
+    }
+}
+"""
+        if source.name=='PhysicsInkApp.swift':
+            code+="""
+extension PDFExportPicker {
+    func usingRange(_ value:String)->Self {
+        var view=self
+        view._scope=State(initialValue:.chosen)
+        view._input=State(initialValue:value)
+        return view
+    }
+}
+@MainActor func testExportView(_ document:PaperDocument,_ pages:String)->some View {
+    PDFExportPicker(document:document,raw:false){ _ in }.usingRange(pages)
+}
+"""
         dst=tmp/source.name
         dst.write_text(code)
         files.append(dst)
@@ -34,5 +60,5 @@ with tempfile.TemporaryDirectory(prefix='InkUI-') as folder:
     res=subprocess.run([exe],env=env,timeout=180)
     if res.returncode:sys.exit(res.returncode)
     images=sorted(tmp.glob('*.png'))
-    if len(images)!=50:raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
+    if len(images)!=56:raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
     for image in images:shutil.copyfile(image,out/image.name)

@@ -170,6 +170,10 @@ struct DocumentProbe {
     @MainActor static func searchChecks(_ reader: DocumentReader, _ bookmarks: DocumentReader) async throws {
         var hits = [DocumentEntry]()
         var progress = DocumentSearchBatch()
+        func marked(_ entry:DocumentEntry)->String {
+            guard let hit=entry.highlight else {return ""}
+            return entry.title[hit].filter{!$0.isWhitespace}.lowercased()
+        }
         let pages = Array(1...39)
         try await reader.search("动 量守恒", pages: pages) { batch in
             progress = batch
@@ -178,13 +182,16 @@ struct DocumentProbe {
         try check(hits.map(\.page) == [1,1,2,2,3,3,4,4] && hits.allSatisfy { $0.area != nil && !$0.scanned } &&
                   progress.visited == 39 && progress.withoutText == 3 && progress.next == nil,
                   "search each Chinese text occurrence without triggering OCR")
+        try check(hits.allSatisfy{marked($0)=="动量守恒"},"mark the Chinese term in the original PDF spelling")
         hits = []
         try await reader.search("ＶＥＬＯＣＩＴＹ of this particle can", pages: pages) { hits += $0.hits }
         try check(hits.map(\.page) == [1,2,3,4], "width-insensitive English spans a wrapped line")
+        try check(hits.allSatisfy{marked($0)=="velocityofthisparticlecan"},"mark an English match across real word boundaries")
         hits = []
         try await bookmarks.search("动量", pages: Array(1...5)) { hits += $0.hits }
         try check(hits.count == 1 && hits.first?.page == 2 && hits.first?.area == nil,
                   "Chinese chapter search uses its internal bookmark")
+        try check(hits.allSatisfy{marked($0)=="动量"},"choose a precise range even at the start of a chapter")
         hits = []
         try await reader.search("Window item", pages: pages) { batch in
             progress = batch

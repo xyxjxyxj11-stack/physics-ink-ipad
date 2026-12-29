@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         sources = [src/'Core'/p for p in ('InkImage.swift','Recognition.swift')]
     else:
         sources = sorted((src/'Core').glob('*.swift'))+[src/'App'/p for p in (
-            'Paper.swift','PenFixture.swift','LockedInk.swift','BoardSession.swift')]
+            'Paper.swift','PenFixture.swift','LockedInk.swift','BoardSession.swift','NotebookArchive.swift','DocumentExport.swift')]
     for source in sources:
         target = tmp/source.name
         text = source.read_text()
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
             if path.is_file() and path.read_bytes().startswith(b'%PDF-'):shutil.copyfile(path,target)
             elif run.returncode==0:raise RuntimeError('Missing font sheet')
     elif not scan and '--proof' in sys.argv:
-        prefix = 'science-lasso-' if '--lasso' in sys.argv else 'science-'
+        prefix = 'local-' if '--local' in sys.argv else 'science-lasso-' if '--lasso' in sys.argv else 'science-'
         paired = [tmp/(prefix+state+'.pdf') for state in ('raw','clean')]
         if all(p.is_file() and not p.is_symlink() and p.read_bytes().startswith(b'%PDF-') for p in paired):
             out=Path('tmp/science-proof')

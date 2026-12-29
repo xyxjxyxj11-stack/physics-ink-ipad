@@ -124,6 +124,40 @@ struct LocalPaperStorage {
         return value
     }
 
+    // Only consult recovery data when a sidecar is actually missing. The
+    // canonical empty records written after erasure convey no user content.
+    func missingMetadata(_ file: URL) -> Bool {
+        if fm.fileExists(atPath: file.path) { return (try? isRegular(file)) != true }
+        guard let copy = try? reliefFolder(create: false).appendingPathComponent(file.lastPathComponent),
+              let info = try? fm.attributesOfItem(atPath: copy.path) else { return false }
+        let blank = [Data("[]".utf8), Data(#"{"values":[]}"#.utf8)]
+        // Never read a large page's mirror merely to preflight an export.
+        guard info[.type] as? FileAttributeType == .typeRegular, let size = info[.size] as? NSNumber,
+              blank.contains(where: { $0.count == size.intValue }), let data = try? bytes(copy) else { return true }
+        return !blank.contains(data)
+    }
+
+    /// Older sheets may never have had a layout or corrections file. Only
+    /// request a missing one when this same sheet has a local recovery record.
+    /// No record may revive an intentionally cleared sheet.
+    @MainActor func loadMetadata<T>(_ file: URL, label: String, hasWriting: Bool,
+                                    decode: (Data) throws -> T, warn: (String) -> Void) throws -> T? {
+        guard hasWriting else {
+            // Check any existing original before allowing a future overwrite,
+            // but do not bring old layout into a blank page.
+            if let data = try bytes(file) { _ = try decode(data) }
+            return nil
+        }
+        return try load(file, label: label, expected: missingMetadata(file), decode: decode, warn: warn)
+    }
+
+    @MainActor func saveMetadata<T: Encodable>(_ value: T, to file: URL, label: String, warn: (String) -> Void) throws {
+        do { try commit(JSONEncoder().encode(value), to: file, warn: warn) }
+        catch {
+            throw InkError.problem("\(label)尚未保存，当前内容仍在画布。请勿关闭应用，检查空间和文件权限后重试。")
+        }
+    }
+
     static func error(_ error: Error, saving: Bool) -> Error {
         if error is InkError || error is Unavailable || error is CancellationError { return error }
         let code = (error as? CocoaError)?.code

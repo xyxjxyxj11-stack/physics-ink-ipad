@@ -120,11 +120,40 @@ struct LockedInk {
         guard UUID(uuidString:pageID) != nil,let root=try? Assets.userFolder() else {return Self()}
         return Self(file:root.appendingPathComponent("fixed-"+pageID+".json"))
     }
-    mutating func save()throws {
-        guard changed,let file else {return}
-        let bytes=try JSONEncoder().encode(current)
-        try bytes.write(to:file,options:.atomic)
-        changed=false
+    private init(destination: URL, validated: [InkBinding]) {
+        file = destination
+        current = validated
+    }
+    // Keep init(file:) and load(pageID:) read-only for offscreen PDF
+    // composition, probes and callers that do not own the active notebook.
+    @MainActor static func open(pageID: String, hasWriting: Bool, warn: (String) -> Void) -> Self {
+        do {
+            guard UUID(uuidString: pageID) != nil else { throw InkError.problem("页码无效。") }
+            let root = try Assets.userFolder()
+            let url = root.appendingPathComponent("fixed-" + pageID + ".json")
+            let values = try LocalPaperStorage(root: root).loadMetadata(url, label: "本页排版记录", hasWriting: hasWriting,
+                decode: { data -> [InkBinding] in
+                    let decoded = try JSONDecoder().decode([InkBinding].self, from: data)
+                    let safe = CGRect(x: -1, y: -1, width: 3, height: 3)
+                    guard Set(decoded.map { $0.fragment.id }).count == decoded.count,
+                          decoded.allSatisfy({ !$0.fragment.frame.isEmpty && !$0.paths.isEmpty &&
+                              safe.contains($0.fragment.frame) && safe.contains($0.fragment.originalFrame) })
+                    else { throw InkError.problem("本页排版记录无效。") }
+                    return decoded
+                }, warn: warn)
+            return Self(destination: url, validated: values ?? [])
+        } catch {
+            // An unreadable original cannot be replaced by a new OCR result.
+            warn("本页排版记录无法读取，原件已保留。仍可书写，本次自动排版结果暂不保存。")
+            return Self()
+        }
+    }
+    @MainActor
+    mutating func save(warn: ((String) -> Void)? = nil) throws {
+        guard changed, let file else { return }
+        try LocalPaperStorage(root: file.deletingLastPathComponent())
+            .saveMetadata(current, to: file, label: "本页排版记录", warn: warn ?? { _ in })
+        changed = false
     }
     private mutating func collect(_ gone:[InkBinding]){
         guard !gone.isEmpty else{return}

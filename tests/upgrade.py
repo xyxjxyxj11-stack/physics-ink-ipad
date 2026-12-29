@@ -1,0 +1,65 @@
+"""Exercise a real B6 to current build upgrade and editable archive recovery.
+Run from a clone containing the annotated tag ipad-b6, with Xcode on Apple silicon.
+Only synthetic data is created in a temporary, verified app-support path.
+"""
+from pathlib import Path
+import os
+import plistlib
+import shutil
+import subprocess as sp
+import tempfile
+
+project = Path(__file__).resolve().parents[1]
+os.chdir(project)
+previous = '339de93b5c50e1e78a38ac05479ce6d2f1755ed2'
+assert sp.check_output(['git','rev-parse','ipad-b6^{commit}'],text=True).strip()==previous
+sdk = Path(sp.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip())
+lib = sdk/'System/iOSSupport'
+package = '物理板书.swiftpm'
+
+def compile_app(source: Path, folder: Path, home: Path, old: bool) -> Path:
+    app=folder/'Upgrade.app'/'Contents'
+    exe=app/'MacOS'/'Upgrade'
+    exe.parent.mkdir(parents=True)
+    shutil.copytree(source/package/'Assets',app/'Resources'/'Assets')
+    info=dict(CFBundleName='PhysicsInkUpgrade',CFBundleIdentifier='com.testonly.ink.upgrade',
+        CFBundleExecutable=exe.name,CFBundlePackageType='APPL',CFBundleVersion='upgrade',LSBackgroundOnly=True)
+    (app/'Info.plist').write_bytes(plistlib.dumps(info))
+    support='try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)'
+    root='URL(fileURLWithPath:"'+str(home)+'",isDirectory:true)'
+    files=[]
+    inputs=sorted((source/package/'Core').glob('*.swift'))+[source/package/'App'/item for item in (
+        'BoardSession.swift','PenFixture.swift','LockedInk.swift','Paper.swift','NotebookArchive.swift')]
+    for item in inputs:
+        body=item.read_text()
+        if item.name=='InkRenderer.swift' and body.count(support)!=1: raise RuntimeError('Unknown support location')
+        body=body.replace(support,root).replace('URL.documentsDirectory',root)
+        body=body.replace('UserDefaults.standard','UpgradePreferences.shared')
+        if any(key in body for key in ('.applicationSupportDirectory','.documentDirectory','.documentsDirectory','UserDefaults.standard')):
+            raise RuntimeError('Cannot isolate path in '+item.name)
+        target=folder/item.name
+        target.write_text(body)
+        files.append(target)
+    sp.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
+            '-module-name','UpgradeTest','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
+            '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
+            *(['-DBASELINE'] if old else []),'-o',exe,*files,source/'tests/science-fixture.swift',
+            project/'tests/upgrade.swift'],check=True)
+    return exe
+
+with tempfile.TemporaryDirectory(prefix='InkUpgrade-') as scratch:
+    root=Path(scratch)
+    home=root/'shared-test-library'
+    home.mkdir()
+    archive=root/'previous.tar'
+    snapshot=root/'previous'
+    snapshot.mkdir()
+    sp.run(['git','archive','--format=tar','-o',archive,previous,'--',package,'tests/science-fixture.swift'],check=True)
+    sp.run(['/usr/bin/tar','-xf',archive,'-C',snapshot],check=True)
+    env=dict(os.environ,HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=scratch+'/',UPGRADE_TEST=str(home))
+    old_app=compile_app(snapshot,root/'v6',home,True)
+    sp.run([old_app],check=True,timeout=100,env=env)
+    new_app=compile_app(project,root/'latest',home,False)
+    for mode in ['--upgrade','--cold-reopen']:
+        print(mode,flush=True)
+        sp.run([new_app,mode],check=True,timeout=130,env=env)

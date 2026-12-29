@@ -240,6 +240,16 @@ struct DocumentSidebar: View {
             }.padding(8)
         }.scrollDismissesKeyboard(.interactively).id([keyword, String(cursor.group), String(cursor.entry)])
     }
+    private func title(_ entry:DocumentEntry) -> Text {
+        guard searching,let hit=entry.highlight else {return Text(entry.title)}
+        var line=AttributedString(String(entry.title[..<hit.lowerBound]))
+        var word=AttributedString(String(entry.title[hit]))
+        word.foregroundColor=Color.ink
+        word.backgroundColor=Color(red:1,green:0.915,blue:0.62)
+        line.append(word)
+        line.append(AttributedString(String(entry.title[hit.upperBound...])))
+        return Text(line)
+    }
     private func row(_ entry: DocumentEntry) -> some View {
         let chapter = entry.area == nil
         let active = chosen == entry.id || (chosen == nil && !searching && chapter && entry.page == document.page)
@@ -254,7 +264,7 @@ struct DocumentSidebar: View {
                         let source = chapter ? "章节" : (entry.scanned ? "本机识别" : "正文")
                         Text("第 \(entry.page) 页 · \(source)").font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(entry.title).font(chapter && entry.depth == 0 ? .subheadline.weight(.semibold) : .subheadline)
+                    title(entry).font(chapter && entry.depth == 0 ? .subheadline.weight(.semibold) : .subheadline)
                         .multilineTextAlignment(.leading).lineLimit(chapter ? 3 : 5)
                         .padding(.leading, searching ? 0 : CGFloat(min(entry.depth,4))*10)
                 }

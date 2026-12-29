@@ -259,6 +259,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     private var preparation:Task<Void,Never>?
     private var pageID=""
     private var edits=Corrections()
+    private var editsDirty=false, editsProtected=false
     private var fixed=LockedInk()
     private var printed:RenderResult?
     private var generation=0
@@ -341,7 +342,8 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             self.justMoved=false
             self.changed(immediate:now)
         }
-        paper.onError={ [weak self] message in self?.errorMessage=message }
+        paper.onError={ [weak self] message in self?.storageNotice(message) }
+        paper.onSaveMetadata={ [weak self] in try self?.saveMetadata() }
         changed(immediate:true)
         if !paper.hasInk {
             runCheck()
@@ -365,6 +367,43 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         page=InkPage(rows:[]);printed=nil
         paper.show(nil,raw:showingOriginal)
     }
+    private func storageNotice(_ message: String) {
+        if let old = errorMessage {
+            if !old.contains(message) { errorMessage = old + "\n" + message }
+        } else { errorMessage = message }
+    }
+    private func openMetadata(_ id: String) {
+        let hasWriting = !paper.handwriting.strokes.isEmpty
+        fixed = LockedInk.open(pageID: id, hasWriting: hasWriting, warn: storageNotice)
+        editsDirty = false
+        editsProtected = false
+        do {
+            let file = try Corrections.file(id)
+            edits = try LocalPaperStorage(root: file.deletingLastPathComponent())
+                .loadMetadata(file, label: "本页校对记录", hasWriting: hasWriting,
+                    decode: { data -> Corrections in
+                        let value = try JSONDecoder().decode(Corrections.self, from: data)
+                        let safe = CGRect(x: -1, y: -1, width: 3, height: 3)
+                        guard value.values.allSatisfy({ safe.contains($0.frame) && safe.contains($0.originalFrame) })
+                        else { throw InkError.problem("本页校对位置无效。") }
+                        return value
+                    }, warn: storageNotice) ?? Corrections()
+        } catch {
+            edits = Corrections()
+            editsProtected = true
+            storageNotice("本页校对记录无法读取，原件已保留。请从备份添加副本后再校对。")
+        }
+    }
+    private func saveMetadata() throws {
+        guard pageID == paper.pageID else { return }
+        try fixed.save(warn: storageNotice)
+        if editsDirty && !editsProtected {
+            let file = try Corrections.file(pageID)
+            try LocalPaperStorage(root: file.deletingLastPathComponent())
+                .saveMetadata(edits, to: file, label: "本页校对记录", warn: storageNotice)
+            editsDirty = false
+        }
+    }
     func changed(immediate:Bool=false){
         interrupt()
         quickEdit=nil
@@ -375,9 +414,15 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             if paper.document == nil { browsingPDF=false }
             pageID=id
             lastWriting=nil
-            fixed=LockedInk.load(pageID:id)
+            openMetadata(id)
             resetPage()
-            edits=(try? JSONDecoder().decode(Corrections.self,from:Data(contentsOf:Corrections.file(id)))) ?? Corrections()
+        }
+        if paper.handwriting.strokes.isEmpty {
+            // A complete erasure can leave markers or sketches behind.
+            // Empty the persistent entries as well as the in-memory overlay.
+            fixed.clear()
+            if !edits.values.isEmpty { edits = Corrections(); editsDirty = true }
+            do {try saveMetadata()} catch {storageNotice(error.localizedDescription)}
         }
         if !immediate,let lastWriting,lastWriting==paper.handwriting {
             status=marker ? "已标记，原字不变":drawingOnly ? "纯手写，保留图形":"已保留原位排版"
@@ -385,8 +430,6 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         }
         guard paper.hasInk,!paper.handwriting.strokes.isEmpty else {
             lastWriting=nil
-            fixed.clear()
-            do {try fixed.save()} catch {errorMessage=error.localizedDescription}
             resetPage()
             status=drawingOnly ? "纯手写，保留图形":paper.isPDF ? "只排新写的笔迹，保留原题" : "直接书写，停笔后自动排版"
             return
@@ -404,7 +447,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                 let source=try paper.snapshot()
                 let strokes=StrokeMap(drawing:paper.handwriting,size:paper.size)
                 let fresh=fixed.remaining(source,strokes:strokes)
-                try fixed.save()
+                try saveMetadata()
                 let result:InkPage
                 if fresh.inkBox(below:195)==nil {result=InkPage(rows:[])}
                 else if paper.usesGrid || paper.hasLocalBands {
@@ -463,7 +506,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         paper.show(result,raw:showingOriginal)
         if let result {
             fixed.accept(result.items,strokes:strokes ?? StrokeMap(drawing:paper.handwriting,size:paper.size))
-            do {try fixed.save()} catch {errorMessage=error.localizedDescription}
+            do {try saveMetadata()} catch {errorMessage=error.localizedDescription}
         }
         fontLabel=renderer.fontLabel
         checking=false;waiting=false
@@ -473,6 +516,10 @@ enum DocumentTab: String, CaseIterable, Identifiable {
               (n>0 ? "已原位排版 \(n) 处" : "已保留原笔迹"))
     }
     func correct(_ v:Fragment) {
+        guard !editsProtected else {
+            storageNotice("本页校对记录无法读取，已暂停校对以保留原件。请从备份添加副本。")
+            return
+        }
         guard !pending,let old=page.parts.first(where:{$0.id==v.id}),
               old.cell?.at==v.cell?.at,old.source==v.source else {return}
         guard v.cell==old.cell || !page.parts.contains(where:{$0.id != v.id && $0.cell==v.cell}) else {return}
@@ -492,10 +539,10 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                 guard ticket==generation else {return}
                 if v.kind == .ink {
                     fixed.accept([v],strokes:StrokeMap(drawing:paper.handwriting,size:paper.size))
-                    try fixed.save()
                 }
                 edits.record(v)
-                try JSONEncoder().encode(edits).write(to:Corrections.file(pageID),options:.atomic)
+                editsDirty = true
+                try saveMetadata()
                 // A label is never learned merely because OCR produced it.
                 // We keep the writing mode in memory for the current page
                 // only. Old locked glyphs cannot silently train another mode.

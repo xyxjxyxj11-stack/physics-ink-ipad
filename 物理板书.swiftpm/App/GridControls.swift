@@ -44,7 +44,7 @@ struct GridButton: View {
     let title: Bool
     private var summary: String {
         if model.sketchOnly {return paper.integralEnabled ? "积分":"手写"}
-        if !paper.usesGrid { return "纸张" }
+        if !paper.usesGrid { return paper.hasLocalBands ? "局部" : "纸张" }
         if model.formulaEnabled { return model.cellMode == .greek ? "希腊" : "公式" }
         return model.cellMode == .auto ? "中英" : model.cellMode.label
     }
@@ -149,8 +149,15 @@ struct GridOptions:View {
                     Spacer()
                     Button("完成"){dismiss()}.fontWeight(.semibold)
                 }
-                if paper.usesGrid {
+                if paper.usesGrid || paper.hasLocalBands {
                     Toggle("优先识别希腊字母",isOn:Binding(get:{model.cellMode == .greek},set:{model.preferGreek($0)}))
+                }
+                if paper.hasLocalBands {
+                    Toggle("显示局部公式格",isOn:Binding(get:{paper.gridVisible},set:{paper.configureGrid(visible:$0)}))
+                    Text("只在放过模板的地方按格识别。隐藏小框后位置仍然保留，其他地方照常自由书写。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if paper.usesGrid {
                     HStack(spacing:14) {
                         ScriptSample()
                         Text(model.sketchOnly ? "关闭所有识别开关即可画图。重新打开后，图形仍是原笔迹。":modeInfo)
@@ -188,7 +195,7 @@ struct GridOptions:View {
                 } else {
                     Toggle("按格识别",isOn:Binding(get:{paper.usesGrid},set:{paper.configureGrid(enabled:$0)}))
                     if !paper.usesGrid {
-                        Text("适合在题纸上书写分式和多行推导。只排水平和竖直的文字。")
+                        Text("适合在题纸上写多行推导。需要角标时，点「x² 模板」在局部放格。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

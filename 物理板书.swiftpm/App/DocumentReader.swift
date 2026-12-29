@@ -12,6 +12,8 @@ struct DocumentEntry: Identifiable, Sendable {
     let depth: Int
     /// Fraction of the rotated crop box, with the origin in the upper left.
     let area: CGRect?
+    // String indices belong to the immutable, possibly excerpted display title.
+    var highlight: Range<String.Index>? = nil
     var scanned: Bool { id.hasPrefix("scan/") }
 }
 
@@ -408,17 +410,20 @@ actor DocumentReader {
         let options: String.CompareOptions = [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]
         let text = original.filter { !$0.isWhitespace }
         guard let match = text.range(of: query, options: options) else { return nil }
-        guard original.count > 120 else { return entry }
-        var skip = text.distance(from: text.startIndex, to: match.lowerBound)
-        var anchor = original.startIndex
-        while skip > 0, anchor < original.endIndex {
-            if !original[anchor].isWhitespace { skip -= 1 }
-            anchor = original.index(after: anchor)
-        }
-        let start = original.index(anchor, offsetBy: -26, limitedBy: original.startIndex) ?? original.startIndex
+        let visible = original.indices.filter { !original[$0].isWhitespace }
+        let first = text.distance(from: text.startIndex, to: match.lowerBound)
+        let limit = text.distance(from: text.startIndex, to: match.upperBound)
+        guard first < limit, first >= 0, limit <= visible.count else { return entry }
+        let anchor = visible[first], finish = original.index(after:visible[limit-1])
+        let start = original.count <= 120 ? original.startIndex :
+            original.index(anchor, offsetBy: -26, limitedBy: original.startIndex) ?? original.startIndex
         let end = original.index(start, offsetBy: 120, limitedBy: original.endIndex) ?? original.endIndex
-        let label = (start == original.startIndex ? "" : "…") + original[start..<end] + (end == original.endIndex ? "" : "…")
-        return DocumentEntry(id: entry.id, title: String(label), page: entry.page, depth: entry.depth, area: entry.area)
+        let left = (start == original.startIndex ? "" : "…") + original[start..<anchor]
+        let word = original[anchor..<min(finish,end)]
+        let title = String(left + word + original[min(finish,end)..<end]) + (end == original.endIndex ? "" : "…")
+        let lo = title.index(title.startIndex, offsetBy:left.count)
+        let hi = title.index(lo, offsetBy:word.count, limitedBy:title.endIndex) ?? title.endIndex
+        return DocumentEntry(id:entry.id,title:title,page:entry.page,depth:entry.depth,area:entry.area,highlight:lo..<hi)
     }
 
     /// Search the local outline first. Normal searches never run OCR. Each

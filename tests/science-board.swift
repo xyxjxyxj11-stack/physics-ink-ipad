@@ -109,7 +109,7 @@ private extension Gray {
               doc.numberOfPages==1,let page=doc.page(at:1),page.getBoxRect(.mediaBox)==CGRect(origin:.zero,size:paper.size)
               else {throw InkError.problem("Bad PDF export")}
         if save && flags.contains("--proof") {
-            let prefix=flags.contains("--lasso") ? "science-lasso-" : "science-"
+            let prefix=flags.contains("--local") ? "local-" : flags.contains("--lasso") ? "science-lasso-" : "science-"
             try data.write(to:root.appendingPathComponent(prefix+(raw ? "raw.pdf":"clean.pdf")),options:.atomic)
         }
         // The synthetic paper is unrotated. Draw at three pixels per point
@@ -499,6 +499,111 @@ private extension Gray {
         if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
     }
 
+    func localPage() async throws {
+        let input=root.appendingPathComponent("class.pdf")
+        let source=UIGraphicsPDFRenderer(bounds:CGRect(origin:.zero,size:ink.size)).pdfData { output in
+            for num in 1...2 {
+                output.beginPage()
+                let c=output.cgContext
+                c.setStrokeColor(UIColor.systemTeal.cgColor);c.setLineWidth(1)
+                c.stroke(CGRect(x:38,y:20,width:1090,height:780))
+                ("Practice "+String(num) as NSString).draw(at:.init(x:60,y:22),
+                    withAttributes:[.font:UIFont.systemFont(ofSize:17)])
+            }
+        }
+        try source.write(to:input)
+        try paper.importPDF(input);try await settled()
+        guard let doc=paper.document else {throw InkError.problem("Missing PDF")}
+        expect(!paper.usesGrid && paper.size==ink.size && paper.gridStep==52 && paper.index==1,"two-page PDF starts unruled")
+        let pre=try paper.snapshot()
+        expect(pre.inkBox()==nil,"printed question never becomes handwriting")
+        let initial=PenFixture.sample()
+        let free=PKDrawing(strokes:initial.strokes.map { s in
+            var stroke=s;stroke.transform=CGAffineTransform(translationX:500.75,y:6.25)
+            return stroke
+        })
+        try await write(free)
+        report("free ink first")
+        let fixed=session.page.parts
+        expect(!fixed.isEmpty && fixed.allSatisfy{$0.cell==nil} && session.page.plain.contains("F"),"free equations identified before adding any guide")
+        session.toggle(.formula)
+        try paper.place(at:CGPoint(x:77,y:180));try await settled()
+        expect(paper.hasLocalBands && paper.bands==[bands[1]] && !paper.usesGrid && unchanged(fixed),
+               "formula switch on a written PDF places only a local script cell")
+        try paper.insertBand(bands[0]);try await settled()
+        expect(!paper.usesGrid && unchanged(fixed),"second local guide keeps the old free ink fixed")
+        let groups=ink.groups.filter{$0.row==1 || ($0.row==3 && $0.label != "0")}
+        let additions=groups.flatMap{group in group.strokes.map { s->PKStroke in
+            var copy=s
+            if group.col==1 && group.row==1 {copy.ink=PKInk(.pen,color:InkSwatch.writing[group.label=="∫" ? 1:2].color)}
+            return copy
+        }}
+        let freeAndMath=PKDrawing(strokes:free.strokes+additions)
+        try await write(freeAndMath)
+        report("mixed free and formula")
+        expect(unchanged(fixed) && text(1)=="$"+expected[1]!+"$" && text(3)=="$v^{2}$","actual PencilKit ink recognized in two different local templates")
+        let inCell=session.page.parts.filter{$0.cell?.at.row==1}
+        expect(inCell.count==7 && Set(inCell.compactMap(\.inkColor)).count>=3,"seven independent colored fields form one integral")
+        let pair=session.page.parts.filter{$0.cell?.at.row==3}
+        guard let square=pair.first(where:{$0.cell?.slot == .upper}),
+              let base=pair.first(where:{$0.cell?.slot == .base}) else {throw InkError.problem("Missing upper script")}
+        let combined=try proof(save:true),raw=try proof(raw:true,save:true)
+        expect(combined.pixels != raw.pixels,"mixed page exports raw or typeset on top of the question")
+        paper.configureGrid(visible:false)
+        let noLines=try proof()
+        expect(!paper.usesGrid && combined.pixels==noLines.pixels,"hiding the local guides changes no exported content")
+        guard let down=QuickChoice.suggestions(for:square,among:session.page.parts,grid:paper.recognitionGrid)
+                .first(where:{$0.label=="下标"})?.fragment else {throw InkError.problem("No script correction")}
+        session.correct(down);try await settled()
+        expect(text(3)=="$v_{2}$" && unchanged(fixed+inCell+[base,down]),"edit one index without reflowing any free handwriting")
+        let deleted=PKDrawing(strokes:free.strokes+groups.filter{$0.row==3}.flatMap(\.strokes))
+        session.select(.eraser)
+        try await write(deleted)
+        expect(unchanged(fixed+[base,down]) && text(1).isEmpty,"erasing a whole integral retains the corrected index and free ink")
+        paper.undo();try await settled()
+        session.select(.writing)
+        expect(text(1)=="$"+expected[1]!+"$" && unchanged(fixed+[base,down]),"undo restores the mixed page")
+        let original=paper.canvas.drawing
+        let keys=Set(groups.filter{$0.row==1}.flatMap(\.strokes).map(Origin.init))
+        let moved=shifted(original,keys,dx:52,dy:52)
+        try await simulate([moved])
+        expect(text(2)=="$"+expected[1]!+"$" && text(1).isEmpty && unchanged(fixed+[base,down]),"lasso moves only the selected local guide")
+        let freeKeys=Set(free.strokes.map(Origin.init))
+        let translated=shifted(paper.canvas.drawing,freeKeys,dx:18.25,dy:13.5)
+        try await simulate([translated])
+        let translatedItems=session.page.parts
+        expect(fixed.allSatisfy{a in translatedItems.contains{b in
+            b.id==a.id && abs((b.frame.minX-a.frame.minX)*ink.size.width-18.25)<0.1 &&
+            abs((b.frame.minY-a.frame.minY)*ink.size.height-13.5)<0.1
+        }} && unchanged([base,down]),"free ink can move by a fraction of a grid step")
+        let movedContent=session.page.plain
+        paper.save()
+        let reopened=BoardSession()
+        reopened.connect();try await settled(reopened)
+        expect(reopened.paper.hasLocalBands && !reopened.paper.gridVisible && unchanged(translatedItems,in:reopened.page.parts)
+               && movedContent==reopened.page.plain,"cold launch preserves a mixed PDF and corrected index")
+        reopened.interrupt()
+        paper.go(2);try await settled()
+        expect(paper.index==2 && !paper.hasInk && !paper.usesGrid && paper.bands.isEmpty,"second PDF page stays clean")
+        var offscreen=0
+        let result=try await paper.exportPDFPages(in:doc.id,pages:[1,2],raw:false,render:{ page in
+            offscreen+=1
+            let output=try await self.session.renderer.renderExistingPDFInk(page)
+            self.expect(output?.items.count==translatedItems.count,"offscreen export uses all existing free and local locks")
+            return output
+        },progress:{_,_ in})
+        defer {try? FileManager.default.removeItem(at:result.url.deletingLastPathComponent())}
+        let exported=CGPDFDocument(result.url as CFURL)
+        expect(offscreen==1 && exported?.numberOfPages==2 && result.fallbackPages==0 && paper.index==2,
+               "both PDF pages export in order without navigating or repeating OCR")
+        let backup=root.appendingPathComponent("class.physicsink")
+        try paper.backup(to:backup)
+        let restored=try paper.restore(from:backup);try await settled()
+        paper.go(4);try await settled()
+        expect(restored==3 && paper.index==4 && paper.hasLocalBands && paper.document?.id != doc.id &&
+               movedContent==session.page.plain && sameStrokes(translated,paper.canvas.drawing),
+               "editable backup restores free and gridded ink together in another document")
+    }
     func typography() async throws {
         session.cellMode = .chinese
         expect(paper.ruling == .chinese,"Chinese selects the divided grid")
@@ -922,6 +1027,12 @@ private extension Gray {
         session.connect()
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
+        if flags.contains("--local") {
+            try await localPage()
+            print("Local page checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+            return
+        }
         if flags.contains("--writing") || flags.contains("--typography") {
             if flags.contains("--typography") {try await typography()} else {try await writing()}
             print("Writing checks",checks,"failures",failures.count)

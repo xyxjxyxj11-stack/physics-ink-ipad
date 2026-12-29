@@ -1,6 +1,6 @@
 """Pack native PencilKit PDF crops as a standalone offline comparison.
 First run zsh tools/board-grid-probe.zsh --regular --proof.
-Also run zsh tools/science-board-probe.zsh --proof and repeat with --lasso.
+Also run zsh tools/science-board-probe.zsh --proof and repeat with --lasso and --local, separately.
 Run python3 tests/ui-layout.py for native captures. Requires pdftoppm.
 """
 from pathlib import Path
@@ -26,8 +26,11 @@ science = [
     ('science-lasso','套索移动后','向右移动两格、向下移动一格。拖动后，积分号、上下限、变量和微分保持原配色。',135,82,252,86),
 ]
 scenes=[]
-for name,title,caption,x,y,*size in science + labels:
+local=[('local','题纸混写','左边在局部小框里写积分和角标，右边直接在题纸上自由写。打开格线只会标出左边的模板。',32,44,692,203)]
+for name,title,caption,x,y,*size in science + labels + local:
     item = dict(title=title,caption=caption,x=x,y=y)
+    if name=='local':
+        item['guides']=[[52-x,52-y,208,52],[52-x,156-y,52,52]]
     for side in ('raw','clean'):
         if size:
             pdf = ROOT/'tmp/science-proof'/(name+'-'+side+'.pdf')
@@ -73,7 +76,11 @@ for filename,title,caption in [
     ('english-letters','一格一字','默认按落笔的格子逐字排版。单独打开英文，辅助线提示大小写高度。'),
     ('english-words','自然词距','同色英文空一格分词，空两格保留间距。字号和字体可以跟着整词排版。'),
     ('english-edit','改一个字母','点排版后的字母进行纠正，仍关联到原来那一个格。'),
-    ('han-grid','中文田字格','只开中文时增加浅色田字格。在方格设置中可以单独关闭辅助线。')
+    ('han-grid','中文田字格','只开中文时增加浅色田字格。在方格设置中可以单独关闭辅助线。'),
+    ('pdf-guide','题纸放格','在答题区放一个积分模板，其余区域保持无格。右边已经写好的 x² 仍在原处。'),
+    ('pdf-local','题纸作答','同一页的左侧按模板识别，右侧自由书写。PDF 原题没有参与笔迹识别。'),
+    ('choices-search','全文搜索','在本机查找章节与段落，点结果跳到题纸原文。没有文字层的扫描页可以按需识别。'),
+    ('choices-pdf-range','选页导出','输入 PDF 页码，可以只发相关题目。支持多个页码和连续范围，重复的页只导出一次。')
 ]:
     file=ROOT/'tmp/ui-layout'/(filename+'.png')
     png=file.read_bytes()
@@ -168,7 +175,8 @@ function choose(i){
    '<defs><pattern id="lines'+id+'" x="'+x+'" y="'+y+'" width="52" height="52" patternUnits="userSpaceOnUse">'+
    '<path d="M 0 52 V 0 H 52" stroke="#9bbab5" stroke-width=".85" fill="none"/></pattern></defs>'+
    '<image href="'+s[id]+'" width="'+s.w+'" height="'+s.h+'"/>'+
-   '<rect width="100%" height="100%" fill="url(#lines'+id+')" class="grid"/></svg>';
+   (s.guides || [[0,0,s.w,s.h]]).map(([l,t,w,h])=>'<rect x="'+l+'" y="'+t+'" width="'+w+'" height="'+h+'" fill="url(#lines'+id+')" class="grid"'+
+      (s.guides?' stroke="#83aea6" stroke-width=".7"':'')+'/>').join('')+'</svg>';
   document.getElementById(id).innerHTML=svg;
  }
 }

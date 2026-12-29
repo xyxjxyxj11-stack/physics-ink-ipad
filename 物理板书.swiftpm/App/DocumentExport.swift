@@ -141,6 +141,7 @@ extension Paper {
                       self.document == document, self.index == snapshot.selected else { throw CancellationError() }
                 let leaf = snapshot.pages[index]
                 guard leaf.number == page && leaf.source == id else { throw InkError.problem("题纸页码不匹配。") }
+                if !raw { try snapshot.checkMetadata(on: leaf, number: page) }
                 let file = snapshot.directory.appendingPathComponent(leaf.id.uuidString + ".drawing")
                 // Keep the actual active overlay, including manual corrections.
                 var printed = index == snapshot.selected ? try visiblePDFPage(raw: raw) : nil

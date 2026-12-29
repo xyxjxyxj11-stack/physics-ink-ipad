@@ -501,6 +501,8 @@ struct PaperDocument: Sendable, Equatable {
     private(set) var size = CGSize(width: 1194, height: 834)
     var pageID: String { book.pages[index].id.uuidString }
     var onChange: (() -> Void)?
+    // Retry any failed manual edits before a page switch, backup or update.
+    var onSaveMetadata: (() throws -> Void)?
     var onBegin: (() -> Void)?
     var onMove: (([PKStroke], CGPoint) -> Void)?
     var onFingerTap: ((CGPoint) -> Void)?
@@ -970,6 +972,7 @@ struct PaperDocument: Sendable, Equatable {
             if book.markDrawing(leaf.id, present: !drawing.strokes.isEmpty) { needIndexSave = true }
         }
         try writeIndex()
+        try onSaveMetadata?()
         rememberPosition()
     }
     func safeForUpdate() -> Bool {
@@ -2117,6 +2120,17 @@ extension Paper {
         let pages: [Leaf]
         let selected: Int
         let drawingIDs: Set<UUID>
+
+        func checkMetadata(on page: Leaf, number: Int) throws {
+            guard drawingIDs.contains(page.id) else { return }
+            let store = LocalPaperStorage(root: directory)
+            for (prefix, label) in [("fixed-", "排版记录"), ("check-", "校对记录")] {
+                let file = directory.appendingPathComponent(prefix + page.id.uuidString + ".json")
+                if store.missingMetadata(file) {
+                    throw InkError.problem("第 \(number) 页的\(label)缺失或异常。请先打开该页，核对恢复结果后再导出。")
+                }
+            }
+        }
     }
     func beginArchive() throws -> ArchiveState {
         guard !archiveInFlight else { throw InkError.problem("已有备份或恢复正在进行。") }

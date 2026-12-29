@@ -360,8 +360,13 @@ extension Paper {
     @MainActor func backup(to url: URL) throws {
         let state = try beginArchive()
         defer { endArchive() }
-        do { try NotebookArchive.exportBook(state, to: url) }
-        catch { throw backupFailure(error) }
+        do {
+            for (i, page) in state.pages.enumerated() {
+                try Task.checkCancellation()
+                try state.checkMetadata(on: page, number: i + 1)
+            }
+            try NotebookArchive.exportBook(state, to: url)
+        } catch { throw backupFailure(error) }
     }
     @MainActor @discardableResult func restore(from url: URL) throws -> Int {
         _ = try beginArchive()
@@ -388,7 +393,9 @@ extension Paper {
         do {
             let available = Set(try fm.contentsOfDirectory(atPath:state.directory.path))
             var names = Set<String>()
-            for page in state.pages {
+            for (i, page) in state.pages.enumerated() {
+                try Task.checkCancellation()
+                try state.checkMetadata(on: page, number: i + 1)
                 for kind in [NotebookArchive.Kind.drawing, .corrections, .fixed] {
                     names.insert(kind.filename(page.id))
                 }

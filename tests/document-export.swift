@@ -256,6 +256,22 @@ extension Paper {
                       "known ink failure cannot silently export a blank PDF or leave partial output, missing \(missing)")
             try saved.write(to: remotePage, options: .atomic)
         }
+        let locksURL = folder.appendingPathComponent("fixed-" + paper.book.pages[doc.rows[2]!].id.uuidString + ".json")
+        let savedLocks = try Data(contentsOf: locksURL)
+        try savedLocks.write(to: folder.appendingPathComponent(".physicsink-relief").appendingPathComponent(locksURL.lastPathComponent))
+        try fm.removeItem(at: locksURL)
+        var attachmentWarning = ""
+        do {
+            _ = try await paper.exportPDFPages(in: doc.id, pages: [2,4], raw: false,
+                render: renderer.renderExistingPDFInk, progress: { _,_ in })
+        } catch { attachmentWarning = error.localizedDescription }
+        try check(attachmentWarning.contains("第 2 页") && attachmentWarning.contains("排版记录") &&
+                  !fm.fileExists(atPath: locksURL.path), "missing known locks cannot silently alter a typeset PDF")
+        let rawOnly = try await paper.exportPDFPages(in: doc.id, pages: [2], raw: true,
+            render: renderer.renderExistingPDFInk, progress: { _,_ in })
+        try check(try PDFSample.proof(rawOnly.url, 1).pixels == failed.pixels,
+                  "raw PDF export stays available when an optional lock file is missing")
+        try savedLocks.write(to: locksURL, options: .atomic)
         try check(try catalog() == baseline && Data(contentsOf: doc.url) == original &&
                   Data(contentsOf: backup) == archive, "source PDF, locks, all notebook bytes and backup untouched")
         let copy = root.appendingPathComponent("after.physicsink")

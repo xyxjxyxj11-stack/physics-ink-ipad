@@ -1,0 +1,129 @@
+import Foundation
+import PencilKit
+import UIKit
+
+// This in-memory store is seeded only from the disposable B6 test. It does
+// not require or read any macOS or iPad user settings.
+final class UpgradePreferences {
+    static let shared=UpgradePreferences()
+    var values=[String:Any]()
+    func set(_ value:Any,forKey key:String){values[key]=value}
+    func register(defaults:[String:Any]){values.merge(defaults){a,_ in a}}
+    func string(forKey key:String)->String? {values[key] as? String}
+    func double(forKey key:String)->Double {values[key] as? Double ?? 0}
+    func bool(forKey key:String)->Bool {values[key] as? Bool ?? false}
+}
+
+@main struct UpgradeProbe {
+    struct Snapshot:Codable {
+        let id:String
+        let text:String
+        let parts:[Fragment]
+        let strokes:Int
+        let bands:[FormulaBand]
+        let isPDF:Bool
+    }
+    @MainActor static func main() async {
+        do { try await verify(); exit(0) }
+        catch {print("FAIL",error.localizedDescription);exit(1)}
+    }
+    @MainActor static func verify() async throws {
+        guard let path=ProcessInfo.processInfo.environment["UPGRADE_TEST"],
+              try Assets.userFolder().path.hasPrefix(path+"/") else {throw InkError.problem("Unisolated library")}
+        let root=URL(fileURLWithPath:path,isDirectory:true)
+        let prefs=root.appendingPathComponent("prefs.json")
+        let file=root.appendingPathComponent("baseline.json")
+        let archive=root.appendingPathComponent("baseline.physicsink")
+        let store=UpgradePreferences.shared
+        if FileManager.default.fileExists(atPath:prefs.path) {
+            store.values=try JSONSerialization.jsonObject(with:Data(contentsOf:prefs)) as? [String:Any] ?? [:]
+        }
+        store.set("upgrade",forKey:"checkedBuild")
+        let model=BoardSession(),p=model.paper
+        model.connect()
+        func wait() async throws {
+            for _ in 0..<900 where model.pending {try await Task.sleep(nanoseconds:40_000_000)}
+            if let issue=model.errorMessage {throw InkError.problem(issue)}
+            if model.pending {throw InkError.problem("Wait timed out")}
+        }
+        func check(_ success:Bool,_ reason:String)throws {
+            if !success {throw InkError.problem(reason+" "+model.page.plain)}
+            print("PASS",reason);fflush(stdout)
+        }
+        func capture()->Snapshot {
+            Snapshot(id:p.pageID,text:model.page.plain,parts:model.page.parts,strokes:p.canvas.drawing.strokes.count,
+                     bands:p.bands,isPDF:p.isPDF)
+        }
+        func enter(_ ink:PKDrawing)async throws {
+            p.canvasViewDidBeginUsingTool(p.canvas);p.canvas.drawing=ink
+            p.canvasViewDrawingDidChange(p.canvas);p.canvasViewDidEndUsingTool(p.canvas)
+            try await wait()
+        }
+        try await wait()
+        #if BASELINE
+        try check(!p.hasInk && p.count==1,"previous build starts in a clean transient directory")
+        model.delay=0.66;model.cellMode = .physics
+        model.chooseEnglish(NoteFace.all[6]);try await wait()
+        let sample=PenFixture.gridSample()
+        try await enter(PKDrawing(strokes:Array(sample.strokes.prefix(3))))
+        guard var v=model.page.parts.first(where:{$0.cell?.slot == .base}) else {throw InkError.problem("No base")}
+        v.kind = .formula;v.latex = #"\nu"#;v.note=""
+        model.correct(v);try await wait()
+        try check(model.page.parts.count==3 && model.page.plain.contains(#"\nu"#),"previous build stores explicit Greek correction")
+        var pages=[capture()]
+        p.addPage();try await wait()
+        try p.insertBand(FormulaBand(start:.init(row:1,col:1),kind:.integralSign))
+        let sign=ScienceInk(narrow:2.5).drawing{$0.row==1 && $0.col==1}
+        try await enter(sign)
+        p.configureGrid(visible:false)
+        try check(model.page.plain.contains(#"\int_{0}^{1}"#),"previous build stores local integral and both limits")
+        pages.append(capture())
+        let doc=root.appendingPathComponent("source.pdf")
+        let out=UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:1194,height:834))
+        try out.pdfData { ctx in
+            ctx.beginPage()
+            ("Offline B6 exercise" as NSString).draw(at:CGPoint(x:35,y:42),withAttributes:nil)
+        }.write(to:doc)
+        try p.importPDF(doc);try await wait()
+        try await enter(PenFixture.sample())
+        try check(p.isPDF && !p.usesGrid && model.page.plain.contains("F=ma"),"previous build stores unruled annotated PDF")
+        pages.append(capture())
+        p.go(1);try await wait();p.save()
+        try p.backup(to:archive)
+        try JSONEncoder().encode(pages).write(to:file)
+        try JSONSerialization.data(withJSONObject:store.values).write(to:prefs)
+        #else
+        let pages=try JSONDecoder().decode([Snapshot].self,from:Data(contentsOf:file))
+        let firstRun=CommandLine.arguments.contains("--upgrade")
+        try check(p.count==(firstRun ? 3:6) && p.index==1,"selection and page count preserved")
+        try check(!model.adaptive && abs(model.delay-0.66)<0.001 && model.englishFace==NoteFace.all[6] &&
+            !model.naturalEnglish,"manual timing, English font and one-letter mode preserved")
+        func compare(_ offset:Int)async throws {
+            for (i,old) in pages.enumerated() {
+                p.go(i+offset);try await wait()
+                let now=capture()
+                try check((old.id==now.id)==(offset==0) && old.text==now.text &&
+                    old.strokes==now.strokes && old.bands==now.bands && old.isPDF==now.isPDF,
+                    "leaf \(i+offset+1) retains strokes, templates and transcription")
+                try check(old.parts.count==now.parts.count && old.parts.allSatisfy{ a in now.parts.contains{
+                    $0.id==a.id && $0.cell==a.cell && $0.kind==a.kind && $0.value==a.value &&
+                    $0.frame==a.frame && $0.originalFrame==a.originalFrame
+                }},"leaf \(i+offset+1) retains locked glyphs, locations and identities")
+                try check(i != 1 || !p.gridVisible,"leaf \(i+offset+1) keeps hidden guides")
+                let data=try p.exportPDF()
+                guard let source=CGDataProvider(data:data as CFData),CGPDFDocument(source)?.numberOfPages==1 else {
+                    throw InkError.problem("PDF output failed")
+                }
+            }
+        }
+        try await compare(0)
+        if firstRun {
+            let added=try p.restore(from:archive);try await wait()
+            try check(added==3 && p.count==6,"previous build's backup appends three copies without overwriting originals")
+        }
+        try await compare(3)
+        p.go(1);try await wait();p.save()
+        try check(model.errorMessage==nil,"no spurious missing-ink or recovery warning")
+        #endif
+    }
+}
