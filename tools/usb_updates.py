@@ -183,9 +183,11 @@ def ready():
         raise Stop('等待指定的 iPad。')
     devices=run(['idevice_id','-l']).stdout.decode().splitlines()
     if target not in devices:raise Stop('请用数据线连接已配对的 iPad。')
-    locked=run(['xcrun','devicectl','device','info','lockState','--device',target,'--timeout','8']).stdout.decode()
-    if 'passcodeRequired: false' not in locked:raise Stop('请解锁 iPad，等待设备就绪。')
-    r=run([USB,'--update-status'],ok=(0,3))
+    # Use the OS decision on paired access. A sleeping display is not a proxy
+    # for app state. Never replace an explicit, current idle notice with a guess.
+    try:r=run([USB,'--update-status'],ok=(0,3))
+    except Stop:
+        raise Stop('无法读取更新状态。请确认设备连接，必要时解锁 iPad。') from None
     if r.returncode==3:raise Stop('尚无应用更新设置。首次请安装支持自动更新的版本并打开一次。')
     d=checked_notice(json.loads(r.stdout),time.time())
     if d['build']!=version():raise Stop('版本已变化。请打开新版物理板书并回到主屏幕。')
@@ -220,11 +222,12 @@ def watch(once):
                 message=update(observed,newest())
                 prior=signature
                 nextcheck=time.monotonic()+INTERVAL
-            else:message=last
+            else:message='已是最新发布版本。'
             if message!=last or once:print(message,flush=True)
             last=message
             if once:return
         except (OSError,ValueError,Stop) as exc:
+            prior=None
             message=str(exc) if isinstance(exc,Stop) else '设备暂不可读或网络异常，已暂停本次更新。'
             if once:raise Stop(message)
             if message!=last:print(message,flush=True)

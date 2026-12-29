@@ -9,7 +9,7 @@ let package = Package(
         .iOSApplication(
             name:"物理板书",targets:["InkPad"],
             bundleIdentifier:"com.lzy.PhysicsInk.Playground",
-            displayVersion:"1.0",bundleVersion:"3",
+            displayVersion:"1.0",bundleVersion:"4",
             appIcon:.asset("AppIcon"),accentColor:.presetColor(.teal),
             supportedDeviceFamilies:[.pad],
             supportedInterfaceOrientations:[.portrait,.landscapeLeft,.landscapeRight,

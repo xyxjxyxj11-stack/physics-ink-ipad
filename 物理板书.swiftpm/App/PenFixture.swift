@@ -49,7 +49,7 @@ enum PenFixture {
 
   /// Independent PencilKit fixture on 52 pt paper. Strokes 0, 1 and 2
   /// deliberately represent three separate pen lifts in the same cell.
-  @MainActor static func gridSample() -> PKDrawing {
+  @MainActor static func gridSample(scriptWidth:CGFloat=1.95) -> PKDrawing {
     var strokes=[PKStroke]()
     func pen(_ row:Int,_ col:Int,_ vertices:[(Int,Int)],_ width:CGFloat=2.6) {
       var points=[PKStrokePoint]()
@@ -72,11 +72,11 @@ enum PenFixture {
     let squared=[(36,8),(38,5),(41,4),(45,5),(46,8),(44,11),(36,18),(41,18),(47,17)]
     // v₀²   x²
     pen(2,2,[(5,15),(9,18),(15,34),(17,37),(20,36),(24,29),(30,14)])
-    pen(2,2,[(42,33),(39,33),(36,37),(36,43),(38,46),(42,47),(46,44),(47,39),(46,35),(42,33)],1.95)
-    pen(2,2,squared,1.95)
+    pen(2,2,[(42,33),(39,33),(36,37),(36,43),(38,46),(42,47),(46,44),(47,39),(46,35),(42,33)],scriptWidth)
+    pen(2,2,squared,scriptWidth)
     pen(2,3,[(6,14),(17,25),(29,38)])
     pen(2,3,[(29,14),(21,21),(6,38)])
-    pen(2,3,squared,1.95)
+    pen(2,3,squared,scriptWidth)
     // F = m a
     pen(4,2,[(9,10),(8,24),(7,41)])
     pen(4,2,[(7,11),(31,10)])

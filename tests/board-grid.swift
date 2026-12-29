@@ -55,7 +55,7 @@ private struct GridProof {
     @MainActor static func run() async throws {
         guard let folder=ProcessInfo.processInfo.environment["GRID_PROBE_FOLDER"],
               try Assets.userFolder().path.hasPrefix(folder+"/") else {throw InkError.problem("Storage isolation failed")}
-        let model=BoardSession(), fixture=PenFixture.gridSample()
+        let model=BoardSession(), fixture=PenFixture.gridSample(scriptWidth:CommandLine.arguments.contains("--regular") ? 2.5:1.95)
         let paper=model.paper, canvas=paper.canvas
         model.cellMode = .physics
         model.delay=0.45
@@ -119,6 +119,16 @@ private struct GridProof {
         let values=["v","0","2"]
         let expected=values+["x","2","F","=","m","a",#"\omega"#,"+",#"\Delta"#,#"\theta"#,"+"]
         func pageProof()throws->GridProof {try GridProof(paper.exportPDF(),paper.size)}
+        func saveProof(_ name:String)throws {
+            guard CommandLine.arguments.contains("--proof") else {return}
+            let raw=model.raw
+            defer {model.raw=raw}
+            let root=URL(fileURLWithPath:folder,isDirectory:true)
+            for mode in ["raw","clean"] {
+                model.raw=mode=="raw"
+                try paper.exportPDF().write(to:root.appendingPathComponent(name+"-"+mode+".pdf"),options:.atomic)
+            }
+        }
         func unchanged(_ reference:[Fragment],in parts:[Fragment])->Bool {
             reference.allSatisfy { old in
                 parts.contains { new in
@@ -157,6 +167,7 @@ private struct GridProof {
         try verify(complete.map(\.value)==expected && unchanged(first,in:complete),"all 14 physics glyphs including Greek and x squared")
         try verify((model.page.outsideGrid ?? 0)==0 && canvas.drawing==fixture,"no skipped cells or changes to source")
         let proof=try pageProof()
+        try saveProof("symbols")
         try verify(complete.allSatisfy{proof.ink($0.frame.applying(scale))>=8},"all 14 glyphs present in their own exported frames")
         try verify(proof.ink(CGRect(x:360,y:0,width:700,height:800))==0,"no grid or content painted in blank area")
         let page1=paper.pageID
@@ -209,6 +220,7 @@ private struct GridProof {
         let marked=PKDrawing(strokes:colored+[marker])
         try await write(marked)
         let markedProof=try pageProof()
+        try saveProof("colors")
         let clear=CGRect(x:178,y:123,width:55,height:14)
         let yellow=markedProof.yellow(clear),behind=markedProof.yellow(frames[0].insetBy(dx:4,dy:10))
         print("Export yellow pixel counts",yellow,behind)
@@ -219,6 +231,32 @@ private struct GridProof {
         try verify(unchanged(painted,in:model.page.parts) && (try pageProof()).yellow(clear)==0,"undo removes only the highlight")
         paper.redo();try await wait(model)
         try verify(unchanged(painted,in:model.page.parts) && (try pageProof()).yellow(clear)>100,"redo restores highlight")
+        // Keep the scripts in place even if the main letter is replaced later,
+        // including after the user switches the language of surrounding notes.
+        let indices=Array(painted.dropFirst()),onlyScripts=Array(colored.dropFirst())+[marker]
+        try await write(PKDrawing(strokes:onlyScripts))
+        try verify(unchanged(indices,in:model.page.parts) && model.page.parts.count==2,
+                   "erasing the base keeps each of the two scripts fixed")
+        model.cellMode = .chinese
+        try await wait(model)
+        let newBase=fixture.strokes[3...4].map { s -> PKStroke in
+            var letter=s
+            letter.transform=CGAffineTransform(translationX:-52,y:0)
+            return letter
+        }
+        try await write(PKDrawing(strokes:onlyScripts+newBase))
+        let replacement=model.page.parts
+        report("Replacement")
+        try verify(unchanged(indices,in:replacement) && replacement.count==3 &&
+                   replacement.first?.cell==painted.first?.cell && replacement.first?.frame==painted.first?.frame &&
+                   replacement.first?.kind == .formula && replacement.first?.value.lowercased()=="x",
+                   "a replacement base fits the original slot without displacing scripts")
+        paper.undo();try await wait(model)
+        paper.undo();try await wait(model)
+        model.cellMode = .physics
+        try await wait(model)
+        try verify(unchanged(painted,in:model.page.parts) && model.page.parts.count==3,
+                   "undo replacement and erasure restores all three colored glyphs")
         if #available(iOS 27.0,macCatalyst 27.0,*) {
             model.select(.eraser)
             func cut(_ drawing:PKDrawing,x:Int,y:Int,length:Int,width:CGFloat)->PKDrawing {
@@ -238,12 +276,14 @@ private struct GridProof {
             paper.canvasViewDidEndUsingTool(canvas)
             try await wait(model)
             let partialSource=try paper.snapshot()
+            try saveProof("partial")
             try verify(source.pixels != partialSource.pixels && unchanged(painted,in:model.page.parts),"partial erasure changes source but keeps all glyphs")
             let trimmed=cut(partial,x:146,y:104,length:21,width:16)
             try await write(trimmed)
             let kept=Array(painted.prefix(2))
             try verify(unchanged(kept,in:model.page.parts) && model.page.parts.count==2,"full erasure of superscript preserves base and subscript")
             let removedProof=try pageProof()
+            try saveProof("removed")
             try verify(removedProof.ink(frames[2])==0 && removedProof.ink(frames[1])>8 && removedProof.ink(frames[0])>8,"PDF removes superscript only")
             paper.undo();try await wait(model)
             try verify(unchanged(painted,in:model.page.parts) && (try pageProof()).ink(frames[2])>8,"undo restores exact exponent and frame")
@@ -253,6 +293,7 @@ private struct GridProof {
             try await write(PKDrawing(strokes:[marker]))
             try verify(model.page.empty && paper.hasInk && paper.handwriting.strokes.isEmpty && (try paper.snapshot()).inkBox()==nil,"marker alone leaves no recognized or source text")
             let markerOnly=try pageProof()
+            try saveProof("marker")
             try verify(markerOnly.yellow(clear)>100 && markerOnly.count(frames[2]){r,g,b in r>g+50 && r>b+35}==0,"no ghost text over marker-only PDF")
             paper.undo();try await wait(model)
             try verify(unchanged(painted,in:model.page.parts),"undo full writing removal restores all identities")
@@ -321,6 +362,7 @@ private struct GridProof {
         try verify(vertical.map(\.value)==["F","=","m","a"] && vertical.compactMap{$0.cell?.at}==positions,
                    "vertical F=ma keeps all four rows in the same column")
         let column=try pageProof()
+        try saveProof("vertical")
         try verify(vertical.allSatisfy{column.ink($0.frame.applying(scale))>8} &&
                    column.ink(CGRect(x:160,y:190,width:180,height:245))==0,
                    "vertical PDF output stays vertical without horizontal spill")

@@ -67,6 +67,27 @@ enum PageLayout {
         }
         return false
     }
+    /// Re-read a single numerator only when we can isolate an actual bar.
+    /// Use the first broad strip so a sloped bar doesn't leak into the crop.
+    static func numerator(_ g:Gray)->Gray? {
+        guard let box=g.inkBox(below:185) else {return nil}
+        let segments=parts(g,box,gap:0.036)
+        guard segments.count==3,let q=segments.last,q.height>=32,
+              fractionStroke(g,q),equalsColumn(g,segments[1]).count==1 else {return nil}
+        let half=max(1,q.height/24)
+        var bestWidth=0,bar=q.cy
+        for y in (q.t+q.height/3)..<(q.b-q.height/3) {
+            let strip=Box(q.l,y-half,q.r,y+half+1)
+            let longest=runs(spans(g,strip,horizontal:false),limit:1,bridge:1).map(\.count).max() ?? 0
+            if longest>bestWidth {bar=y;bestWidth=longest}
+        }
+        guard bestWidth*5>=q.width*4,
+              let top=g.inkBox(Box(q.l,q.t,q.r,bar-max(2,half/2)),below:185),
+              let bottom=g.inkBox(Box(q.l,bar+half+1,q.r,q.b),below:185),
+              min(top.height,bottom.height)*4>=q.height,top.width*5<q.width*4,
+              abs(top.cx-bottom.cx)*4<=q.width else {return nil}
+        return g.crop(top,margin:max(2,top.height/10))
+    }
     /// An equals sign has two short parallel strokes, separated by clear ink-free
     /// space. One x column may contain several such signs in a derivation.
     private static func equalsColumn(_ g:Gray,_ column:Box) -> [Box] {
@@ -221,6 +242,41 @@ enum PageLayout {
         return runs(vector,limit:1,bridge:gapWidth).compactMap { span in
             g.inkBox(Box(line.l+span.lowerBound,line.t,line.l+span.upperBound,line.b),below:185)
         }.filter{$0.area>10}
+    }
+    /// Blank pages and annotated PDFs have no fixed cell addresses. Reject
+    /// only clear runs of similar, evenly spaced, diagonally placed glyphs.
+    /// A slanted pen nib, fraction bar or raised index is not a writing axis.
+    static func diagonalLine(_ g:Gray,_ area:Box)->Bool {
+        guard min(area.width,area.height)>=26 else {return false}
+        for across in [true,false] {
+            let smaller=min(area.width,area.height)
+            let v=spans(g,area,horizontal:!across)
+            // Bridge the short white seam between radicals within a Han glyph.
+            let strips=runs(v,limit:1,bridge:min(6,max(3,smaller/32)))
+            guard (3...20).contains(strips.count) else {continue}
+            let pieces=strips.compactMap { strip -> Box? in
+                let slice=across ? Box(area.l+strip.lowerBound,area.t,area.l+strip.upperBound,area.b)
+                                 : Box(area.l,area.t+strip.lowerBound,area.r,area.t+strip.upperBound)
+                return g.inkBox(slice,below:185)
+            }
+            guard let a=pieces.first,let b=pieces.last,pieces.count==strips.count else {continue}
+            let typical=pieces.map{max($0.width,$0.height)}.sorted()[pieces.count/2]
+            guard typical>=10,pieces.allSatisfy({ q in
+                min(q.width,q.height)*3>=typical && max(q.width,q.height)*2<=typical*3
+            }) else {continue}
+            func along(_ q:Box)->Int {across ? q.cx:q.cy}
+            func cross(_ q:Box)->Int {across ? q.cy:q.cx}
+            let advance=along(b)-along(a),drift=cross(b)-cross(a)
+            guard advance>0,abs(drift)*4>=advance,abs(drift)*5>=typical*3 else {continue}
+            let consistent=zip(pieces,pieces.dropFirst()).allSatisfy { left,right in
+                let step=along(right)-along(left),rise=cross(right)-cross(left)
+                let residual=(cross(right)-cross(a))*advance-(along(right)-along(a))*drift
+                return step*2>=typical && step<=typical*2 && rise*drift>0 &&
+                    abs(rise)*8>=step && abs(residual)*5<=typical*advance
+            }
+            if consistent {return true}
+        }
+        return false
     }
     /// Keep large drawings visible, even if an OCR engine is confident they
     /// look like a single character (axes → 上, a circuit → 中, a circle → O).

@@ -230,7 +230,9 @@ struct GridReader {
                     let b=sample.box
                     let crop=page.crop(b,margin:max(3,b.height/9))
                     let script=sample.slot.isScript
-                    let type:CellMode=script || (sample.slot == .base && contextual == .auto) ? .physics:contextual
+                    let replacingBase=sample.slot == .base && tile.fixed.contains(where:{$0.isScript})
+                    let symbolMode=sample.slot == .base && (contextual == .auto || (replacingBase && contextual != .greek))
+                    let type:CellMode=script || symbolMode ? .physics:contextual
                     let answer:Answer?
                     if let hint {answer=(.text,hint,"")}
                     else {answer=try read(crop,mode:type,script:script,tall:b.height*100>=tile.box.height*58,prior:initial)}

@@ -11,7 +11,7 @@ private struct Example {
     var ink=Gray(450,535)
     var expected=[[Marker]]()
     var vertical=true
-    mutating func add(_ text:String,glyphs:[String:Gray],x:Int,y:Int,size:Int=63,gap:Int=11,jitter:Int=0) throws {
+    mutating func add(_ text:String,glyphs:[String:Gray],x:Int,y:Int,size:Int=63,gap:Int=11,jitter:Int=0,driftPerGlyph:Int=0) throws {
         var marks=[Marker]()
         var advance=0
         for (i,ch) in text.enumerated() {
@@ -19,7 +19,7 @@ private struct Example {
             let scale=Double(size+[0,-jitter/2,jitter,1][i%4])/Double(max(bitmap.width,bitmap.height))
             let w=Int((Double(bitmap.width)*scale).rounded()), h=Int((Double(bitmap.height)*scale).rounded())
             let g=try bitmap.resized(w,h)
-            let drift=[0,jitter,-jitter/2,jitter/2][i%4]
+            let drift=[0,jitter,-jitter/2,jitter/2][i%4]+driftPerGlyph*i
             let px=x+(vertical ? (size-w)/2+drift:advance)
             let py=y+(vertical ? advance:(size-h)/2+drift)
             precondition(px>=0 && py>=0 && px+w<ink.width && py+h<ink.height)
@@ -66,6 +66,17 @@ private func fixtures() throws -> [Example] {
             for (n,row) in group.enumerated() {try panel.add(row,glyphs:glyphs,x:35,y:40+n*94,size:58,gap:12,jitter:1)}
             result.append(panel)
         }
+        for vertical in [true,false] {
+            for delta in [-62,-39,-25,25,39,62] {
+                for word in ["动量守恒","加速度"] {
+                    let offset=delta<0 ? 218:24
+                    var skew=Example(name:"diagonal-\(face)-\(vertical)-\(delta)-\(word)",vertical:vertical)
+                    try skew.add(word,glyphs:glyphs,x:vertical ? offset:37,y:vertical ? 37:offset,
+                                 size:51,gap:12,jitter:1,driftPerGlyph:delta)
+                    result.append(skew)
+                }
+            }
+        }
     }
     return result
 }
@@ -94,13 +105,15 @@ private func point(_ f:Fragment,_ im:Gray) -> Box {
                     return f.kind == .text && f.text==a.letter && abs(r.cx-a.region.cx)<=d && abs(r.cy-a.region.cy)<=d
                 }
             }.count
-            let misplaced=source.filter{f in
+            let wrongAxis=source.filter{f in
                 let b=point(f,img)
                 if f.kind == .ink {return false}
                 if !fixture.vertical && f.vertical==true {return true}
                 let inBox=wanted.filter{$0.region.shared(b).area*2>$0.region.area}
                 return inBox.count>=2 && (inBox.map{$0.region.cy}.max() ?? 0)-(inBox.map{$0.region.cy}.min() ?? 0)>b.height/3 && f.vertical != true
             }.count
+            let misplaced=fixture.name.hasPrefix("diagonal-") ?
+                (source.isEmpty ? 1:source.filter{$0.kind != .ink}.count) : wrongAxis
             let recognized=source.map{f in (f.kind == .ink ? "·":f.vertical==true ? "↓":"→")+f.value}.joined(separator:"|")
             let groups=fixture.expected.allSatisfy{column in source.contains{f in f.kind == .text && (f.vertical==true)==fixture.vertical && f.text==column.map{$0.letter}.joined()}}
             let exact=correct==wanted.count && gs.count==wanted.count && misplaced==0

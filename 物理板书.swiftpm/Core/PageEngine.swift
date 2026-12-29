@@ -110,6 +110,17 @@ actor PageEngine {
         }
         return best
     }
+    private func assistedEquation(_ value:String,hint:String,image:Gray) throws -> (tex:String,note:String) {
+        let original=library.adjust(value,ocr:hint)
+        guard original.note.isEmpty,value.contains("frac"),library.bonus(value)==0,
+              value.hasRx(#"^[A-Za-z]=\\(?:d|t)?frac\{[A-Za-z]\}\{[A-Za-z]\}$"#),
+              let crop=PageLayout.numerator(image),let words=lines,let math=equations else {return original}
+        try Task.checkCancellation()
+        let letter=try words.read(crop)
+        guard letter.score>0.90,letter.value.tight.count==1,
+              let result=try library.recoverNumerator(value,ocr:hint,word:letter,math:math.read(crop)) else {return original}
+        return (result,"单独识别了分子，请核对分子和变量大小写")
+    }
     private func vertical(_ im:Gray,box:Box) throws -> Fragment? {
         guard box.height*10>=box.width*15,box.width>11 else {return nil}
         let possibleRule=PageLayout.fractionStroke(im,box)
@@ -207,7 +218,7 @@ actor PageEngine {
             }
             let (base,adjusted)=Physics.refine(proposed,evidence:raw,assist:assist)
             if !adjusted.isEmpty {note=adjusted}
-            let match=assist ? library.adjust(base,ocr:raw):(tex:base,note:"")
+            let match=assist ? try assistedEquation(base,hint:raw,image:im):(tex:base,note:"")
             let latex=match.tex
             if !match.note.isEmpty {note=match.note}
             item.latex=latex
@@ -248,7 +259,8 @@ actor PageEngine {
         let image=try Gray.decode(data)
         if kind == .formula {
             let hint=try text(image).value
-            return library.adjust(Physics.tidy(try formula(image,hint:hint).value),ocr:hint).tex
+            let value=Physics.tidy(try formula(image,hint:hint).value)
+            return try assistedEquation(value,hint:hint,image:image).tex
         }
         return try text(image).value
     }
@@ -257,12 +269,26 @@ actor PageEngine {
         let page=PageLayout.clean(input)
         let normal=PageLayout.bands(page)
         guard !normal.isEmpty else {return InkPage(rows:[])}
+        func diagonalInk(_ box:Box)->Fragment {
+            let frame=box.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
+            return Fragment(kind:.ink,text:"",latex:"",note:"斜排只保留原笔迹",
+                            source:cut(page,box).png() ?? Data(),frame:frame)
+        }
+        // A steep diagonal can split into separate bands. Test the whole
+        // group before treating each character as a standalone line.
+        if (2...20).contains(normal.count),let start=normal.first {
+            let united=normal.dropFirst().reduce(start){$0.joined($1)}
+            if PageLayout.diagonalLine(page,united) {return InkPage(rows:[[diagonalInk(united)]])}
+        }
         try load()
         let bands=try resolvedBands(page,rows:normal,assist:assist)
         var rows=[[Fragment]](), count=0
         for box in bands {
             try Task.checkCancellation()
             guard count<84,rows.count<36 else {return InkPage(rows:rows,truncated:true)}
+            if PageLayout.diagonalLine(page,box) {
+                rows.append([diagonalInk(box)]);count+=1;continue
+            }
             var current=[Fragment]()
             let columns=PageLayout.columns(page,box)
             let parts=try columns.flatMap{try regions(page,$0)}

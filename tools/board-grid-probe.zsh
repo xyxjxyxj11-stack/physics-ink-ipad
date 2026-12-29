@@ -37,5 +37,20 @@ with tempfile.TemporaryDirectory(prefix='InkGrid-probe-') as folder:
         '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
         '-o',exe,*files,'tests/board-grid.swift'],check=True)
     env = dict(os.environ,TMPDIR=folder+'/',HOME=folder,CFFIXED_USER_HOME=folder,GRID_PROBE_FOLDER=folder)
-    sys.exit(subprocess.run([exe,*sys.argv[1:]],env=env,timeout=110).returncode)
+    run=subprocess.run([exe,*sys.argv[1:]],env=env,timeout=110)
+    if run.returncode==0 and '--proof' in sys.argv:
+        # Export only pairs from this run's isolated, deterministic pen fixture.
+        out=Path('tmp/grid-proof')
+        out.mkdir(exist_ok=True,parents=True)
+        for name,box in [('symbols',(82,82,260,304)),('vertical',(60,180,140,264)),
+                         ('colors',(80,86,192,88)),('partial',(80,86,192,88)),
+                         ('removed',(80,86,192,88)),('marker',(80,86,192,88))]:
+            for view in ('raw','clean'):
+                base=name+'-'+view
+                source=tmp/(base+'.pdf')
+                if not source.exists():continue
+                x,y,w,h=(n*3 for n in box)
+                subprocess.run(['pdftoppm','-png','-r','216','-singlefile','-x',str(x),'-y',str(y),
+                                '-W',str(w),'-H',str(h),source,out/base],check=True)
+    sys.exit(run.returncode)
 PY

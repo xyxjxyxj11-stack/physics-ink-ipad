@@ -129,8 +129,8 @@ struct CellGrid:Sendable {
                 occupied.insert(at)
             }
         }
-        // A script attached to an existing base always belongs to that cell.
-        let legal=found.filter{$0.fixed.contains(.base) || !Self.diagonal($0.at,in:occupied)}
+        // An edit in a partially occupied cell belongs to that existing cell.
+        let legal=found.filter{!$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
         return (legal,rejected+found.count-legal.count)
     }
     /// Find a white gap between a main glyph and its small, high or low
@@ -141,7 +141,14 @@ struct CellGrid:Sendable {
         func y(_ f:Double)->Int {q.t+Int((Double(q.height)*f).rounded())}
         let whole=[Sample(slot:.whole,box:p)]
         let hasBase=locked.contains(.base)
+        let replacingBase = !hasBase && locked.contains(where:{$0.isScript})
         if locked.isEmpty && (mode == .chinese || mode == .english) {return whole}
+        // A surviving script reserves the right edge, even after changing
+        // languages. Do not let a full-cell character cover a locked index.
+        if replacingBase {
+            guard p.l<x(0.54) else {return []}
+            if p.r<=x(0.65) {return [Sample(slot:.base,box:p)]}
+        }
         if !hasBase && (p.r<x(0.64) || p.l>x(0.54)) {return whole}
         var cuts=[Int]()
         if hasBase {cuts=[x(0.56)]}
@@ -169,7 +176,7 @@ struct CellGrid:Sendable {
             }
             if samples.contains(where:{$0.slot.isScript}) {return samples}
         }
-        return hasBase ? []:whole
+        return hasBase || replacingBase ? []:whole
     }
 }
 

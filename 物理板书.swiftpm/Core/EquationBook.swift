@@ -150,6 +150,24 @@ struct EquationIndex:Sendable {
         }
         return matches.count==1 ? matches[0]:nil
     }
+    /// A matching catalogue entry is insufficient on its own. Require both
+    /// readers on the isolated numerator, plus case evidence on the left.
+    func recoverNumerator(_ parsed:String,ocr:String,word:Reading,math:Reading)->String? {
+        let hint=EquationSpelling.key(ocr)
+        guard parsed.hasRx(#"^[A-Za-z]=\\(?:d|t)?frac\{[A-Za-z]\}\{[A-Za-z]\}$"#),
+              bonus(parsed)==0,hint.hasRx(#"^[A-Za-z]="#),
+              let lhs=hint.first,let old=parsed.first,old.lowercased()==lhs.lowercased(),
+              word.score>0.90,math.score>0.60,
+              word.value.tight==math.value.tight,word.value.tight.count==1,
+              let letter=word.value.tight.first,letter.isASCII,letter.isLetter,
+              let brace=parsed.firstIndex(of:"{") else {return nil}
+        let n=parsed.index(after:brace)
+        guard parsed[n].lowercased() != letter.lowercased() else {return nil}
+        var candidate=parsed
+        candidate.replaceSubrange(n...n,with:String(letter))
+        candidate=String(lhs)+candidate.dropFirst()
+        return verbatim(EquationSpelling.key(candidate))==nil ? nil : candidate
+    }
     /// Restrict recognition assistance to one whole relation. Never overwrite
     /// the following numerical substitution or a student's own derivation.
     func adjust(_ parsed:String,ocr:String)->(tex:String,note:String) {

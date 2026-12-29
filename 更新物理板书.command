@@ -10,11 +10,7 @@ if [[ "$#" -gt 1 || ( "$#" -eq 1 && "$1" != "--check" && "$1" != "--prepared" ) 
 fi
 if [[ "$*" != "--check" ]]; then
   if ! python3 tools/ipad_status.py --usb; then
-    echo '请用数据线连接并解锁指定的 iPad，再双击运行。不会卸载原应用。'
-    exit 1
-  fi
-  if ! xcrun devicectl device info lockState --device "$(python3 tools/ipad_status.py --udid)" --timeout 10 2>/dev/null | grep -q 'passcodeRequired: false'; then
-    echo '请解锁 iPad 并保持亮屏后再试。'
+    echo '请用数据线连接已配对的 iPad，必要时解锁以允许 USB 访问。不会卸载原应用。'
     exit 1
   fi
 fi
@@ -34,6 +30,20 @@ app="$stage/PhysicsInk.app"
 echo '正在核对签名、目标设备和有效期。'
 ./tools/paired-install.sh --check "$app"
 if [[ "$*" == "--check" ]]; then exit 0; fi
+# Re-signing the same build is intentional. A downloaded release must never
+# be replaced by an older local checkout during a renewal.
+python3 - "$app" <<'PY'
+import plistlib, re, subprocess, sys
+from pathlib import Path
+current=subprocess.check_output(['./tools/paired-install.sh','--status'],text=True).strip()
+signed=plistlib.loads((Path(sys.argv[1])/'Info.plist').read_bytes())
+bundle=signed['CFBundleIdentifier']
+if current!=bundle+' not installed':
+    m=re.fullmatch(re.escape(bundle)+r' installed\s+[\d.]+\s+build ([1-9]\d*)',current)
+    if not m:sys.exit('无法确认设备上的版本，已保留原应用。')
+    if int(m[1])>int(signed['CFBundleVersion']):
+        sys.exit('iPad 上的版本更新，请先同步本机工程。已取消降级。')
+PY
 # Use the Apple path when its development services are ready. The normal USB
 # development install below verifies the same app, provisioning team and UDID.
 done_install=0

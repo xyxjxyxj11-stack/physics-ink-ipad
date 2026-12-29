@@ -36,6 +36,36 @@ import Foundation
         precondition(v=="v^{2}=u^{2}+2as=V_{1}^{2}")
         precondition(!index.suggestions(#"z\approx\frac{v}{c}"#).isEmpty)
         precondition(index.bonus(#"z\approx\frac{v}{c}"#)>0)
+        func reading(_ v:String,_ confidence:Float=0.99)->Reading {
+            Reading(value:v,score:confidence,lowest:confidence)
+        }
+        let proposed = #"c=\frac{a}{V}"#
+        let correct = #"C=\frac{Q}{V}"#
+        let q=reading("Q")
+        let trials:[(String,String,Reading,Reading,String?)]=[
+            (proposed,"C=",q,q,correct),
+            (proposed,"C=",reading("a"),reading("a"),nil),
+            (proposed,"C=",reading("Q",0.5),q,nil),
+            (proposed,"C=",q,reading("Q",0.4),nil),
+            (proposed,"C=",q,reading("a"),nil),
+            (proposed,"C=",q,reading("q"),nil),
+            (proposed,"C=",reading("Qx"),reading("Qx"),nil),
+            (proposed,"Z=",q,q,nil),
+            (proposed,"",q,q,nil),
+            (proposed+"=0.25","C=",q,q,nil),
+            (#"C=\frac{q}{V}"#,"C=",q,q,nil),
+            (#"C=\frac{a}{v}"#,"C=",q,q,nil),
+            (#"C=\frac{a}{V^2}"#,"C=",q,q,nil),
+            (#"C=\frac{a_{0}}{V}"#,"C=",q,q,nil),
+            (#"C=-\frac{a}{V}"#,"C=",q,q,nil),
+            (#"C=\frac{0}{V}"#,"C=",q,q,nil),
+            (correct,"C=",reading("a"),reading("a"),nil)
+        ]
+        for (expr,hint,words,math,expected) in trials {
+            let actual=index.recoverNumerator(expr,ocr:hint,word:words,math:math)
+            guard actual==expected else {throw InkError.problem("Incorrect isolated numerator decision for \(expr)")}
+            passed+=1
+        }
         let all=book.entries.flatMap{[$0.tex]+$0.aliases}
         precondition(all.allSatisfy(Physics.valid))
         print("PASS",passed+3,"equation controls,",book.entries.count,"catalogue entries,",all.count,"spellings")

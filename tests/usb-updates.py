@@ -12,6 +12,22 @@ SAMPLE=dict(schema=1,build=3,automatic=True,active=False,request='',published=NO
 START=('FAKE-UNIT-TEST',SAMPLE)
 REQUEST='500F8F76-66E7-45D3-8AAC-E7A0383AFEDD'
 class UpdateTests(unittest.TestCase):
+    def test_paired_idle_not_display_state(self):
+        target='A'*24
+        def read(args,**kwargs):
+            if '--udid' in args:return sp.CompletedProcess(args,0,target.encode())
+            if args[0]=='idevice_id':return sp.CompletedProcess(args,0,(target+'\n').encode())
+            if '--update-status' in args:return sp.CompletedProcess(args,0,json.dumps(SAMPLE).encode())
+            if '--status' in args:return sp.CompletedProcess(args,0,(u.BUNDLE+' installed  1.0  build 3\n').encode())
+            self.fail('Unexpected call when checking an idle app')
+        with patch.object(u,'run',side_effect=read),patch.object(u.time,'time',return_value=NOW):
+            self.assertEqual(u.ready(),(target,SAMPLE))
+    def test_inaccessible_idle_notice(self):
+        target='B'*24
+        for output in (u.Stop('denied'),sp.CompletedProcess([],3,b'')):
+            with self.subTest(output=output),patch.object(u,'run',side_effect=[
+                sp.CompletedProcess([],0,target.encode()),sp.CompletedProcess([],0,target.encode()),output]),self.assertRaises(u.Stop):
+                u.ready()
     def test_disabled_requests(self):
         self.assertEqual(u.checked_notice(SAMPLE,NOW),SAMPLE)
         once=dict(SAMPLE,automatic=False,request=REQUEST)
