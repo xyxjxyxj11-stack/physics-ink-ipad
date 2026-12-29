@@ -189,9 +189,14 @@ struct FormulaOptions: View {
                 }
                 BandDiagram(band: band).frame(height: 56)
                 Text(kind.guidance).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                if !paper.usesGrid && paper.hasInk {
-                    Text("这页已按无格方式书写。请在新空白页使用公式格。").font(.footnote).foregroundStyle(.secondary)
-                } else if capacity < 1 {
+                if !paper.usesGrid {
+                    Toggle("显示局部公式格",isOn:Binding(get:{paper.gridVisible},set:{paper.configureGrid(visible:$0)}))
+                        .font(.subheadline)
+                    Text(paper.gridVisible ? "点空白处放置，仅此段按格识别。其他位置照常自由书写。" :
+                         "已隐藏模板线。模板内仍按格识别，其他位置照常自由书写。")
+                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if capacity < 1 || paper.recognitionGrid.rows<1 {
                     Text("本页宽度不够，请缩小空白页的格距。").font(.footnote).foregroundStyle(.secondary)
                 } else {
                     Button { start(.add(band)) } label: {
@@ -202,8 +207,10 @@ struct FormulaOptions: View {
                 if paper.bands.contains(where: { !$0.isRetainedSign }) {
                     Button("移除一段空公式格") { start(.remove) }.frame(maxWidth: .infinity, minHeight: 44)
                 }
-                Text("沿一行向右放置。浅色符号是书写提示，写了才排版。其他位置照常写。")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if paper.usesGrid {
+                    Text("沿一行向右放置。浅色符号是书写提示，写了才排版。其他位置照常写。")
+                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }.padding(.horizontal, 18).padding(.vertical, 12)
         }.tint(.pine)
     }

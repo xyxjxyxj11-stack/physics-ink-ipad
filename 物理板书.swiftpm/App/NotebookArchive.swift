@@ -87,7 +87,9 @@ enum NotebookArchive {
                 guard (32...96).contains(grid.step), grid.step.truncatingRemainder(dividingBy: 4) == 0 else { throw invalid }
             }
             if let bands = page.bands, !bands.isEmpty {
-                guard let grid = page.grid, grid.enabled else { throw invalid }
+                // A freehand page may contain explicit local formula guides.
+                // They still require a pitch and validated, disjoint cells.
+                guard let grid = page.grid else { throw invalid }
                 let w: CGFloat = page.source == nil && page.portrait == true ? 834 : 1194
                 let h: CGFloat = page.source == nil && page.portrait != true ? 834 : 1194
                 guard FormulaBand.mapping(bands, cols: Int(w/grid.step), rows: Int(h/grid.step)) != nil else { throw invalid }
@@ -160,8 +162,16 @@ enum NotebookArchive {
                 entries.append(Entry(kind: kind, owner: owner, bytes: try length(of: file)))
             }
         }
-        for page in state.pages {
-            if let pdf = page.source, pdfs.insert(pdf).inserted { try record(.pdf, pdf) }
+        for (index, page) in state.pages.enumerated() {
+            try Task.checkCancellation()
+            if let pdf = page.source, pdfs.insert(pdf).inserted {
+                do { try record(.pdf, pdf) }
+                catch { throw InkError.problem("第 \(index+1) 页的 PDF 底图无法读取，未导出不完整的备份。") }
+            }
+            if state.drawingIDs.contains(page.id),
+               !fm.fileExists(atPath: state.directory.appendingPathComponent(Kind.drawing.filename(page.id)).path) {
+                throw InkError.problem("第 \(index+1) 页的笔迹文件缺失。请先打开该页，核对恢复结果再备份。")
+            }
             try record(.drawing, page.id)
             try record(.corrections, page.id)
             try record(.fixed, page.id)
@@ -181,8 +191,18 @@ enum NotebookArchive {
             for entry in entries {
                 try Task.checkCancellation()
                 let url = state.directory.appendingPathComponent(entry.filename)
-                try autoreleasepool {
-                    try validate(url, as: entry, pages: state.pages)
+                do { try autoreleasepool { try validate(url, as: entry, pages: state.pages) } }
+                catch {
+                    let label: String
+                    switch entry.kind {
+                    case .pdf: label = "PDF 底图"
+                    case .drawing: label = "笔迹"
+                    case .fixed: label = "排版记录"
+                    case .corrections: label = "校对记录"
+                    }
+                    guard let index = state.pages.firstIndex(where: { $0.id == entry.owner || $0.source == entry.owner })
+                    else { throw error }
+                    throw InkError.problem("第 \(index+1) 页的\(label)无法通过检查，原件已保留。请核对后再备份。")
                 }
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
@@ -269,7 +289,7 @@ enum NotebookArchive {
                 }
             }
         case .drawing:
-            let drawing = try PKDrawing(data: Data(contentsOf: url, options: .mappedIfSafe))
+            let drawing = try Paper.decodeDrawing(Data(contentsOf: url, options: .mappedIfSafe))
             guard drawing.strokes.count <= 50_000 else { throw tooLarge }
             var points = 0
             for stroke in drawing.strokes {
@@ -381,7 +401,7 @@ extension Paper {
                 guard info[.type] as? FileAttributeType == .typeRegular else { throw InkError.problem("笔记资源格式无效。") }
                 try fm.linkItem(at:item,to:snapshot.appendingPathComponent(name))
             }
-            let stable = ArchiveState(directory:snapshot,pages:state.pages,selected:state.selected)
+            let stable = ArchiveState(directory:snapshot,pages:state.pages,selected:state.selected,drawingIDs:state.drawingIDs)
             let task = Task.detached(priority:.userInitiated) {
                 try NotebookArchive.exportBook(stable,to:url)
             }

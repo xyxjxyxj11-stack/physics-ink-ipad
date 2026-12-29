@@ -119,7 +119,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             if cellMode.math {mixedScripts=false}
         }
         persistRecognition()
-        if cellMode != oldValue && !changingTools && paper.usesGrid && paper.hasInk {changed(immediate:true)}
+        if cellMode != oldValue && !changingTools && (paper.usesGrid || paper.hasLocalBands) && paper.hasInk {changed(immediate:true)}
     }}
     var chineseEnabled:Bool {!sketchOnly && (cellMode == .chinese || cellMode == .auto)}
     var englishEnabled:Bool {!sketchOnly && (cellMode == .english || cellMode == .auto)}
@@ -154,8 +154,18 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             if sketchOnly && !pending {status=drawingOnly ? "纯手写，保留图形":"只识别积分号格"}
             return
         }
-        if item == .formula && !paper.usesGrid {
-            guard paper.canChangeGrid else {errorMessage="已有无格笔迹，可在新空白页放置公式格。";return}
+        if item == .formula && !paper.usesGrid && !formulaEnabled {
+            // Keep an unruled sheet unruled. On a PDF or a written page
+            // a single tap reserves one local base and both indices.
+            if paper.isPDF || !paper.canChangeGrid {
+                if case .add(let band)=paper.placement,band.kind == .math {
+                    paper.cancelPlacement()
+                } else {
+                    prepareTemplate()
+                    paper.beginPlacement(.add(FormulaBand(start:.init(row:0,col:0),kind:.math)))
+                }
+                return
+            }
             paper.configureGrid(enabled:true)
         }
         var cn=chineseEnabled,en=englishEnabled,math=formulaEnabled
@@ -397,11 +407,15 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                 try fixed.save()
                 let result:InkPage
                 if fresh.inkBox(below:195)==nil {result=InkPage(rows:[])}
-                else if paper.usesGrid {
+                else if paper.usesGrid || paper.hasLocalBands {
                     var grid=paper.recognitionGrid
                     grid.mixedScripts=scriptsAtPenLift
                     let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
-                    result=try await engine.parseCells(fresh,grid:grid,mode:selectedMode,fixed:occupied,assist:assist)
+                    if paper.usesGrid {
+                        result=try await engine.parseCells(fresh,grid:grid,mode:selectedMode,fixed:occupied,assist:assist)
+                    } else {
+                        result=try await engine.parseMixed(fresh,grid:grid,mode:selectedMode,fixed:occupied,assist:assist)
+                    }
                 } else {result=try await engine.parse(fresh,assist:assist)}
                 try Task.checkCancellation()
                 guard ticket==generation,id==paper.pageID else {return}
@@ -466,7 +480,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         var edited=page
         edited.replace(v)
         if old.cell != v.cell {
-            edited=InkPage.gridded(edited.parts,skipped:page.outsideGrid ?? 0,truncated:page.truncated)
+            edited=InkPage.mixed(edited.rows,cells:[],skipped:page.outsideGrid ?? 0,truncated:page.truncated)
         }
         checking=true;status="更新排版"
         let revision=learningRevision,trainingMode=inputModes[old.id]

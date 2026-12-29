@@ -28,7 +28,7 @@ struct DocumentProbe {
             "/Type /Catalog /Pages 2 0 R /Outlines 8 0 R",
             "/Type /Pages /MediaBox [0 0 600 800] /Count 5 /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R]"
         ]
-        let pages = Array(repeating: "/Type /Page /Parent 2 0 R /Resources << >>", count: 5)
+        let pages = Array(repeating: "/Type /Page /Parent 2 0 R /Resources << >> /Contents []", count: 5)
         let title = "动量守恒".utf16.map { String(format: "%04X", $0) }.joined()
         let tree = [
             "/Type /Outlines /First 9 0 R /Last 15 0 R /Count 7",
@@ -100,6 +100,12 @@ struct DocumentProbe {
                 context.beginPage()
                 label("Unique \(index)", x: 70, y: 130)
             }
+            for index in 28...39 {
+                context.beginPage()
+                for row in 1...24 {
+                    label("Window item \(index)-\(row).", x: 78, y: CGFloat(row * 29))
+                }
+            }
         }
         guard let doc = PDFDocument(data: data) else { throw Failure("Fixture construction failed") }
         for index in [0,1,2,3,7] {
@@ -159,6 +165,75 @@ struct DocumentProbe {
             return
         }
         throw Failure("Ignored cancellation \(reason)")
+    }
+
+    @MainActor static func searchChecks(_ reader: DocumentReader, _ bookmarks: DocumentReader) async throws {
+        var hits = [DocumentEntry]()
+        var progress = DocumentSearchBatch()
+        let pages = Array(1...39)
+        try await reader.search("动 量守恒", pages: pages) { batch in
+            progress = batch
+            hits += batch.hits
+        }
+        try check(hits.map(\.page) == [1,1,2,2,3,3,4,4] && hits.allSatisfy { $0.area != nil && !$0.scanned } &&
+                  progress.visited == 39 && progress.withoutText == 3 && progress.next == nil,
+                  "search each Chinese text occurrence without triggering OCR")
+        hits = []
+        try await reader.search("ＶＥＬＯＣＩＴＹ of this particle can", pages: pages) { hits += $0.hits }
+        try check(hits.map(\.page) == [1,2,3,4], "width-insensitive English spans a wrapped line")
+        hits = []
+        try await bookmarks.search("动量", pages: Array(1...5)) { hits += $0.hits }
+        try check(hits.count == 1 && hits.first?.page == 2 && hits.first?.area == nil,
+                  "Chinese chapter search uses its internal bookmark")
+        hits = []
+        try await reader.search("Window item", pages: pages) { batch in
+            progress = batch
+            hits += batch.hits
+        }
+        guard let next = progress.next else { throw Failure("No result continuation") }
+        try check(hits.count == 250 && next.entry > 0, "large result set stops in the middle of a page")
+        try await reader.search("Window item", pages: pages, from: next) { batch in
+            progress = batch
+            hits += batch.hits
+        }
+        try check(hits.count == 288 && Set(hits.map(\.id)).count == 288 && progress.next == nil,
+                  "continuation skips no rows and produces no duplicates")
+        let search = Task {
+            try await reader.search("Window item", pages: pages) { batch in
+                if batch.visited >= 8 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do { try await search.value; throw Failure("Ignored cancellation between search chunks") }
+        catch is CancellationError { print("PASS cancel multi-page search after partial progress") }
+        try await cancellation("cancel pending recognition") { _ = try await reader.scan(page: 6) }
+        let native = try await reader.scan(page: 1)
+        try check(!native.isEmpty && native.allSatisfy { !$0.scanned }, "native PDF text stays authoritative")
+        let languages = try DocumentReader.scanLanguages()
+        print("Offline Vision languages", languages)
+        let scanned = try await reader.scan(page: 5)
+        print("Offline Vision results", scanned.map(\.title))
+        let rows = scanned.filter { $0.title.localizedCaseInsensitiveContains("printed") }
+        if languages.contains("zh-Hans") {
+            try check(rows.contains { $0.title.contains("图像页") }, "real Vision reads Chinese on a mixed-script scan")
+        }
+        try check(rows.count == 6 && rows.allSatisfy { $0.scanned && $0.page == 5 && $0.area != nil },
+                  "real Vision returns locatable lines from a scan")
+        guard let first = rows.first?.area else { throw Failure("Missing OCR rectangle") }
+        try check(first.insetBy(dx: -0.01, dy: -0.01).contains(CGPoint(x: 0.2,y: 0.125)),
+                  "Vision bottom-up coordinates align to top-down PDF")
+        hits = []
+        try await reader.search("printed text", pages: [5,6]) { batch in
+            progress = batch
+            hits += batch.hits
+        }
+        try check(hits.count == 6 && progress.withoutText == 1 && hits.allSatisfy { $0.page == 5 },
+                  "normal search includes only previously requested OCR")
+        hits = []
+        try await reader.search("printed text", pages: [5,6], includeScans: true) { hits += $0.hits }
+        try check(hits.count == 12 && hits.allSatisfy(\.scanned), "explicit scan search reads the next image page")
+        try check(try await reader.scan(page: 7).isEmpty, "blank scan does not invent text")
+        await reader.releaseCaches()
+        try check(try await reader.paragraphs(on: 5).isEmpty, "memory pressure drops ephemeral OCR results")
     }
 
     static func probe(_ folder: URL) async throws {
@@ -254,6 +329,7 @@ struct DocumentProbe {
         try await cancellation("cancel cached chapter lookup") { _ = try await bookmarks.chapters() }
         try await cancellation("cancel cached page lookup") { _ = try await reader.paragraphs(on: 1) }
         try await cancellation("cancel fresh preview render") { _ = try await reader.thumbnail(on: 2, width: 272) }
+        try await searchChecks(reader, bookmarks)
         try check(try Data(contentsOf: url) == before, "source unchanged")
     }
 

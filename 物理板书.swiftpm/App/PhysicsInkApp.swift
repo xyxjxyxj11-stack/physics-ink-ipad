@@ -80,6 +80,8 @@ struct BoardHome:View {
     @State private var fontRightsConfirmed=false
     @State private var kind=ImportWhat.pdf
     @State private var share:ExportFile?
+    @State private var choosingPDFPages = false
+    @State private var pdfRequest: PDFExportRequest?
     @State private var position=ScreenPosition()
     private func sidebar(_ document:PaperDocument,compact:Bool)->some View {
         DocumentSidebar(document:document,tab:$model.documentTab) { page,area in
@@ -181,7 +183,7 @@ struct BoardHome:View {
                         RoundTool(name:"爱德思公式库",symbol:"function"){formulas=true}
                     }
                     if proxy.size.width>630 {
-                        RoundTool(name:"导出本页 PDF",symbol:"square.and.arrow.up"){export()}.disabled(model.pending)
+                        RoundTool(name:paper.document == nil ? "导出本页 PDF" : "导出 PDF",symbol:"square.and.arrow.up"){export()}.disabled(model.pending)
                     }
                     Menu {
                         if proxy.size.width<=394 {
@@ -193,7 +195,7 @@ struct BoardHome:View {
                         Button("爱德思物理公式库",systemImage:"function"){formulas=true}
                         Button("导入 PDF 题纸",systemImage:"doc.badge.plus"){pick(.pdf)}
                         Button("新建空白页",systemImage:"plus"){paper.addPage()}
-                        Button("导出本页 PDF",systemImage:"square.and.arrow.up"){export()}.disabled(model.pending)
+                        Button(paper.document == nil ? "导出本页 PDF" : "导出 PDF",systemImage:"square.and.arrow.up"){export()}.disabled(model.pending)
                         if proxy.size.width<=463 {
                             Button(model.showingOriginal ? "显示排版":"显示原笔迹",systemImage:"textformat"){
                                 if model.editingOriginal {model.select(.writing);model.raw=false} else {model.raw.toggle()}
@@ -245,7 +247,7 @@ struct BoardHome:View {
                                 Image(systemName:"sidebar.left")
                                 if proxy.size.width>560 {Text("PDF 浏览").font(.subheadline.weight(.medium))}
                             }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44)
-                        }.accessibilityLabel(model.browsingPDF ? "收起 PDF 浏览":"浏览 PDF 缩略图、章节和段落")
+                        }.accessibilityLabel(model.browsingPDF ? "收起 PDF 浏览":"浏览和搜索 PDF")
                     }
                     indicator(width:proxy.size.width)
                     Spacer(minLength:0)
@@ -291,7 +293,7 @@ struct BoardHome:View {
         .onChange(of:phase){_,next in
             if next != .active {model.inactive()}
             let idle = next == .background && archiveWork==nil && model.quickEdit==nil && detailed==nil && !typefaces &&
-                !review && !goodnotes && !importing && share==nil && paper.safeForUpdate()
+                !review && !goodnotes && !importing && !choosingPDFPages && share==nil && paper.safeForUpdate()
             updates.activate(!idle)
         }
         .sheet(isPresented:$support){SupportPanel(updates:updates)}
@@ -305,6 +307,12 @@ struct BoardHome:View {
             NavigationStack {
                 FragmentEditor(value:chosen,engine:model.engine,apply:model.correct)
                     .toolbar {ToolbarItem(placement:.cancellationAction){Button("取消"){detailed=nil}}}
+            }
+        }
+        .sheet(isPresented: $choosingPDFPages, onDismiss: startPDFExport) {
+            if let document = paper.document {
+                PDFExportPicker(document: document, raw: model.showingOriginal) { pdfRequest = $0 }
+                    .id(document.id).presentationDetents([.medium, .large])
             }
         }
         .sheet(item:$share) {ShareItem(file:$0)}
@@ -365,7 +373,113 @@ struct BoardHome:View {
         }
     }
     func export(){
+        guard !model.pending, archiveWork == nil else { return }
+        if paper.document != nil {
+            pdfRequest = nil
+            choosingPDFPages = true
+            return
+        }
         do {share=try ExportFile(data:paper.exportPDF(),name:"物理板书 · 第 \(paper.index+1) 页")}
         catch {model.errorMessage=error.localizedDescription}
+    }
+
+    @MainActor private func startPDFExport() {
+        guard let request = pdfRequest else { return }
+        pdfRequest = nil
+        guard request.document == paper.document, !model.pending, archiveWork == nil else {
+            model.errorMessage = "页面已有变化，请重新选取要导出的页码。"
+            return
+        }
+        archiveText = "正在导出 PDF"
+        archiveWork = Task { @MainActor in
+            defer { archiveWork = nil }
+            do {
+                let output = try await paper.exportPDFPages(in: request.document.id, pages: request.pages,
+                    raw: request.raw, render: model.renderer.renderExistingPDFInk) { done, total in
+                        if done == 1 || done == total || done % max(1, total / 100) == 0 {
+                            archiveText = "正在导出 \(done) / \(total) 页"
+                        }
+                    }
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: output.url.deletingLastPathComponent())
+                    return
+                }
+                if output.fallbackPages > 0 {
+                    model.status = "\(output.fallbackPages) 页有未排版内容，已保留原笔迹"
+                }
+                share = ExportFile(location: output.url)
+            } catch is CancellationError {
+                model.status = "已取消导出"
+            } catch {
+                model.errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct PDFExportRequest {
+    let document: PaperDocument
+    let pages: [Int]
+    let raw: Bool
+}
+
+private struct PDFExportPicker: View {
+    enum Scope: String, CaseIterable {
+        case current = "当前页", chosen = "指定页", whole = "整份"
+    }
+    let document: PaperDocument
+    let raw: Bool
+    let submit: (PDFExportRequest) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var scope = Scope.current
+    @State private var input = ""
+
+    private var pages: [Int]? {
+        switch scope {
+        case .current: return [document.page]
+        case .chosen: return try? DocumentPages.parse(input, in: document)
+        case .whole: return document.rows.keys.sorted()
+        }
+    }
+    var body: some View {
+        let chosen = pages
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("第 \(document.page) 页，共 \(document.rows.count) 页")
+                        .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    Picker("导出范围", selection: $scope) {
+                        ForEach(Scope.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+                    }.pickerStyle(.segmented)
+                    if scope == .chosen {
+                        TextField("输入 PDF 页码，如 1、3-5", text: $input)
+                            .keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                            .padding(12).background(Color.mist, in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityLabel("要导出的 PDF 页码")
+                        if !input.isEmpty && chosen == nil {
+                            Text("请核对页码和范围。页码以原 PDF 为准。")
+                                .font(.footnote).foregroundStyle(Color.red)
+                        } else {
+                            Text("按 PDF 原顺序导出，重复页码只取一次。").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Label(raw ? "导出原笔迹和标记" : "导出已有排版、原笔迹和标记", systemImage: "doc.on.doc")
+                        .font(.subheadline).foregroundStyle(Color.pine)
+                    Text("原题纸和笔记保持不变。辅助格线不会导出。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.padding(22).frame(maxWidth: 580, alignment: .leading)
+            }
+            .navigationTitle("导出 PDF").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(chosen.map { "导出 \($0.count) 页" } ?? "导出") {
+                        guard let chosen else { return }
+                        submit(PDFExportRequest(document: document, pages: chosen, raw: raw))
+                        dismiss()
+                    }.disabled(chosen == nil)
+                }
+            }
+        }.tint(Color.pine)
     }
 }

@@ -40,6 +40,7 @@ struct InkSwatch:Identifiable,Hashable {
     private var labels = [UILabel]()
     private var lastBands = [FormulaBand]()
     private var lastScripts = false
+    private var lastLocal = false
     private var lastStep: CGFloat = 0
     private var lastSize = CGSize.zero
 
@@ -80,12 +81,15 @@ struct InkSwatch:Identifiable,Hashable {
         lines.addSublayer(notation)
     }
     required init?(coder: NSCoder) { nil }
-    func display(step:CGFloat,visible:Bool,showScripts:Bool,bands:[FormulaBand],drawing:PKDrawing,ruling:CellMode?=nil) {
+    func display(step:CGFloat,visible:Bool,showScripts:Bool,bands:[FormulaBand],drawing:PKDrawing,
+                 ruling:CellMode?=nil,localOnly:Bool=false) {
         isHidden = !visible
         scripts.isHidden = !visible || !showScripts
         let size = bounds.size
         guard visible, step > 0, size.width > 0, size.height > 0,
-              lastStep != step || lastSize != size || showScripts != lastScripts || bands != lastBands || ruling != lastReference else {return}
+              lastStep != step || lastSize != size || showScripts != lastScripts || bands != lastBands ||
+              ruling != lastReference || lastLocal != localOnly else {return}
+        lastLocal=localOnly
         lastReference=ruling
         lastBands = bands
         lastScripts = showScripts
@@ -97,15 +101,17 @@ struct InkSwatch:Identifiable,Hashable {
         let path = CGMutablePath()
         // A single stroked path gives every crossing the same light opacity.
         // Neither partial right-hand columns nor partial bottom rows receive lines.
-        for i in 0...columns {
-            let x = CGFloat(i) * step
-            path.move(to: CGPoint(x: x, y: 0))
-            path.addLine(to: CGPoint(x: x, y: height))
-        }
-        for j in 0...rows {
-            let y = CGFloat(j) * step
-            path.move(to: CGPoint(x: 0, y: y))
-            path.addLine(to: CGPoint(x: width, y: y))
+        if !localOnly {
+            for i in 0...columns {
+                let x = CGFloat(i) * step
+                path.move(to: CGPoint(x: x, y: 0))
+                path.addLine(to: CGPoint(x: x, y: height))
+            }
+            for j in 0...rows {
+                let y = CGFloat(j) * step
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: width, y: y))
+            }
         }
         // Local formula guides replace the page's global corner marks.
         let grid = CellGrid(size: size, step: step, bands: bands)
@@ -162,6 +168,15 @@ struct InkSwatch:Identifiable,Hashable {
             let x = CGFloat(band.start.col), y = CGFloat(band.start.row), roles = band.roles
             let zone = CGRect(x: x, y: y, width: CGFloat(roles.count), height: 1).applying(zoom)
             strips.addRoundedRect(in: zone.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 3, cornerHeight: 3)
+            if localOnly {
+                // Only the separators inside this strip are missing. Its
+                // outer boundary already belongs to the rounded outline.
+                for index in roles.indices.dropFirst() {
+                    let divider=zone.minX+CGFloat(index)*step
+                    path.move(to:CGPoint(x:divider,y:zone.minY+0.5))
+                    path.addLine(to:CGPoint(x:divider,y:zone.maxY-0.5))
+                }
+            }
             for (offset, role) in roles.enumerated() {
                 let dx=x+CGFloat(offset)
                 for line in role.guideLines {
@@ -195,7 +210,7 @@ struct InkSwatch:Identifiable,Hashable {
         notation.path = marks
         scripts.frame = bounds
         scripts.path = showScripts ? corners : nil
-        lines.path = path
+        lines.path = path.isEmpty ? nil:path
         CATransaction.commit()
         refreshHints(drawing)
     }
@@ -207,6 +222,13 @@ struct InkSwatch:Identifiable,Hashable {
             label.isHidden = bounds.contains { $0.intersects(area) }
         }
     }
+}
+
+/// Persist only the viewing transform. Page coordinates and ink never change.
+/// Scale relative to fit keeps the same part readable in a different split.
+private struct PDFPosition: Codable, Equatable {
+    let x: CGFloat, y: CGFloat, scale: CGFloat
+    var valid: Bool { (0...1).contains(x) && (0...1).contains(y) && scale.isFinite && scale > 1 }
 }
 
 /// Everything in this view is expressed in paper points. Zoom is applied once to
@@ -227,6 +249,19 @@ struct InkSwatch:Identifiable,Hashable {
     private var placing = false
     private var fitting = false
     var resized: (() -> Void)?
+    var settled: (() -> Void)?
+    private var pendingPosition: PDFPosition?
+    var position: PDFPosition? {
+        guard !placing, !fitting, !needsFit, minimumZoomScale > 0, zoomScale > minimumZoomScale + 0.001,
+              surface.bounds.width > 0, surface.bounds.height > 0 else { return nil }
+        let point = surface.convert(CGPoint(x: bounds.midX, y: bounds.midY), from: self)
+        return PDFPosition(x: min(1, max(0, point.x / surface.bounds.width)),
+                           y: min(1, max(0, point.y / surface.bounds.height)),
+                           scale: zoomScale / minimumZoomScale)
+    }
+    var laidOut: Bool {
+        !placing && !fitting && !needsFit && bounds.width > 30 && bounds.height > 30
+    }
 
     init(canvas: PKCanvasView) {
         super.init(frame: .zero)
@@ -277,7 +312,18 @@ struct InkSwatch:Identifiable,Hashable {
         canvas.contentOffset = .zero
         fit()
     }
-    func fit() { needsFit = true; setNeedsLayout() }
+    func fit(restoring position: PDFPosition? = nil) {
+        pendingPosition = position
+        needsFit = true
+        setNeedsLayout()
+    }
+    private func center(on point: CGPoint) {
+        let x = point.x * zoomScale - bounds.width / 2
+        let y = point.y * zoomScale - bounds.height / 2
+        contentOffset = CGPoint(
+            x: max(-contentInset.left, min(x, contentSize.width - bounds.width + contentInset.right)),
+            y: max(-contentInset.top, min(y, contentSize.height - bounds.height + contentInset.bottom)))
+    }
     func focus(_ area: CGRect) {
         layoutIfNeeded()
         guard bounds.width > 60, bounds.height > 60, !area.isEmpty else { return }
@@ -286,9 +332,7 @@ struct InkSwatch:Identifiable,Hashable {
         let fit=min((bounds.width-36)/visibleWidth,(bounds.height-36)/visibleHeight)
         setZoomScale(max(minimumZoomScale,min(maximumZoomScale,fit)), animated:false)
         centerPage()
-        let x=area.midX*zoomScale-bounds.width/2, y=area.midY*zoomScale-bounds.height/2
-        contentOffset=CGPoint(x:max(-contentInset.left,min(x,contentSize.width-bounds.width+contentInset.right)),
-                              y:max(-contentInset.top,min(y,contentSize.height-bounds.height+contentInset.bottom)))
+        center(on: CGPoint(x: area.midX, y: area.midY))
     }
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -310,17 +354,20 @@ struct InkSwatch:Identifiable,Hashable {
         needsFit = false
         maximumZoomScale = max(4, zoom * 4)
         minimumZoomScale = zoom
-        if reset { setZoomScale(zoom, animated: false) }
-        centerPage()
-        if reset {
-            contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
-        } else if old != previousSize {
-            let x = anchor.x * zoomScale - bounds.width/2
-            let y = anchor.y * zoomScale - bounds.height/2
-            contentOffset = CGPoint(
-                x: max(-contentInset.left, min(x, contentSize.width - bounds.width + contentInset.right)),
-                y: max(-contentInset.top, min(y, contentSize.height - bounds.height + contentInset.bottom)))
+        if let position = pendingPosition, position.valid {
+            setZoomScale(min(maximumZoomScale, zoom * position.scale), animated: false)
+            centerPage()
+            center(on: CGPoint(x: position.x * s.width, y: position.y * s.height))
+        } else {
+            if reset { setZoomScale(zoom, animated: false) }
+            centerPage()
+            if reset {
+                contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
+            } else if old != previousSize {
+                center(on: anchor)
+            }
         }
+        pendingPosition = nil
         viewportChanged?()
     }
     private func centerPage() {
@@ -336,6 +383,15 @@ struct InkSwatch:Identifiable,Hashable {
     }
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if !placing { viewportChanged?() }
+    }
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        if laidOut { settled?() }
+    }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate && laidOut { settled?() }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if laidOut { settled?() }
     }
 }
 
@@ -364,6 +420,7 @@ struct PaperDocument: Sendable, Equatable {
     @Published private(set) var gridVisible = true
     @Published private(set) var usesGrid = true
     @Published private(set) var bands = [FormulaBand]()
+    var hasLocalBands:Bool { !usesGrid && !bands.isEmpty }
     enum Placement: Equatable {
         case add(FormulaBand)
         case remove
@@ -514,13 +571,35 @@ struct PaperDocument: Sendable, Equatable {
         // Only explicit settings on ordinary notepaper change the default for
         // future blank pages. Opening a PDF or an old notebook never changes it.
         var blankGrid: GridSettings?
+        // Local reliability metadata is intentionally absent from Leaf and
+        // therefore from both editable backups and shared PDFs.
+        var revision: UUID?
+        var drawingIDs: Set<UUID>?
+
+        // A genuinely blank page has no required PencilKit file. Forget a
+        // deleted drawing as soon as its empty replacement has been saved.
+        mutating func markDrawing(_ id: UUID, present: Bool) -> Bool {
+            guard present != (drawingIDs?.contains(id) == true) else { return false }
+            if present {
+                if drawingIDs == nil { drawingIDs = [] }
+                drawingIDs?.insert(id)
+            } else { drawingIDs?.remove(id) }
+            return true
+        }
+    }
+    private struct Selection: Codable {
+        let revision: UUID
+        let page: UUID
     }
     private var book = Book()
+    private var storageBlocked = false
+    private var firstDirty: Date?
+    private var storage: LocalPaperStorage { get throws { try LocalPaperStorage(root: folder) } }
     private var initialError: String?
     private var pendingSave: Task<Void, Never>?
     private var needIndexSave = false, needDrawingSave = false
     private var archiveInFlight = false
-    private var fileName = "Pages.json"
+    private let fileName = "Pages.json"
     private struct SheetState {
         let drawing: PKDrawing
         let bands: [FormulaBand]
@@ -532,6 +611,25 @@ struct PaperDocument: Sendable, Equatable {
     private var drawing = PKDrawing()
     private var inStroke = false
     private var bgPage: CGPDFPage?
+    // View state is disposable. Keeping it out of Pages.json avoids rewriting
+    // a long catalog on every pan and keeps notebook backups unchanged.
+    private var positionFile: URL?
+    private var savedPosition: PDFPosition?
+    private func rememberPosition() {
+        guard let url = positionFile, scroll.laidOut else { return }
+        let value = scroll.position
+        guard value != savedPosition else { return }
+        do {
+            if let value, value.valid {
+                try JSONEncoder().encode(value).write(to: url, options: .atomic)
+            } else if fileManager.fileExists(atPath: url.path) {
+                try fileManager.removeItem(at: url)
+            }
+            savedPosition = value
+        } catch {
+            // A full disk must not block navigation or overwrite the notebook.
+        }
+    }
     private var legacyPlacement = false
     private var overlay: CGPDFPage?
     private var personalOverlay=false
@@ -541,6 +639,9 @@ struct PaperDocument: Sendable, Equatable {
     private var tileWindow=CGRect.null
     private var invalidateType=false
     private var regions: [CGRect] = []
+    // Free writing can be typeset wider than the original stroke. Reserve
+    // both areas when placing a local template or translating a selection.
+    private var printedAreas:[(ink:CGRect,output:CGRect)]=[]
     private var revealed: Set<Int> = []
     private var raw = false
     private var lastPoint: CGPoint?
@@ -565,6 +666,12 @@ struct PaperDocument: Sendable, Equatable {
     }
 
     override convenience init() { self.init(testFolder: nil) }
+    // Offscreen composition does not load a catalog, attach input callbacks,
+    // schedule recognition, or save ink. Even its fallback root is temporary.
+    private init(exportRoot: URL) {
+        testFolder = exportRoot
+        super.init()
+    }
     private init(testFolder: URL?) {
         self.testFolder = testFolder
         super.init()
@@ -578,31 +685,109 @@ struct PaperDocument: Sendable, Equatable {
         configureInput()
         scroll.resized = { [weak self] in self?.adaptBlank() }
         scroll.viewportChanged = { [weak self] in self?.refreshTiles() }
-        do {
-            let url = try file
-            if fileManager.fileExists(atPath: url.path) {
-                let decoded = try JSONDecoder().decode(Book.self, from: Data(contentsOf: url))
-                guard decoded.pages.indices.contains(decoded.selected) else {
-                    throw InkError.problem("页码索引无效。")
-                }
-                book = decoded
-                do { try cleanImportStage() }
-                catch { initialError = "上次恢复的临时副本暂时无法清理，原笔记已保留。" }
-            } else { needIndexSave = true }
-        } catch {
-            // Do not overwrite a damaged catalog.
-            fileName = "Recovery-\(UUID().uuidString).json"
-            needIndexSave = true
-            initialError = "无法打开原目录，已保留原文件。\(error.localizedDescription)"
-        }
-        do { try activate(book.selected) }
-        catch {
-            initialError = "已保留无法读取的页面。\(error.localizedDescription)"
-            book.pages.append(Leaf())
-            try? activate(book.pages.count - 1)
-        }
-        save()
+        scroll.settled = { [weak self] in self?.rememberPosition() }
+        openNotebook()
     }
+
+    private func notice(_ message: String) {
+        if let onError { onError(message) }
+        else if let old = initialError {
+            if !old.contains(message) { initialError = old + "\n" + message }
+        } else { initialError = message }
+    }
+
+    private func openNotebook() {
+        do {
+            try loadCatalog()
+            let initial = book.selected
+            // A single unavailable page must not hide the other pages.
+            for i in [initial] + book.pages.indices.filter({ $0 != initial }) {
+                do {
+                    try activate(i)
+                    save()
+                    return
+                } catch {
+                    if i == initial {
+                        let reason = LocalPaperStorage.error(error, saving: false).localizedDescription
+                        notice("第 \(i+1) 页暂时无法打开。\(reason)")
+                    }
+                }
+            }
+            // Every original leaf is still in the catalog. Commit exactly one
+            // writable sheet before showing it, never a new detached notebook.
+            book.pages.append(Leaf(grid: book.blankGrid ?? GridSettings()))
+            try activate(book.pages.count-1, publish: true, appended: true)
+            notice("原页面已全部保留，临时记录请用最后一页。")
+        } catch {
+            storageBlocked = true
+            canvas.isUserInteractionEnabled = false
+            notice(LocalPaperStorage.error(error, saving: false).localizedDescription + " 已停止写入，请检查后重新打开。")
+        }
+    }
+
+    private func loadCatalog() throws {
+        let store = try storage, url = try file
+        func decode(_ data: Data) throws -> Book {
+            let value = try JSONDecoder().decode(Book.self, from: data)
+            guard value.pages.indices.contains(value.selected), Set(value.pages.map(\.id)).count == value.pages.count,
+                  value.pages.allSatisfy({ $0.source == nil ? $0.number == 0 : $0.number > 0 }) else {
+                throw InkError.problem("页码索引无效。")
+            }
+            return value
+        }
+        do {
+            if let current = try store.load(url, label: "笔记目录", expected: true, decode: decode, warn: notice) {
+                book = current
+            }
+        } catch let issue as LocalPaperStorage.Unavailable {
+            // Pre-recovery builds may have no mirror. Salvage recognizable
+            // leaves only in this notebook. Never infer which PDF a loose
+            // drawing belonged to, or discard a surviving damaged original.
+            let names = try fileManager.contentsOfDirectory(atPath: store.root.path).sorted()
+            var pages = [Leaf]()
+            var knownIDs = Set<UUID>()
+            if let original = try store.bytes(url) {
+                if let known = try? JSONDecoder().decode(Book.self, from: original),
+                   !known.pages.isEmpty, Set(known.pages.map(\.id)).count == known.pages.count,
+                   known.pages.allSatisfy({ $0.source == nil ? $0.number == 0 : $0.number > 0 }) {
+                    pages = known.pages
+                    knownIDs = known.drawingIDs ?? []
+                }
+                let name = try store.retainOriginal(url, bytes: original)
+                notice("原目录无法读取。损坏原件保留为“\(name)”。")
+            }
+            if pages.isEmpty {
+                for name in names where name.hasSuffix(".drawing") {
+                    guard let id = UUID(uuidString: String(name.dropLast(8))),
+                          try store.isRegular(store.root.appendingPathComponent(name)) else { continue }
+                    knownIDs.insert(id)
+                    pages.append(Leaf(id: id, grid: GridSettings(enabled: false)))
+                }
+                for name in names where name.hasSuffix(".pdf") {
+                    guard let id = UUID(uuidString: String(name.dropLast(4))),
+                          try store.isRegular(sourceURL(id)),
+                          let pdf = CGPDFDocument(try sourceURL(id) as CFURL), pdf.isUnlocked, pdf.numberOfPages > 0 else { continue }
+                    pages += (1...pdf.numberOfPages).map { Leaf(source: id, number: $0, fitBackground: true) }
+                }
+            }
+            if !pages.isEmpty {
+                book = Book(pages: pages, drawingIDs: knownIDs)
+                notice("已从本机文件重建目录。请核对页序，未能确认对应关系的笔迹与题纸分开保留。")
+            } else if !issue.missing {
+                notice("没有找到可读页面。已保留原件，请从备份添加副本。")
+            }
+            needIndexSave = true
+            return
+        }
+        if let revision = book.revision, let url = try? store.reliefFolder(create: false).appendingPathComponent("selection.json"),
+           let data = try? store.bytes(url), let last = try? JSONDecoder().decode(Selection.self, from: data),
+           revision == last.revision, let selected = book.pages.firstIndex(where: { $0.id == last.page }) {
+            book.selected = selected
+        }
+        do { try cleanImportStage() }
+        catch { notice("上次恢复的临时副本暂时无法清理，原笔记已保留。") }
+    }
+
     private func configureInput() {
         integralStart = nil
         canvas.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
@@ -610,7 +795,7 @@ struct PaperDocument: Sendable, Equatable {
         if lasso { canvas.tool = PKLassoTool() }
         else if eraser {
             // A brush for a small exponent should not span the gap to its base.
-            let width = usesGrid ? min(10, gridStep * 0.14) : 18
+            let width = usesGrid || hasLocalBands ? min(10, gridStep * 0.14) : 18
             canvas.tool = PKEraserTool(.bitmap, width: width)
         }
         else if marker {
@@ -618,7 +803,11 @@ struct PaperDocument: Sendable, Equatable {
         }
         else { canvas.tool = PKInkingTool(sketching ? .monoline : .pen, color: writingTone.color, width: 2.5) }
     }
-    func fit() { scroll.fit() }
+    func fit() {
+        scroll.fit()
+        scroll.layoutIfNeeded()
+        rememberPosition()
+    }
     func zoom(by multiplier:CGFloat){
         let next=max(scroll.minimumZoomScale,min(scroll.maximumZoomScale,scroll.zoomScale*multiplier))
         let center=scroll.surface.convert(CGPoint(x:scroll.bounds.midX,y:scroll.bounds.midY),from:scroll)
@@ -627,8 +816,10 @@ struct PaperDocument: Sendable, Equatable {
                               width:target.width,height:target.height),animated:!UIAccessibility.isReduceMotionEnabled)
     }
     private func drawGuides() {
-        scroll.guides.display(step: gridStep, visible: placement != nil || (usesGrid && gridVisible),
-                              showScripts: showsScriptGuides, bands: bands.filter{!$0.isRetainedSign}, drawing: drawing,ruling:ruling)
+        let active=bands.filter{!$0.isRetainedSign}
+        let visible=usesGrid ? (placement != nil || gridVisible):(gridVisible && !active.isEmpty)
+        scroll.guides.display(step:gridStep,visible:visible,showScripts:usesGrid && showsScriptGuides,
+                              bands:active,drawing:drawing,ruling:usesGrid ? ruling:nil,localOnly:!usesGrid)
     }
     private func applyGrid(_ settings: GridSettings) {
         if settings.step != gridStep { gridStep = settings.step }
@@ -644,7 +835,7 @@ struct PaperDocument: Sendable, Equatable {
         if canChangeGrid, let enabled { settings.enabled = enabled }
         guard settings != book.pages[index].grid else { return }
         book.pages[index].grid = settings
-        if !isPDF { book.blankGrid = settings }
+        if !isPDF && !hasLocalBands { book.blankGrid = settings }
         needIndexSave = true
         applyGrid(settings)
         // Persist just the catalog. A display-only change must never announce
@@ -655,10 +846,6 @@ struct PaperDocument: Sendable, Equatable {
     /// The enclosing scroll view keeps handling zoom and pan.
     func beginPlacement(_ intent: Placement) {
         guard !inStroke else { return }
-        guard usesGrid || !hasInk else {
-            onError?("这一页已有无格笔迹。请在新空白页添加公式格，原页会保留原有排版。")
-            return
-        }
         placement = intent
         canvas.isUserInteractionEnabled = false
         select.allowedTouchTypes = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
@@ -685,25 +872,30 @@ struct PaperDocument: Sendable, Equatable {
         }
         cancelPlacement()
     }
-    private func occupied(_ band: FormulaBand, in strokes: [PKStroke]? = nil) -> Bool {
+    private func bandRect(_ band:FormulaBand)->CGRect {
         let x = CGFloat(band.start.col) * gridStep, y = CGFloat(band.start.row) * gridStep
-        let area = CGRect(x: x, y: y, width: CGFloat(band.roles.count) * gridStep, height: gridStep)
+        return CGRect(x:x,y:y,width:CGFloat(band.roles.count)*gridStep,height:gridStep)
+    }
+    private func occupied(_ band: FormulaBand, in strokes: [PKStroke]? = nil) -> Bool {
+        let area=bandRect(band)
         return (strokes ?? canvas.drawing.strokes).contains { $0.isWriting && $0.renderBounds.intersects(area) }
     }
     func insertBand(_ band: FormulaBand) throws {
-        guard !inStroke, usesGrid || !hasInk else { throw InkError.problem("请在空白方格上放置。") }
+        guard !inStroke else { throw InkError.problem("请先写完当前笔画。") }
         let grid = recognitionGrid
         guard FormulaBand.mapping([band], cols: grid.cols, rows: grid.rows) != nil else {
             throw InkError.problem("从起点向右需要 \(band.roles.count) 个完整方格。请向左移或缩短公式格。")
         }
+        let area=bandRect(band)
         guard FormulaBand.mapping(bands + [band], cols: grid.cols, rows: grid.rows) != nil,
-              !occupied(band) else { throw InkError.problem("这段已写过或已有公式格，请选一段空白方格。") }
+              !occupied(band), usesGrid || !printedAreas.contains(where:{$0.output.intersects(area) || $0.ink.intersects(area)})
+        else {throw InkError.problem("这段已有笔迹或公式格，请换一处空白位置。")}
         editBands(bands + [band],visible:gridVisible)
     }
     private func editBands(_ value: [FormulaBand],visible: Bool) {
         remember()
         if !isPDF { book.pages[index].portrait = size.height > size.width }
-        setLayout(value, settings: GridSettings(step: gridStep, visible: visible, enabled: true))
+        setLayout(value, settings: GridSettings(step: gridStep, visible: visible, enabled: usesGrid))
         states()
         do { try writeIndex() } catch { report(error) }
     }
@@ -729,12 +921,15 @@ struct PaperDocument: Sendable, Equatable {
         }
     }
     private func report(_ error: Error) {
-        if let onError { onError(error.localizedDescription) }
-        else { initialError = error.localizedDescription }
+        notice(LocalPaperStorage.error(error, saving: true).localizedDescription)
     }
-    private func writeIndex() throws {
-        guard needIndexSave else { return }
-        try JSONEncoder().encode(book).write(to: file, options: .atomic)
+    private func storeIndex(_ value: Book) throws {
+        guard !storageBlocked else { throw InkError.problem("目录暂时无法读取，已停止写入以保留原件。") }
+        var next = value
+        next.revision = UUID()
+        do { try storage.commit(JSONEncoder().encode(next), to: file, warn: notice) }
+        catch { throw LocalPaperStorage.error(error, saving: true) }
+        book = next
         needIndexSave = false
     }
     // PencilKit can deserialize a monoline as an ordinary fixed-width pen.
@@ -755,17 +950,27 @@ struct PaperDocument: Sendable, Equatable {
     nonisolated static func decodeDrawing(_ data:Data)throws->PKDrawing {
         try recode(PKDrawing(data:data),from:.fountainPen,to:.monoline)
     }
+    private func writeIndex() throws {
+        if needIndexSave { try storeIndex(book) }
+    }
     private func flush() throws {
-        // UIKit can send a last pressure update after pen-up. Read the actual
-        // drawing again before a page switch, even if its delegate call is late.
-        if !inStroke, takeDrawing() { onChange?() }
+        guard !storageBlocked else { throw InkError.problem("本机目录暂时不可用，请检查后重新打开。") }
+        // UIKit may deliver its final pressure sample after pen-up. Capture
+        // the actual canvas before backgrounding too, but never save a
+        // transient, unsnapped lasso move or start OCR during a stroke.
+        if (!inStroke || !lasso), takeDrawing(), !inStroke { onChange?() }
         pendingSave?.cancel()
         pendingSave = nil
-        try writeIndex()
+        firstDirty = nil
         if needDrawingSave {
-            try Self.encodeDrawing(drawing).write(to: drawingURL(book.pages[index]), options: .atomic)
+            let leaf = book.pages[index]
+            do { try storage.commit(Self.encodeDrawing(drawing), to: drawingURL(leaf), warn: notice) }
+            catch { throw LocalPaperStorage.error(error, saving: true) }
             needDrawingSave = false
+            if book.markDrawing(leaf.id, present: !drawing.strokes.isEmpty) { needIndexSave = true }
         }
+        try writeIndex()
+        rememberPosition()
     }
     func safeForUpdate() -> Bool {
         guard !inStroke,!archiveInFlight else { return false }
@@ -779,8 +984,13 @@ struct PaperDocument: Sendable, Equatable {
     private func scheduleSave() {
         needDrawingSave = true
         pendingSave?.cancel()
+        let since = firstDirty ?? Date()
+        firstDirty = since
+        // A continuous stream of pen events must not postpone the write forever.
+        let delay = min(0.18, max(0, 1 + since.timeIntervalSinceNow))
+        if delay == 0 { save(); return }
         pendingSave = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 180_000_000) } catch { return }
+            do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
             self?.save()
         }
     }
@@ -835,19 +1045,28 @@ struct PaperDocument: Sendable, Equatable {
         let ink = !strokes.isEmpty
         if hasInk != ink { hasInk = ink }
     }
-    private func activate(_ newIndex: Int) throws {
-        let leaf = book.pages[newIndex]
+    private func activate(_ newIndex: Int, publish: Bool = false, appended: Bool = false) throws {
+        var leaf = book.pages[newIndex]
         let url = try drawingURL(leaf)
-        let value = fileManager.fileExists(atPath: url.path)
-            ? try Self.decodeDrawing(Data(contentsOf: url)) : PKDrawing()
+        let stored: PKDrawing?
+        do {
+            stored = try storage.load(url, label: "第 \(newIndex+1) 页的笔迹",
+                expected: book.drawingIDs?.contains(leaf.id) == true, decode: { try Self.decodeDrawing($0) }, warn: notice)
+        } catch { throw LocalPaperStorage.error(error, saving: false) }
+        let value = stored ?? PKDrawing()
         let noInk = value.strokes.isEmpty
         let portrait = leaf.portrait ?? (noInk ? scroll.bounds.height > scroll.bounds.width
             : value.bounds.maxY > 835 && value.bounds.maxX < 836)
         var nextSize = blankSize(portrait: portrait)
         var page: CGPDFPage?
         if let id = leaf.source {
-            guard let doc = CGPDFDocument(try sourceURL(id) as CFURL), let p = doc.page(at: leaf.number) else {
-                throw InkError.problem("无法读取这张 PDF 底图。")
+            let source = try sourceURL(id)
+            guard try storage.isRegular(source) else {
+                throw InkError.problem("第 \(newIndex+1) 页的 PDF 底图缺失或文件类型异常。原页面已保留，请从备份添加副本。")
+            }
+            guard let doc = CGPDFDocument(source as CFURL), doc.isUnlocked, leaf.number >= 1,
+                  leaf.number <= doc.numberOfPages, let p = doc.page(at: leaf.number) else {
+                throw InkError.problem("第 \(newIndex+1) 页的 PDF 底图无法读取。原页面已保留，请从备份添加副本。")
             }
             page = p
             let bounds = Self.pageSize(p)
@@ -858,25 +1077,40 @@ struct PaperDocument: Sendable, Equatable {
             let scale = 1194 / max(bounds.width, bounds.height)
             nextSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
         }
+        var changed = false
         if page != nil && leaf.fitBackground == nil {
-            book.pages[newIndex].fitBackground = noInk
-            needIndexSave = true
+            leaf.fitBackground = noInk
+            changed = true
         } else if page == nil && !noInk && leaf.portrait == nil {
-            book.pages[newIndex].portrait = portrait
-            needIndexSave = true
+            leaf.portrait = portrait
+            changed = true
         }
         // Old pages do not have grid metadata. Never reinterpret existing ink
         // as cell input. New paper starts on-grid and PDF templates opt in.
         var grid = leaf.grid ?? GridSettings(enabled: noInk && page == nil)
         grid.step = GridSettings.snap(grid.step)
         let savedBands = leaf.bands ?? []
-        guard savedBands.isEmpty || (grid.enabled && FormulaBand.mapping(savedBands,
-            cols: Int(nextSize.width / grid.step), rows: Int(nextSize.height / grid.step)) != nil) else {
+        guard savedBands.isEmpty || FormulaBand.mapping(savedBands,
+            cols: Int(nextSize.width / grid.step), rows: Int(nextSize.height / grid.step)) != nil else {
             throw InkError.problem("此页的公式格位置无效。原笔记已保留。")
         }
-        if grid != leaf.grid {
-            book.pages[newIndex].grid = grid
-            needIndexSave = true
+        var nextBook = book
+        if grid != leaf.grid { leaf.grid = grid; changed = true }
+        if changed { nextBook.pages[newIndex] = leaf }
+        if stored != nil, nextBook.markDrawing(leaf.id, present: !noInk) { changed = true }
+        nextBook.selected = newIndex
+        // Publish the destination before detaching the old canvas. Failed
+        // writes leave the current view, its undo stack and selection intact.
+        if publish {
+            if !changed, !appended, !needIndexSave, let revision = nextBook.revision {
+                let value = Selection(revision: revision, page: leaf.id)
+                do { try storage.select(JSONEncoder().encode(value)) }
+                catch { throw LocalPaperStorage.error(error, saving: true) }
+                book = nextBook
+            } else { try storeIndex(nextBook) }
+        } else {
+            if changed || book.selected != newIndex { needIndexSave = true }
+            book = nextBook
         }
         cancelPlacement()
         canvas.delegate = nil
@@ -888,6 +1122,13 @@ struct PaperDocument: Sendable, Equatable {
         bgPage = page
         size = nextSize
         scroll.place(canvas: canvas, size: size)
+        positionFile = page == nil ? nil : url.deletingPathExtension().appendingPathExtension("viewport")
+        savedPosition = positionFile.flatMap { file in
+            guard let bytes = try? Data(contentsOf: file),
+                  let value = try? JSONDecoder().decode(PDFPosition.self, from: bytes), value.valid else { return nil }
+            return value
+        }
+        if let savedPosition { scroll.fit(restoring: savedPosition) }
         scroll.background.image = page.map { image($0, box: .cropBox) }
         show(nil, raw: raw)
         drawing = value
@@ -899,22 +1140,23 @@ struct PaperDocument: Sendable, Equatable {
         count = book.pages.count
         isPDF = page != nil
         if let source=leaf.source,let url=try? sourceURL(source) {
-            var rows=[Int:Int]()
-            for (i,other) in book.pages.enumerated() where other.source==source {rows[other.number]=i}
+            var rows = [Int:Int]()
+            if let existing = document, existing.id == source {
+                rows = existing.rows
+            } else {
+                for (i, other) in book.pages.enumerated() where other.source == source { rows[other.number] = i }
+            }
             document=PaperDocument(id:source,url:url,rows:rows,page:leaf.number)
         } else {document=nil}
         bands = savedBands
         applyGrid(grid)
-        if book.selected != newIndex { needIndexSave = true }
-        book.selected = index
         states()
         canvas.delegate = self
     }
     private func switchTo(_ target: Int) throws {
         guard book.pages.indices.contains(target), !inStroke else { return }
         try flush()
-        try activate(target)
-        save()
+        try activate(target, publish: true)
         onChange?()
     }
     func go(_ target: Int) {
@@ -934,7 +1176,7 @@ struct PaperDocument: Sendable, Equatable {
         cancelPlacement()
         go(target)
         guard index==target,document?.id==id,document?.page==page else {return}
-        guard let area else {scroll.fit();return}
+        guard let area else {fit();return}
         var paperRect=rect
         if legacyPlacement,let bgPage {
             let crop=Self.pageSize(bgPage)
@@ -946,16 +1188,15 @@ struct PaperDocument: Sendable, Equatable {
             .applying(.init(scaleX:paperRect.width,y:paperRect.height))
             .offsetBy(dx:paperRect.minX,dy:paperRect.minY)
         scroll.focus(targetBox)
+        rememberPosition()
     }
     func addPage() {
         guard !inStroke else { return }
         do {
             try flush()
             book.pages.append(Leaf(grid: book.blankGrid ?? GridSettings()))
-            do { try activate(book.pages.count - 1) }
+            do { try activate(book.pages.count - 1, publish: true, appended: true) }
             catch { book.pages.removeLast(); throw error }
-            needIndexSave = true
-            save()
             onChange?()
         } catch { report(error) }
     }
@@ -969,19 +1210,24 @@ struct PaperDocument: Sendable, Equatable {
         }
         let id = UUID(), start = book.pages.count
         let copied = try sourceURL(id)
-        try fileManager.copyItem(at: url, to: copied)
-        book.pages.append(contentsOf: (1...doc.numberOfPages).map { Leaf(source: id, number: $0, fitBackground: true) })
-        do { try activate(start) }
-        catch { book.pages.removeSubrange(start...); throw error }
-        needIndexSave = true
-        save()
+        do { try fileManager.copyItem(at: url, to: copied) }
+        catch { throw LocalPaperStorage.error(error, saving: true) }
+        book.pages.append(contentsOf: (1...doc.numberOfPages).map {
+            Leaf(source: id, number: $0, fitBackground: true, grid: GridSettings(enabled: false))
+        })
+        do { try activate(start, publish: true, appended: true) }
+        catch {
+            book.pages.removeSubrange(start...)
+            try? fileManager.removeItem(at: copied)
+            throw error
+        }
         onChange?()
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         inStroke = true
         recordedStroke = false
-        integralStart = sketching && !marker && !lasso && !eraser && usesGrid &&
+        integralStart = sketching && !marker && !lasso && !eraser &&
             bands.contains { $0.kind == .integralSign && !$0.isRetainedSign } ? drawing : nil
         if lasso { lassoNotice = nil }
         if !eraser, !lasso, !isPDF, book.pages[index].portrait == nil {
@@ -1010,7 +1256,7 @@ struct PaperDocument: Sendable, Equatable {
     // A sketch remains a sketch even after a guide is placed on top. Only a
     // single newly appended stroke from the active gesture can change tools.
     private func finishIntegral() {
-        guard let before=integralStart, sketching, !marker, !lasso, !eraser, usesGrid else {return}
+        guard let before=integralStart, sketching, !marker, !lasso, !eraser else {return}
         let current=canvas.drawing
         if current==before {return} // PencilKit may deliver the stroke after pen-up.
         integralStart=nil
@@ -1035,8 +1281,9 @@ struct PaperDocument: Sendable, Equatable {
         var movedBands=bands
         var motion: Move?
         if lasso, let move=translation(from:drawing,to:value) {
-            if usesGrid {
-                guard let result=snap(value,move:move) else {
+            if usesGrid || hasLocalBands {
+                let result=usesGrid ? snap(value,move:move):moveLocal(value,move:move)
+                guard let result else {
                     canvas.drawing=drawing
                     return false
                 }
@@ -1044,6 +1291,10 @@ struct PaperDocument: Sendable, Equatable {
                 movedBands=result.bands
                 motion=result.move
             } else { motion=move }
+        } else if lasso,hasLocalBands,!safeLocalEdit(value) {
+            lassoNotice="请套住整段公式格后平移"
+            canvas.drawing=drawing
+            return false
         }
         if !isPDF, book.pages[index].portrait == nil, !value.strokes.isEmpty {
             book.pages[index].portrait = size.height > size.width
@@ -1145,6 +1396,80 @@ struct PaperDocument: Sendable, Equatable {
             delta=d
         }
         return indices.isEmpty ? nil:Move(indices:indices,offset:delta)
+    }
+    // A lasso may also paste, resize or delete strokes. Deletion is always
+    // safe. A paste/resize must not turn old freehand notes into a formula,
+    // or strand the contents of a template outside their reserved slots.
+    private func safeLocalEdit(_ value:PKDrawing)->Bool {
+        let zones=bands.map(bandRect)
+        func inside(_ strokes:[PKStroke])->[PKStroke] {
+            strokes.filter{stroke in stroke.isWriting && zones.contains{$0.intersects(stroke.renderBounds)}}
+        }
+        let old=drawing.strokes,new=value.strokes
+        let prior=inside(old),next=inside(new)
+        if prior.isEmpty && next.isEmpty {return true}
+        if next.count>prior.count || (next.count<prior.count && new.count>=old.count) {return false}
+        // Retain stroke identity across a pure recolor. A deleted selection
+        // leaves only a subset of the previous geometry in the strip.
+        var byTime=Dictionary(grouping:prior,by:\.path.creationDate)
+        for s in next {
+            let time=s.path.creationDate
+            guard let i=byTime[time]?.firstIndex(where:{ p in
+                p.transform==s.transform && p.renderBounds==s.renderBounds && p.randomSeed==s.randomSeed &&
+                    p.path.count==s.path.count
+            }) else {return false}
+            byTime[time]?.remove(at:i)
+        }
+        return true
+    }
+    private func moveLocal(_ value:PKDrawing,move:Move)->(ink:PKDrawing,bands:[FormulaBand],move:Move)? {
+        let strokes=value.strokes
+        let selected=move.indices.filter{strokes[$0].isWriting}
+        guard !selected.isEmpty else {return (value,bands,move)}
+        let zones=bands.map(bandRect)
+        let targets=selected.map{strokes[$0].renderBounds}
+        let initial=targets.map{$0.offsetBy(dx:-move.offset.x,dy:-move.offset.y)}
+        let fixed=strokes.indices.compactMap{i -> CGRect? in
+            guard !move.indices.contains(i),strokes[i].isWriting else {return nil}
+            return strokes[i].renderBounds
+        }
+        let picked=zones.indices.filter{i in initial.contains(where:{zones[i].intersects($0)})}
+        var destinations=targets,protected=fixed
+        for entry in printedAreas {
+            if initial.contains(where:{$0.intersects(entry.ink)}) && !fixed.contains(where:{$0.intersects(entry.ink)}) {
+                if picked.isEmpty {
+                    destinations.append(entry.output.offsetBy(dx:move.offset.x,dy:move.offset.y))
+                }
+            } else {protected.append(entry.output)}
+        }
+        func blocked(_ target:CGRect)->Bool {
+            protected.contains(where:{$0.intersects(target)})
+        }
+        if picked.isEmpty {
+            // Keep exact sub-point translations in the free-writing area.
+            guard destinations.allSatisfy({rect.contains($0)}) else {lassoNotice="超出纸面，已留在原位";return nil}
+            for target in destinations {
+                guard !zones.contains(where:{$0.intersects(target)}) else {lassoNotice="目标已有公式格，已留在原位";return nil}
+                guard !blocked(target) else {lassoNotice="目标已有笔迹，已留在原位";return nil}
+            }
+            return (value,bands,move)
+        }
+        guard initial.allSatisfy({old in picked.contains{zones[$0].contains(old)}}) else {
+            lassoNotice="请分开套选公式格和自由笔迹"
+            return nil
+        }
+        guard !picked.contains(where:{i in fixed.contains{zones[i].intersects($0)}}) else {
+            lassoNotice="请套住整段公式格内的笔迹"
+            return nil
+        }
+        guard let result=snap(value,move:move) else {return nil}
+        // Reserve the whole destination, including as-yet empty cells and
+        // glyphs whose corrected or typeset frame exceeds their ink bounds.
+        guard !picked.contains(where:{blocked(bandRect(result.bands[$0]))}) else {
+            lassoNotice="目标已有笔迹，已留在原位"
+            return nil
+        }
+        return result
     }
     private func snap(_ value:PKDrawing,move:Move)->(ink:PKDrawing,bands:[FormulaBand],move:Move)? {
         let grid=recognitionGrid,offset=move.offset
@@ -1425,6 +1750,16 @@ struct PaperDocument: Sendable, Equatable {
             personalOverlay = result.personalTypeface
             let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
             let transform = CGAffineTransform(scaleX: size.width, y: size.height)
+            if !usesGrid {
+                printedAreas=result.items.map { item in
+                    let output=result.projected[item.id] ?? item.frame
+                    return (item.originalFrame.applying(transform),output.applying(transform))
+                }
+                for group in result.composites {
+                    let ink=group.items.reduce(CGRect.null){$0.union($1.originalFrame)}
+                    printedAreas.append((ink.applying(transform),group.frame.applying(transform)))
+                }
+            } else {printedAreas.removeAll()}
             regions = result.items.compactMap {
                 let area = $0.originalFrame.intersection(unit)
                 guard !area.isEmpty else { return nil }
@@ -1433,6 +1768,7 @@ struct PaperDocument: Sendable, Equatable {
         } else {
             overlay = nil; personalOverlay=false; overlayBytes = nil; scroll.printImage.image = nil
             clearTiles()
+            printedAreas.removeAll()
             regions.removeAll(); revealed.removeAll()
         }
         updateMasks()
@@ -1513,6 +1849,70 @@ struct PaperDocument: Sendable, Equatable {
             draw(page, box: box, in: ctx.cgContext)
         }
     }
+    /// A caller requesting a different display mode must not mutate the
+    /// live canvas. In that case use the same isolated path as other leaves.
+    func visiblePDFPage(raw requested: Bool) throws -> Data? {
+        guard hasInk, raw == requested else { return nil }
+        return try autoreleasepool { try exportPDF() }
+    }
+
+    /// One reusable display stack for annotated non-current PDF pages.
+    /// Only previously locked ink is typeset. Untouched pages bypass this
+    /// entire path and stream directly from the original PDF.
+    @MainActor final class PDFComposer {
+        private let page: Paper
+        private let source: CGPDFDocument
+
+        init(url: URL, scratch: URL) throws {
+            guard let source = CGPDFDocument(url as CFURL), source.isUnlocked else {
+                throw InkError.problem("无法读取原 PDF。")
+            }
+            self.source = source
+            page = Paper(exportRoot: scratch)
+        }
+
+        func compose(_ leaf: Leaf, ink: PKDrawing, raw: Bool,
+                     render: (PKDrawing, Gray, CGSize) async throws -> RenderResult?) async throws
+            -> (data: Data, fallback: Bool) {
+            guard let background = source.page(at: leaf.number) else {
+                throw InkError.problem("无法读取 PDF 第 \(leaf.number) 页。")
+            }
+            let bounds = Paper.pageSize(background)
+            let ratio = bounds.width / bounds.height
+            guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0,
+                  (0.15...6).contains(ratio) else { throw InkError.problem("第 \(leaf.number) 页尺寸无效。") }
+            let scale = 1194 / max(bounds.width, bounds.height)
+            page.size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+            page.bgPage = background
+            page.legacyPlacement = !(leaf.fitBackground ?? ink.strokes.isEmpty)
+            page.canvas.drawing = ink
+            page.drawing = ink
+            page.states()
+            var layer: RenderResult?
+            var fallback = false
+            if !raw && !page.handwriting.strokes.isEmpty {
+                do {
+                    layer = try await render(page.handwriting, page.snapshot(), page.size)
+                    fallback = !(layer?.failed.isEmpty ?? true)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // No mask without a verified replacement. Keep all ink
+                    // visible if a font, renderer or saved layout is unusable.
+                    fallback = true
+                }
+            }
+            try Task.checkCancellation()
+            page.releaseSnapshot()
+            return try autoreleasepool {
+                page.show(layer, raw: raw)
+                if layer?.items.isEmpty == false && page.overlay == nil { fallback = true }
+                defer { page.show(nil, raw: true) }
+                return (try page.exportPDF(), fallback)
+            }
+        }
+    }
+
     func exportPDF() throws -> Data {
         let output = bgPage.map { Self.pageSize($0) } ?? size
         let bounds = CGRect(origin: .zero, size: output)
@@ -1716,6 +2116,7 @@ extension Paper {
         let directory: URL
         let pages: [Leaf]
         let selected: Int
+        let drawingIDs: Set<UUID>
     }
     func beginArchive() throws -> ArchiveState {
         guard !archiveInFlight else { throw InkError.problem("已有备份或恢复正在进行。") }
@@ -1727,7 +2128,7 @@ extension Paper {
     func archiveState() throws -> ArchiveState {
         guard !inStroke else { throw InkError.problem("请先写完当前笔画。") }
         try flush()
-        return try ArchiveState(directory: folder, pages: book.pages, selected: index)
+        return try ArchiveState(directory: folder, pages: book.pages, selected: index, drawingIDs: book.drawingIDs ?? [])
     }
 
     // Files within this app-owned directory are hard-linked under fresh names.
@@ -1772,7 +2173,7 @@ extension Paper {
         try fileManager.removeItem(at: stage)
     }
     func makeImportStage() throws -> URL {
-        guard fileName == "Pages.json" else {
+        guard !storageBlocked else {
             throw InkError.problem("当前笔记目录需要修复。请先导出这一份，再恢复其他笔记。")
         }
         try cleanImportStage()
@@ -1790,7 +2191,6 @@ extension Paper {
         }
         var expanded = book
         expanded.pages.append(contentsOf: copies)
-        let catalog = try JSONEncoder().encode(expanded)
         for name in try fileManager.contentsOfDirectory(atPath: stage.path).sorted() {
             guard allowed.contains(name) else { throw InkError.problem("备份中存在未知的页面文件。") }
             let src = stage.appendingPathComponent(name)
@@ -1798,9 +2198,11 @@ extension Paper {
             // linkItem is exclusive and stays on the same app-container volume.
             try fileManager.linkItem(at: src, to: dst)
         }
-        try catalog.write(to: file, options: .atomic)
-        book = expanded
+        for page in copies where fileManager.fileExists(atPath: root.appendingPathComponent(page.id.uuidString + ".drawing").path) {
+            _ = expanded.markDrawing(page.id, present: true)
+        }
+        try Task.checkCancellation()
+        try storeIndex(expanded)
         count = book.pages.count
-        needIndexSave = false
     }
 }

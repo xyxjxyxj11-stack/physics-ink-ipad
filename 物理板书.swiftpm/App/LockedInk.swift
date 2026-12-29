@@ -233,12 +233,25 @@ struct LockedInk {
     }
     func merge(_ novel:InkPage,source:Gray)->InkPage {
         if novel.rows.joined().contains(where:{$0.cell != nil}) || current.contains(where:{$0.fragment.cell != nil}) {
-            return InkPage.gridded(Array(novel.rows.joined())+current.map(\.fragment),
-                                    skipped:novel.outsideGrid ?? 0,truncated:novel.truncated)
+            let locked=current.map(\.fragment)
+            let parts=Array(novel.rows.joined())+locked
+            if parts.allSatisfy({$0.cell != nil}) {
+                return InkPage.gridded(parts,skipped:novel.outsideGrid ?? 0,truncated:novel.truncated)
+            }
+            // Split fresh free writing once. Retained characters keep their
+            // identity even when the new ink belongs to a nearby template.
+            let free=novel.rows.map{row in
+                row.filter{$0.cell==nil}.flatMap{CharacterLayout.glyphs($0,on:source)}
+            }.filter{!$0.isEmpty}
+            let rows=Self.mergingFree(free,with:locked.filter{$0.cell==nil})
+            return InkPage.mixed(rows,cells:parts.filter{$0.cell != nil},skipped:novel.outsideGrid ?? 0,truncated:novel.truncated)
         }
-        var lines=novel.rows.map{ row in row.flatMap {CharacterLayout.glyphs($0,on:source)} }
-        for bound in current {
-            let f=bound.fragment
+        let free=novel.rows.map{ row in row.flatMap {CharacterLayout.glyphs($0,on:source)} }
+        return InkPage(rows:Self.mergingFree(free,with:current.map(\.fragment)),truncated:novel.truncated,outsideGrid:novel.outsideGrid)
+    }
+    private static func mergingFree(_ free:[[Fragment]],with locked:[Fragment])->[[Fragment]] {
+        var lines=free
+        for f in locked {
             if let r=lines.firstIndex(where:{r in
                 guard let other=r.first else {return false}
                 let overlap=min(other.frame.maxY,f.frame.maxY)-max(other.frame.minY,f.frame.minY)
@@ -248,7 +261,7 @@ struct LockedInk {
         let sorted=lines.map{$0.sorted{$0.frame.minX<$1.frame.minX}}.sorted{a,b in
             (a.map{$0.frame.midY}.min() ?? 0)<(b.map{$0.frame.midY}.min() ?? 0)
         }
-        return InkPage(rows:sorted,truncated:novel.truncated)
+        return sorted
     }
     mutating func accept(_ fragments:[Fragment],strokes:StrokeMap) {
         var positions=Dictionary(uniqueKeysWithValues:current.enumerated().map{($0.element.fragment.id,$0.offset)})

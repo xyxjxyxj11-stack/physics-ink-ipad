@@ -27,7 +27,7 @@ extension Paper {
         }
         func snapshot(_ dir: URL) throws -> [String: Data] {
             var map = [String:Data]()
-            for name in try fm.contentsOfDirectory(atPath: dir.path) {
+            for name in try fm.contentsOfDirectory(atPath: dir.path) where name != ".physicsink-relief" {
                 map[name] = try Data(contentsOf:dir.appendingPathComponent(name))
             }
             return map
@@ -35,6 +35,9 @@ extension Paper {
         let sourceDir = try directory("original")
         let destDir = try directory("receiver")
         let a = Paper(testFolder: sourceDir)
+        let localSentinel = Data("private-recovery-fixture-only".utf8)
+        let relief = sourceDir.appendingPathComponent(".physicsink-relief")
+        try localSentinel.write(to: relief.appendingPathComponent("sentinel"))
         let privateCopy=Data("Private font bytes must remain local".utf8)
         for filename in ["UserAuthorizedChinese-v1.font","Chinese.font"] {
             try privateCopy.write(to:sourceDir.appendingPathComponent(filename))
@@ -84,6 +87,8 @@ extension Paper {
         let backup = root.appendingPathComponent("lesson.physicsink")
         try a.backup(to:backup)
         let archive = try Data(contentsOf:backup)
+        try check(archive.range(of: localSentinel) == nil && archive.range(of: Data(".physicsink-relief".utf8)) == nil,
+                  "recovery directory and its private contents never enter a notebook backup")
         try check(archive.range(of:privateCopy)==nil && archive.range(of:Data(".font".utf8))==nil,
                   "neither personal font copy nor legacy font enters an editable backup")
         try needFailure("refuses to replace an existing export") { try a.backup(to:backup) }
@@ -295,6 +300,43 @@ extension Paper {
         abort.cancel()
         do { try await abort.value;throw InkError.problem("export cancel ignored") }
         catch is CancellationError { try check(!fm.fileExists(atPath:secondExport.path),"cancelled export publishes no file") }
+        // An untouched blank sheet and two unmarked PDF pages were valid in
+        // the baseline above. Now damage or remove a *known* attachment.
+        let trouble = root.appendingPathComponent("incomplete.physicsink")
+        let penFile = try a.drawingURL(first)
+        let background = try a.sourceURL(a.book.pages[2].source!)
+        for (url, tag) in [(penFile, "笔迹"), (background, "PDF"), (manualURL, "校对记录"), (lockURL, "排版记录")] {
+            let valid = try Data(contentsOf: url)
+            let bad = Data("bad attachment".utf8)
+            try bad.write(to: url, options: .atomic)
+            var message = ""
+            do { try a.backup(to: trouble) } catch { message = error.localizedDescription }
+            try check(try message.contains(tag) && !fm.fileExists(atPath: trouble.path) && Data(contentsOf: url) == bad,
+                      "malformed \(tag) cannot produce a partial backup or change its original")
+            if url == penFile || url == background {
+                try fm.removeItem(at: url)
+                for asyncMode in [false, true] {
+                    message = ""
+                    do {
+                        if asyncMode { try await a.backupInBackground(to: trouble) }
+                        else { try a.backup(to: trouble) }
+                    } catch { message = error.localizedDescription }
+                    try check(message.contains(tag) && !fm.fileExists(atPath: trouble.path) && !a.archiveInFlight,
+                              "missing \(tag) rejects incomplete backup, background \(asyncMode)")
+                }
+            }
+            try valid.write(to: url, options: .atomic)
+        }
+        let ungridded = Paper(testFolder: try directory("localized"))
+        ungridded.book.pages[0].grid = GridSettings(enabled: false)
+        ungridded.book.pages[0].bands = bands
+        ungridded.needIndexSave = true
+        try ungridded.backup(to: trouble)
+        let localizedCopy = Paper(testFolder: try directory("localized-copy"))
+        try localizedCopy.restore(from: trouble)
+        localizedCopy.go(1)
+        try check(localizedCopy.bands == bands && !localizedCopy.usesGrid,
+                  "local formulas on ungridded paper survive an editable archive roundtrip")
         print("Passed \(count) local archive tests.")
     }
 }

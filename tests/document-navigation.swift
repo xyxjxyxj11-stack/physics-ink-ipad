@@ -240,6 +240,48 @@ extension Paper {
         try check(restored.document == doc && restored.pageID == original && restored.bands == [band] &&
                   !restored.gridVisible && restored.gridStep == 60 && reopened.pixels == ink.pixels,
                   "cold reopen retains document map, local template and handwriting")
+        // The paper transform must survive a cold launch before the viewport
+        // has real bounds. Simulate a pinch and pan on a rotated PDF page.
+        jump(3)
+        let catalog = try Data(contentsOf: paper.file)
+        scroll.setZoomScale(2.1, animated: false)
+        scroll.contentOffset = CGPoint(x: 417, y: 908)
+        scroll.scrollViewDidEndDecelerating(scroll)
+        guard let position = scroll.position, let viewFile = paper.positionFile else {
+            throw InkError.problem("Expected a zoomed PDF position")
+        }
+        try check(try Data(contentsOf: paper.file) == catalog &&
+                  FileManager.default.fileExists(atPath: viewFile.path), "pan persists separately without rewriting the catalog")
+        func openAt(_ width: CGFloat, _ height: CGFloat) -> Paper {
+            let instance = Paper(testFolder: bookURL)
+            instance.scroll.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            instance.scroll.setNeedsLayout()
+            instance.scroll.layoutIfNeeded()
+            return instance
+        }
+        let resumed = openAt(970, 510)
+        try check(resumed.document?.page == 3 && abs(resumed.scroll.zoomScale-2.1) < 0.002 &&
+                  abs(resumed.scroll.contentOffset.x-417) < 1 && abs(resumed.scroll.contentOffset.y-908) < 1,
+                  "cold reopen returns to the previous PDF page, zoom and pan")
+        let split = openAt(530, 715)
+        let projected = split.scroll.surface.convert(
+            CGPoint(x: position.x * split.size.width, y: position.y * split.size.height), to: split.scroll)
+        try check(split.scroll.bounds.contains(projected) && split.scroll.zoomScale > split.scroll.minimumZoomScale,
+                  "same reading point stays visible on a different split")
+        paper.go(2)
+        scroll.layoutIfNeeded()
+        paper.go(4)
+        scroll.layoutIfNeeded()
+        try check(abs(scroll.zoomScale-2.1) < 0.002 && abs(scroll.contentOffset.y-908) < 1,
+                  "previous and next page preserve each sheet's transform")
+        paper.fit()
+        try check(!FileManager.default.fileExists(atPath: viewFile.path) && openAt(970, 510).scroll.position == nil,
+                  "fit page clears the saved zoom")
+        try Data("damaged viewport".utf8).write(to: viewFile)
+        let safe = openAt(970, 510)
+        try check(safe.document?.page == 3 && safe.scroll.position == nil && safe.count == 7,
+                  "invalid viewport metadata falls back to fit without replacing the notebook")
+        jump(1)
         if !paperOnly {
             try await verifyReader(doc, focus: { page, area in
                 jump(page, area)
