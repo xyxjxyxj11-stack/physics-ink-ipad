@@ -22,7 +22,7 @@
 2. 无签名编译可执行 `./tools/build.zsh --unsigned`。iPad 类型检查用 `zsh tools/check-device.sh`。`物理板书.swiftpm` 是独立的 Swift 包，使用另一个应用标识。
 3. `tests/` 只使用人工构造的样本。`zsh tools/board-probe.zsh` 在临时 Mac Catalyst 容器测试笔迹和 PDF，`python3 tests/book-audit.py` 核对公式库。部分扩展测试需要 Python ReportLab、Poppler 或本机字体。
 4. 编译、真机安装和自动更新工具只供本项目开发设备使用。设备名称存于受忽略的 `LocalDevice.txt`。签名设置、凭证、个人笔记和构建产物不入库。
-5. 如需复现离线对照，执行 `zsh tools/board-grid-probe.zsh --regular --proof` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 切换六对来自模拟笔迹的 PDF 实测图。预览页不具备手写输入功能。
+5. 如需复现离线对照，依次执行 `zsh tools/board-grid-probe.zsh --regular --proof`、`python3 tests/ui-layout.py` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 切换六对模拟笔迹的 PDF 实测图和四张 Mac Catalyst 主界面截图。预览页不具备手写输入功能。
 
 上课前请试写并核对易混符号，自动识别可能出错。请保留重要页面备份。卸载会删除应用本地数据。
 
