@@ -38,6 +38,7 @@ struct RenderResult {
     private var initialized=false
     private var scriptsReady=false
     private var loadedFont=""
+    private var installingFace=false
     private var stamp=0
     private var failedLoad:String?
     // A new file navigation can start while the previous document still
@@ -45,21 +46,27 @@ struct RenderResult {
     private var pendingNavigation:WKNavigation?
     private(set) var fontLabel="志莽行"
     private var dataFont:Data?
-    private(set) var personalName:String?
     private(set) var chinese:HanFace? = .standard
-    var hasPersonalFont:Bool {dataFont != nil}
     var usingPersonal:Bool {chinese==nil && dataFont != nil}
+    #if os(iOS)
+    private var shelf=FaceShelf()
+    private var shelfReadable=true
+    var myFaces:[UserFace] {shelf.faces}
+    var activeFace:UserFace? {myFaces.first{$0.id==shelf.active}}
+    var hasPersonalFont:Bool {!myFaces.isEmpty}
+    #endif
 
     func selectChinese(_ choice:HanFace?) {
         guard let choice else {
-            guard hasPersonalFont,let personalName,!usingPersonal else {return}
-            stamp+=1;chinese=nil;fontKey="personal";fontLabel=personalName
+            #if os(iOS)
+            if !usingPersonal,let face=activeFace { try? selectUserFace(face) }
+            #endif
             return
         }
         guard HanFace.all.contains(choice),choice != chinese else {return}
-        stamp+=1;chinese=choice;fontKey=choice.id;fontLabel=choice.title
+        stamp+=1;chinese=choice;fontKey=choice.id;fontLabel=choice.title;dataFont=nil
     }
-    private static let approvedCopy="UserAuthorizedChinese-v1.font"
+    nonisolated static let approvedCopy="UserAuthorizedChinese-v1.font"
     // Process scope only. The web renderer separately loads the same OFL
     // bytes by URL, never a system face selected by family name.
     var naturalEnglish=false {
@@ -100,22 +107,19 @@ struct RenderResult {
     }
     private func restoreApprovedFont(){
         #if os(iOS)
-        // Never auto-select an installed font or reactivate a pre-consent
-        // import from an older build. The original file is left untouched.
-        if let folder=try? Assets.userFolder(),let d=try? Data(contentsOf:folder.appendingPathComponent(Self.approvedCopy)),
-           let label=try? Self.nameOfFont(d) {
-            dataFont=d;chinese=nil;personalName=label;fontKey="personal";fontLabel=label
-        }
+        do {
+            shelf=try FaceShelf.read(Assets.userFolder())
+        } catch {shelfReadable=false}
         #endif
     }
-    static func permitsLocalFont(_ flags:UInt16) -> Bool {
+    nonisolated static func permitsLocalFont(_ flags:UInt16) -> Bool {
         // This is a technical rejection filter, never proof of a license.
         // Reject restricted, print-only, bitmap-only and no-subsetting fonts.
         flags == 0 || flags == 0x0008
     }
     // Read only the original OS/2 table. A missing or truncated table must
     // never be replaced by synthetic font metadata with unrestricted defaults.
-    static func embeddingFlags(_ data:Data) -> UInt16? {
+    nonisolated static func embeddingFlags(_ data:Data) -> UInt16? {
         data.withUnsafeBytes { bytes -> UInt16? in
             guard bytes.count>=12 else {return nil}
             func u16(_ offset:Int)->UInt16 {
@@ -136,12 +140,12 @@ struct RenderResult {
             return flags
         }
     }
-    static func nameOfFont(_ d:Data) throws -> String {
+    nonisolated static func nameOfFont(_ d:Data) throws -> String {
         guard d.count<36_000_000,let flags=embeddingFlags(d),permitsLocalFont(flags) else {
             throw InkError.problem("此字体的嵌入设置受限或无法核对。请使用默认行书，或另选已获授权的单一 TTF 或 OTF 文件。")
         }
         guard let provider=CGDataProvider(data:d as CFData),
-              let font=CGFont(provider),let name=font.fullName as String? else {
+              let font=CGFont(provider),let name=font.fullName as String?,!name.isEmpty,name.count<=160 else {
             throw InkError.problem("字体无法读取，请使用获授权的单一 TTF 或 OTF 字体文件。")
         }
         let ct=CTFontCreateWithGraphicsFont(font,20,nil,nil)
@@ -150,23 +154,59 @@ struct RenderResult {
         guard glyphs.contains(where:{$0>0}) else {throw InkError.problem("这份字体不含常用的中文物理用字。")}
         return name
     }
-    func useFont(_ d:Data,rightsConfirmed:Bool) async throws {
-        guard rightsConfirmed else {throw InkError.problem("请先确认字体授权。")}
-        let label=try Self.nameOfFont(d)
+    #if os(iOS)
+    func selectUserFace(_ face: UserFace) throws {
+        guard myFaces.contains(face) else { throw FaceShelf.badData }
+        let folder=try Assets.userFolder()
+        let data=try face.read(in:folder)
+        if shelf.active != face.id {
+            var next=shelf;next.active=face.id
+            try next.write(folder)
+            shelf=next
+        }
+        stamp+=1;dataFont=data;chinese=nil;fontLabel=face.title;fontKey="personal";loadedFont=""
+    }
+    func installFonts(_ batch:InputReview) async throws {
+        guard shelfReadable else { throw InkError.problem("暂时无法读取个人字体目录，已保留原文件。") }
+        guard batch.kind == .font,let item=batch.accepted.first else { throw FaceShelf.badData }
+        guard !installingFace else {throw InkError.problem("正在导入字体，请稍候。")}
+        let local=try Assets.userFolder(),before=shelf
+        let prepared=Task.detached(priority:.userInitiated) {
+            let data=try Data(contentsOf:batch.folder.url(item.id),options:.mappedIfSafe)
+            guard try Self.nameOfFont(data)==item.title,UserFace.digest(data)==item.digest else {throw FaceShelf.badData}
+            try Task.checkCancellation()
+            return (data,data.base64EncodedString())
+        }
+        let (first,encoded)=try await withTaskCancellationHandler(operation:{try await prepared.value},
+                                                                 onCancel:{prepared.cancel()})
+        try Task.checkCancellation()
+        guard !installingFace, before.faces==shelf.faces,before.active==shelf.active else {throw FaceShelf.badData}
+        installingFace=true
+        defer {installingFace=false}
         stamp+=1
         try await ready()
-        let ok=try await web.callAsyncJavaScript("return await registerType(data);",arguments:["data":d.base64EncodedString()],in:nil,contentWorld:.page)
-        guard (ok as? Bool)==true else {throw InkError.problem("排版引擎无法加载该字体。")}
-        do {try d.write(to:Assets.userFolder().appendingPathComponent(Self.approvedCopy),options:.atomic)}
-        catch {initialized=false;scriptsReady=false;loadedFont="";throw error}
-        stamp+=1;chinese=nil;personalName=label;fontKey="personal";loadedFont=fontKey;dataFont=d;fontLabel=label
+        do {
+            let ok=try await web.callAsyncJavaScript("return await registerType(data);",arguments:["data":encoded],in:nil,contentWorld:.page)
+            guard (ok as? Bool)==true else {throw InkError.problem("排版引擎无法加载这款字体。")}
+            try Task.checkCancellation()
+            let worker=Task.detached(priority:.userInitiated) {try before.installing(batch,in:local)}
+            shelf=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+        } catch {
+            stamp+=1;initialized=false;scriptsReady=false;loadedFont=""
+            throw error
+        }
+        stamp+=1;chinese=nil;fontKey="personal";loadedFont=fontKey;dataFont=first;fontLabel=item.title
     }
-    func removePersonalFont() throws {
-        let copy=try Assets.userFolder().appendingPathComponent(Self.approvedCopy)
-        if FileManager.default.fileExists(atPath:copy.path) {try FileManager.default.removeItem(at:copy)}
-        stamp+=1;dataFont=nil;personalName=nil;chinese = .standard;fontKey="standard";fontLabel=HanFace.standard.title
-        initialized=false;scriptsReady=false;loadedFont=""
+    func removePersonalFont(_ face: UserFace?=nil) throws {
+        guard let face=face ?? activeFace else {return}
+        let reset=usingPersonal && face==activeFace
+        try shelf.remove(face,in:Assets.userFolder())
+        if reset {
+            selectChinese(.standard)
+            initialized=false;scriptsReady=false;loadedFont=""
+        }
     }
+    #endif
     func prepareForWriting() async {
         guard !Task.isCancelled else {return}
         try? await ready()
@@ -195,6 +235,7 @@ struct RenderResult {
         throw InkError.problem("本地公式排版引擎未能启动。原稿已保留。")
     }
     func render(_ page:InkPage,size:CGSize,individual:Bool=false,bands:[FormulaBand]=[]) async throws -> RenderResult {
+        guard !installingFace else {throw CancellationError()}
         stamp+=1;let ownStamp=stamp
         try await ready()
         try Task.checkCancellation()
@@ -202,10 +243,16 @@ struct RenderResult {
         if loadedFont != fontKey {
             if usingPersonal,let dataFont {
                 do {
-                    _=try await web.callAsyncJavaScript("return await registerType(data);",
-                        arguments:["data":dataFont.base64EncodedString()],in:nil,contentWorld:.page)
-                } catch {throw InkError.problem("个人字体加载失败，原笔迹已保留。请换用内置字体。")}
-            } else if loadedFont=="personal" {
+                    let encoded=await Task.detached(priority:.userInitiated){dataFont.base64EncodedString()}.value
+                    try Task.checkCancellation()
+                    guard ownStamp==stamp else {throw CancellationError()}
+                    loadedFont="loading"
+                    let ok=try await web.callAsyncJavaScript("return await registerType(data);",
+                        arguments:["data":encoded],in:nil,contentWorld:.page)
+                    guard (ok as? Bool)==true else {throw CancellationError()}
+                } catch is CancellationError {throw CancellationError()}
+                catch {throw InkError.problem("个人字体加载失败，原笔迹已保留。请换用内置字体。")}
+            } else if loadedFont=="personal" || loadedFont=="loading" {
                 _=try await web.callAsyncJavaScript("return await registerType(null);",arguments:[:],in:nil,contentWorld:.page)
             }
             guard ownStamp==stamp else {throw CancellationError()}
@@ -216,13 +263,34 @@ struct RenderResult {
         web.frame=CGRect(x:0,y:0,width:w,height:h)
         let layout=PrintLayout(page,natural:naturalEnglish,individual:individual,bands:bands)
         let items=layout.items,data=layout.spans.map(\.payload)
-        let rules=layout.composites.filter(\.fraction).map(\.rule)
+        let rules=layout.composites.flatMap(\.rules)
         let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true, rules);",
                                                     arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal,"rules":rules],in:nil,contentWorld:.page)
         guard ownStamp==stamp else {throw CancellationError()}
         guard let response=value as? [String:Any],let layoutErrors=response["failed"] as? [String],
               let boxes=response["projections"] as? [String:[Double]] else {
             throw InkError.problem("无法核对排版结果，原笔画已保留。")
+        }
+        // Fractions are painted per slot, with separate rules. An invalid
+        // child should preserve the original stroke, not leave a bar above
+        // a missing denominator or remove other intact fractions on the page.
+        func missingSlots(_ failed:Set<String>)->InkPage? {
+            guard !failed.isEmpty,layout.composites.contains(where:{span in
+                span.fraction && span.items.contains{failed.contains($0.id.uuidString)}
+            }) else {return nil}
+            var partial=page
+            for row in partial.rows.indices {
+                for col in partial.rows[row].indices where failed.contains(partial.rows[row][col].id.uuidString) {
+                    partial.rows[row][col].kind = .ink
+                }
+            }
+            return partial
+        }
+        let rejectedSlots=Set(layoutErrors)
+        if let partial=missingSlots(rejectedSlots) {
+            var fresh=try await render(partial,size:size,bands:bands)
+            fresh.failed.formUnion(rejectedSlots)
+            return fresh
         }
         var projected=[UUID:CGRect]()
         var grouped=Set<UUID>()
@@ -263,8 +331,13 @@ struct RenderResult {
                 if gray.inkBox(q,below:214)==nil {failed.insert(v.id.uuidString)}
             }
             if failed.count==rejected || attempt==1 {
+                if let partial=missingSlots(failed) {
+                    var fresh=try await render(partial,size:size,bands:bands)
+                    fresh.failed.formUnion(failed)
+                    return fresh
+                }
                 return RenderResult(pdf:pdf,items:items.filter{!failed.contains($0.id.uuidString)},failed:failed,
-                                    personalTypeface:usingPersonal,projected:projected,composites:layout.composites)
+                                    personalTypeface:usingPersonal || (chinese?.previewOnly==true && items.contains(where:{$0.kind == .text && $0.text.unicodeScalars.contains(where:{(0x3400...0x9fff).contains($0.value)})})),projected:projected,composites:layout.composites)
             }
         }
         throw InkError.problem("无法核对排版层，原笔画已保留。")

@@ -9,7 +9,12 @@ struct PrintSpan:Sendable {
     let math:Bool
     let word:Bool
     var leader:Fragment {items[0]}
-    var fraction:Bool {items.count>1 && leader.role?.structure == .fraction}
+    var dividers:[CGRect]=[]
+    var fraction:Bool {!dividers.isEmpty || (items.count>1 && leader.role?.structure == .fraction)}
+    var rules:[[String:Any]] {
+        guard !dividers.isEmpty else {return fraction ? [rule]:[]}
+        return dividers.map{["id":id,"x":$0.minX,"y":$0.midY,"w":$0.width,"h":$0.height,"color":leader.inkColor ?? "","fitted":true]}
+    }
     var rule:[String:Any] {
         ["id":id,"x":frame.minX,"y":frame.midY,"w":frame.width,"h":frame.height,"color":leader.inkColor ?? ""]
     }
@@ -94,6 +99,12 @@ struct PrintLayout {
             taken.formUnion(items.map(\.id));groups.append(group)
         }
         if !individual {
+            for stack in FractionStack.groups(page,bands:bands) {
+                guard stack.items.allSatisfy({!taken.contains($0.id)}) else {continue}
+                var group=PrintSpan(stack.items,value:stack.latex,rect:stack.frame)
+                group.dividers=stack.lines
+                taken.formUnion(stack.items.map(\.id));groups.append(group)
+            }
             for row in page.rows {
                 // Dedicated templates have priority over SI formatting.
                 for group in StructuredNotation.groups(row) {

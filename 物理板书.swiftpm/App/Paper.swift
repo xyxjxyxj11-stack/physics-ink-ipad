@@ -165,8 +165,8 @@ struct InkSwatch:Identifiable,Hashable {
             labels.append(label)
         }
         for band in bands {
-            let x = CGFloat(band.start.col), y = CGFloat(band.start.row), roles = band.roles
-            let zone = CGRect(x: x, y: y, width: CGFloat(roles.count), height: 1).applying(zoom)
+            let x = CGFloat(band.start.col), y0 = CGFloat(band.start.row), roles = band.roles
+            let zone = CGRect(x: x, y: y0, width: CGFloat(roles.count), height: CGFloat(band.rows)).applying(zoom)
             strips.addRoundedRect(in: zone.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 3, cornerHeight: 3)
             if localOnly {
                 // Only the separators inside this strip are missing. Its
@@ -177,23 +177,36 @@ struct InkSwatch:Identifiable,Hashable {
                     path.addLine(to:CGPoint(x:divider,y:zone.maxY-0.5))
                 }
             }
-            for (offset, role) in roles.enumerated() {
-                let dx=x+CGFloat(offset)
-                for line in role.guideLines {
-                    func point(_ p:CGPoint)->CGPoint { CGPoint(x:(dx+p.x)*step,y:(y+p.y)*step) }
-                    guard let start=line.first else {continue}
-                    marks.move(to:point(start))
-                    for p in line.dropFirst() {marks.addLine(to:point(p))}
+            for split in band.separators {
+                let lineY=(y0+CGFloat(split))*step
+                let inset=band.inset(at:split)*step
+                marks.move(to:CGPoint(x:zone.minX+inset,y:lineY))
+                marks.addLine(to:CGPoint(x:zone.maxX-inset,y:lineY))
+                if split==2 {
+                    marks.move(to:CGPoint(x:zone.minX+inset,y:lineY+0.8))
+                    marks.addLine(to:CGPoint(x:zone.maxX-inset,y:lineY+0.8))
                 }
-                if let accent=role.accent {
-                    hint(accent.text,accent.frame.offsetBy(dx:dx,dy:y).applying(zoom),0.85)
-                }
-                for slot in role.slots {
-                    let area = role.unit(slot).offsetBy(dx:dx,dy:y).applying(zoom)
-                    if slot.isScript || role == .limit { details.addRect(area) }
-                    guard let text = role.hint(slot) else { continue }
-                    let variable = role == .numbers || role == .x || role == .t
-                    hint(text,area,slot.isScript ? 0.65:0.84,variable:variable)
+            }
+            for row in 0..<band.rows {
+                let y=y0+CGFloat(row)
+                for (offset, role) in roles.enumerated() {
+                    let dx=x+CGFloat(offset)
+                    for line in role.guideLines {
+                        func point(_ p:CGPoint)->CGPoint { CGPoint(x:(dx+p.x)*step,y:(y+p.y)*step) }
+                        guard let start=line.first else {continue}
+                        marks.move(to:point(start))
+                        for p in line.dropFirst() {marks.addLine(to:point(p))}
+                    }
+                    if let accent=role.accent {
+                        hint(accent.text,accent.frame.offsetBy(dx:dx,dy:y).applying(zoom),0.85)
+                    }
+                    for slot in role.slots {
+                        let area = role.unit(slot).offsetBy(dx:dx,dy:y).applying(zoom)
+                        if slot.isScript || role == .limit { details.addRect(area) }
+                        guard let text = role.hint(slot) else { continue }
+                        let variable = role == .numbers || role == .x || role == .t
+                        hint(text,area,slot.isScript ? 0.65:0.84,variable:variable)
+                    }
                 }
             }
         }
@@ -243,6 +256,35 @@ private struct PDFPosition: Codable, Equatable {
     let printImage = UIImageView()
     let sketch = UIImageView()
     let sketchImage = UIImageView()
+    private var formulaLayer:UIView?
+    private var symbols=[UUID:FormulaImage]()
+    func display(_ values:[PlacedFormula]) {
+        guard !values.isEmpty else {
+            symbols.removeAll()
+            formulaLayer?.removeFromSuperview();formulaLayer=nil
+            return
+        }
+        let layer: UIView
+        if let formulaLayer {layer=formulaLayer}
+        else {
+            layer=UIView(frame:surface.bounds)
+            layer.isUserInteractionEnabled=false
+            surface.insertSubview(layer,aboveSubview:typeset)
+            formulaLayer=layer
+        }
+        let ids=Set(values.map(\.id))
+        for id in symbols.keys.filter({!ids.contains($0)}) {
+            symbols.removeValue(forKey:id)?.removeFromSuperview()
+        }
+        for mark in values {
+            let image=symbols[mark.id] ?? FormulaImage(frame:mark.frame)
+            if image.superview==nil {
+                layer.addSubview(image);symbols[mark.id]=image
+            }
+            image.frame=mark.frame
+            image.configure(mark.key,mark.tone)
+        }
+    }
     var viewportChanged: (() -> Void)?
     private var previousSize = CGSize.zero
     private var needsFit = true
@@ -403,6 +445,12 @@ private struct PDFPosition: Codable, Equatable {
 
 struct PaperDocument: Sendable, Equatable {
     let id: UUID, url: URL, rows: [Int:Int], page: Int
+    var title = "PDF"
+}
+
+struct ExamSection: Identifiable, Sendable, Equatable {
+    let id: UUID, title: String, start: Int
+    var length: Int
 }
 
 @MainActor final class Paper: NSObject, ObservableObject, PKCanvasViewDelegate {
@@ -416,13 +464,20 @@ struct PaperDocument: Sendable, Equatable {
     @Published private(set) var hasInk = false
     @Published private(set) var isPDF = false
     @Published private(set) var document: PaperDocument?
+    @Published private(set) var exams = [ExamSection]()
+    private var catalogSize = -1
+    private(set) var knownPDFs = Set<String>()
+    private(set) var totalPDFBytes = 0
     @Published private(set) var gridStep: CGFloat = 52
     @Published private(set) var gridVisible = true
     @Published private(set) var usesGrid = true
     @Published private(set) var bands = [FormulaBand]()
     var hasLocalBands:Bool { !usesGrid && !bands.isEmpty }
+    @Published private(set) var formulas=[PlacedFormula]()
+    @Published var formulaSelection:PlacedFormula?
     enum Placement: Equatable {
         case add(FormulaBand)
+        case equation(PlacedFormula)
         case remove
     }
     @Published private(set) var placement: Placement?
@@ -506,6 +561,7 @@ struct PaperDocument: Sendable, Equatable {
     var onBegin: (() -> Void)?
     var onMove: (([PKStroke], CGPoint) -> Void)?
     var onFingerTap: ((CGPoint) -> Void)?
+    var onInsertedFormula: ((String) -> Void)?
     var onNavigate:(()->Void)?
     @objc private func navigate(_ gesture:UIGestureRecognizer) {
         if gesture.state == .began {onNavigate?()}
@@ -534,7 +590,12 @@ struct PaperDocument: Sendable, Equatable {
             do { try place(at: p) } catch { onError?(error.localizedDescription) }
             return
         }
-        guard pencilOnly,!raw else {return}
+        guard pencilOnly else {return}
+        if let hit=formulas.last(where:{$0.frame.insetBy(dx:-3,dy:-3).contains(p)}) {
+            formulaSelection=hit
+            return
+        }
+        guard !raw else {return}
         onFingerTap?(CGPoint(x:p.x/size.width,y:p.y/size.height))
     }
     var onError: ((String) -> Void)? {
@@ -557,6 +618,10 @@ struct PaperDocument: Sendable, Equatable {
     struct Leaf: Codable, Sendable {
         var id = UUID()
         var source: UUID?
+        // Just the first page carries a local display name and duplicate check. Never store a provider URL.
+        var pdfTitle: String?
+        var pdfDigest: String?
+        var pdfBytes: Int?
         var number = 0
         // Unwritten sheets may follow orientation. The very first stroke fixes
         // the coordinate system for all future edits, rotations and corrections.
@@ -566,6 +631,7 @@ struct PaperDocument: Sendable, Equatable {
         var fitBackground: Bool?
         var grid: GridSettings?
         var bands: [FormulaBand]?
+        var formulas: [PlacedFormula]?
     }
     private struct Book: Codable {
         var pages = [Leaf()]
@@ -605,10 +671,11 @@ struct PaperDocument: Sendable, Equatable {
     private struct SheetState {
         let drawing: PKDrawing
         let bands: [FormulaBand]
+        let formulas: [PlacedFormula]
         let enabled: Bool
         let step: CGFloat
     }
-    private var state: SheetState { SheetState(drawing: drawing, bands: bands, enabled: usesGrid, step: gridStep) }
+    private var state: SheetState { SheetState(drawing: drawing, bands: bands, formulas:formulas, enabled: usesGrid, step: gridStep) }
     private var previous: [SheetState] = [], next: [SheetState] = []
     private var drawing = PKDrawing()
     private var inStroke = false
@@ -865,6 +932,9 @@ struct PaperDocument: Sendable, Equatable {
         let start = CellAddress(row: Int(point.y / gridStep), col: Int(point.x / gridStep))
         switch placement {
         case .add(let band): try insertBand(band.at(start))
+        case .equation(var mark):
+            mark.frame=mark.centered(at:point,in:size)
+            try saveFormula(mark)
         case .remove:
             guard let band = bands.first(where: { !$0.isRetainedSign && $0.contains(start) }) else {
                 throw InkError.problem("请点要移除的浅绿色公式格。")
@@ -874,9 +944,64 @@ struct PaperDocument: Sendable, Equatable {
         }
         cancelPlacement()
     }
+    func prepareFormula(_ entry:EquationEntry,replacing old:PlacedFormula?=nil) throws {
+        guard !inStroke,!archiveInFlight else {throw InkError.problem("请先写完当前笔画。")}
+        if let old,!formulas.contains(old) {throw InkError.problem("这条公式已经改变，请重新点选。")}
+        let mark=try PlacedFormula(entry,tone:old?.tone ?? writingTone.id,step:gridStep,limit:size,replacing:old)
+        guard FormulaArt.available(mark.key,tone:mark.tone) else {throw PlacedFormula.unavailable}
+        if old != nil,canPlace(mark) { try saveFormula(mark);return }
+        beginPlacement(.equation(mark))
+    }
+    private func canPlace(_ mark:PlacedFormula)->Bool {
+        let target=mark.frame
+        let samePlace=formulas.contains{$0.id==mark.id && $0.frame==target}
+        guard rect.contains(target),
+              !formulas.contains(where:{$0.id != mark.id && $0.frame.intersects(target)}),
+              !bands.contains(where:{bandRect($0).intersects(target)}) else {return false}
+        if samePlace {return true}
+        if canvas.drawing.strokes.contains(where:{$0.ink.inkType != .marker && $0.renderBounds.intersects(target)}) {return false}
+        if usesGrid {
+            return !printCells.keys.contains(where:{cellRect($0).intersects(target)})
+        }
+        return !printedAreas.contains(where:{$0.output.intersects(target) || $0.ink.intersects(target)})
+    }
+    func saveFormula(_ mark:PlacedFormula) throws {
+        guard canPlace(mark) else {throw InkError.problem("这里已有笔迹、公式或书写格。请点附近的空白处。")}
+        var next=formulas
+        if let i=next.firstIndex(where:{$0.id==mark.id}) {next[i]=mark}
+        else {next.append(mark)}
+        guard next != formulas else {return}
+        let newKey = !formulas.contains(where:{$0.id==mark.id && $0.key==mark.key})
+        try publishFormulas(next,recordUndo:true)
+        if newKey {onInsertedFormula?(mark.key)}
+    }
+    func deleteFormula(_ mark:PlacedFormula) throws {
+        guard formulas.contains(mark) else {return}
+        try publishFormulas(formulas.filter{$0.id != mark.id},recordUndo:true)
+    }
+    // A placement is a single catalog transaction and undo step. It does
+    // not modify the PencilKit drawing, OCR snapshot or lock identities.
+    private func publishFormulas(_ values:[PlacedFormula],recordUndo:Bool) throws {
+        guard !inStroke,!archiveInFlight else {throw InkError.problem("请先写完当前笔画。")}
+        guard PlacedFormula.valid(values,in:size),values.allSatisfy({FormulaArt.available($0.key,tone:$0.tone)})
+        else {throw PlacedFormula.unavailable}
+        if recordUndo {try flush()}
+        var updated=book
+        updated.pages[index].formulas=values.isEmpty ? nil:values
+        if !isPDF {updated.pages[index].portrait=size.height>size.width}
+        try storeIndex(updated)
+        if recordUndo {remember()}
+        showFormulas(values)
+        states()
+    }
+    private func showFormulas(_ values:[PlacedFormula]) {
+        guard values != formulas else {return}
+        formulas=values
+        scroll.display(values)
+    }
     private func bandRect(_ band:FormulaBand)->CGRect {
         let x = CGFloat(band.start.col) * gridStep, y = CGFloat(band.start.row) * gridStep
-        return CGRect(x:x,y:y,width:CGFloat(band.roles.count)*gridStep,height:gridStep)
+        return CGRect(x:x,y:y,width:CGFloat(band.roles.count)*gridStep,height:CGFloat(band.rows)*gridStep)
     }
     private func occupied(_ band: FormulaBand, in strokes: [PKStroke]? = nil) -> Bool {
         let area=bandRect(band)
@@ -886,11 +1011,12 @@ struct PaperDocument: Sendable, Equatable {
         guard !inStroke else { throw InkError.problem("请先写完当前笔画。") }
         let grid = recognitionGrid
         guard FormulaBand.mapping([band], cols: grid.cols, rows: grid.rows) != nil else {
-            throw InkError.problem("从起点向右需要 \(band.roles.count) 个完整方格。请向左移或缩短公式格。")
+            throw InkError.problem("从起点需要 \(band.dimensions)。请移到空白处或缩短格数。")
         }
         let area=bandRect(band)
         guard FormulaBand.mapping(bands + [band], cols: grid.cols, rows: grid.rows) != nil,
-              !occupied(band), usesGrid || !printedAreas.contains(where:{$0.output.intersects(area) || $0.ink.intersects(area)})
+              !occupied(band), !formulas.contains(where:{$0.frame.intersects(area)}),
+              usesGrid || !printedAreas.contains(where:{$0.output.intersects(area) || $0.ink.intersects(area)})
         else {throw InkError.problem("这段已有笔迹或公式格，请换一处空白位置。")}
         editBands(bands + [band],visible:gridVisible)
     }
@@ -1048,6 +1174,32 @@ struct PaperDocument: Sendable, Equatable {
         let ink = !strokes.isEmpty
         if hasInk != ink { hasInk = ink }
     }
+    private func refreshExamList() {
+        guard catalogSize != book.pages.count else { return }
+        var groups = [ExamSection](), positions = [UUID:Int]()
+        var bytes = 0, hashes = Set<String>()
+        var used=Set<String>(), suffix=[String:Int]()
+        for (i, leaf) in book.pages.enumerated() {
+            guard let source = leaf.source else { continue }
+            if let existing = positions[source] { groups[existing].length += 1; continue }
+            let original = leaf.pdfTitle.map { String($0.prefix(140)) } ?? "PDF \(groups.count + 1)"
+            // Distinguish another sitting of a paper and same-named exams
+            // without changing the filenames, identity or backup metadata.
+            var name=original
+            while !used.insert(name).inserted {
+                suffix[original,default:1]+=1
+                name=original+"（"+String(suffix[original] ?? 2)+"）"
+            }
+            positions[source] = groups.count
+            groups.append(.init(id: source, title: name, start: i, length: 1))
+            if let digest = leaf.pdfDigest { hashes.insert(digest) }
+            if let n = leaf.pdfBytes, n > 0 { bytes += min(n, Int.max - bytes) }
+        }
+        exams = groups
+        knownPDFs = hashes
+        totalPDFBytes = bytes
+        catalogSize = book.pages.count
+    }
     private func activate(_ newIndex: Int, publish: Bool = false, appended: Bool = false) throws {
         var leaf = book.pages[newIndex]
         let url = try drawingURL(leaf)
@@ -1079,6 +1231,11 @@ struct PaperDocument: Sendable, Equatable {
             }
             let scale = 1194 / max(bounds.width, bounds.height)
             nextSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        }
+        let savedFormulas=leaf.formulas ?? []
+        guard PlacedFormula.valid(savedFormulas,in:nextSize),
+              savedFormulas.allSatisfy({FormulaArt.available($0.key,tone:$0.tone)}) else {
+            throw PlacedFormula.unavailable
         }
         var changed = false
         if page != nil && leaf.fitBackground == nil {
@@ -1142,6 +1299,7 @@ struct PaperDocument: Sendable, Equatable {
         index = newIndex
         count = book.pages.count
         isPDF = page != nil
+        refreshExamList()
         if let source=leaf.source,let url=try? sourceURL(source) {
             var rows = [Int:Int]()
             if let existing = document, existing.id == source {
@@ -1149,9 +1307,11 @@ struct PaperDocument: Sendable, Equatable {
             } else {
                 for (i, other) in book.pages.enumerated() where other.source == source { rows[other.number] = i }
             }
-            document=PaperDocument(id:source,url:url,rows:rows,page:leaf.number)
+            document=PaperDocument(id:source,url:url,rows:rows,page:leaf.number,title:exams.first{$0.id==source}?.title ?? "PDF")
         } else {document=nil}
         bands = savedBands
+        formulaSelection=nil
+        showFormulas(savedFormulas)
         applyGrid(grid)
         states()
         canvas.delegate = self
@@ -1233,7 +1393,8 @@ struct PaperDocument: Sendable, Equatable {
         do { try fileManager.copyItem(at: url, to: copied) }
         catch { throw LocalPaperStorage.error(error, saving: true) }
         book.pages.append(contentsOf: (1...doc.numberOfPages).map {
-            Leaf(source: id, number: $0, fitBackground: true, grid: GridSettings(enabled: false), bands: guides)
+            Leaf(source: id, pdfTitle: $0 == 1 ? (guides == nil ? String(url.deletingPathExtension().lastPathComponent.prefix(140)) : "一页试写"):nil,
+                 number: $0, fitBackground: true, grid: GridSettings(enabled: false), bands: guides)
         })
         do { try activate(start, publish: true, appended: true) }
         catch {
@@ -1301,7 +1462,7 @@ struct PaperDocument: Sendable, Equatable {
         var movedBands=bands
         var motion: Move?
         if lasso, let move=translation(from:drawing,to:value) {
-            if usesGrid || hasLocalBands {
+            if usesGrid || hasLocalBands || !formulas.isEmpty {
                 let result=usesGrid ? snap(value,move:move):moveLocal(value,move:move)
                 guard let result else {
                     canvas.drawing=drawing
@@ -1349,15 +1510,19 @@ struct PaperDocument: Sendable, Equatable {
         if previous.count > 80 { previous.removeFirst() }
         next.removeAll()
     }
-    private func replace(_ value: SheetState) {
+    private func replace(_ value: SheetState)->Bool {
         integralStart=nil
+        if formulas != value.formulas {
+            do {try publishFormulas(value.formulas,recordUndo:false)}
+            catch {report(error);return false}
+        }
         if bands != value.bands || usesGrid != value.enabled || gridStep != value.step {
             setLayout(value.bands, settings: GridSettings(step: value.step, visible: gridVisible, enabled: value.enabled))
         }
         if drawing == value.drawing {
             states()
             do { try writeIndex() } catch { report(error) }
-            return
+            return true
         }
         let motion=translation(from:drawing,to:value.drawing)
         drawing = value.drawing
@@ -1370,18 +1535,19 @@ struct PaperDocument: Sendable, Equatable {
         states()
         scheduleSave()
         onChange?()
+        return true
     }
     func undo() {
         cancelPlacement()
         guard !inStroke, let value = previous.popLast() else { return }
         next.append(state)
-        replace(value)
+        if !replace(value) {next.removeLast();previous.append(value);states()}
     }
     func redo() {
         cancelPlacement()
         guard !inStroke, let value = next.popLast() else { return }
         previous.append(state)
-        replace(value)
+        if !replace(value) {previous.removeLast();next.append(value);states()}
     }
     private struct Move {
         var indices:Set<Int>
@@ -1463,7 +1629,7 @@ struct PaperDocument: Sendable, Equatable {
             } else {protected.append(entry.output)}
         }
         func blocked(_ target:CGRect)->Bool {
-            protected.contains(where:{$0.intersects(target)})
+            protected.contains(where:{$0.intersects(target)}) || formulas.contains(where:{$0.frame.intersects(target)})
         }
         if picked.isEmpty {
             // Keep exact sub-point translations in the free-writing area.
@@ -1507,6 +1673,7 @@ struct PaperDocument: Sendable, Equatable {
             if selected {strokes[i].transform=strokes[i].transform.concatenating(correction)}
             guard strokes[i].isWriting else {continue}
             let bounds=strokes[i].renderBounds
+            if selected && formulas.contains(where:{$0.frame.intersects(bounds)}) {lassoNotice="目标已有公式，已留在原位";return nil}
             if selected && !valid.contains(bounds) {lassoNotice="超出方格，已留在原位";return nil}
             guard !bounds.isEmpty,bounds.intersects(valid) else {continue}
             let r=bounds.intersection(valid)
@@ -1523,7 +1690,7 @@ struct PaperDocument: Sendable, Equatable {
         for band in bands {
             if moving.contains(where:band.contains) && !stationary.contains(where:band.contains) {
                 let dest=band.at(CellAddress(row:band.start.row+dy,col:band.start.col+dx))
-                guard !stationary.contains(where:dest.contains) else {lassoNotice="目标已有笔迹，已留在原位";return nil}
+                guard !stationary.contains(where:dest.contains),!formulas.contains(where:{$0.frame.intersects(bandRect(dest))}) else {lassoNotice="目标已有笔迹，已留在原位";return nil}
                 nextBands.append(dest)
             } else {
                 guard !shifted.contains(where:band.contains) else {lassoNotice="目标已有公式格，已留在原位";return nil}
@@ -1872,7 +2039,7 @@ struct PaperDocument: Sendable, Equatable {
     /// A caller requesting a different display mode must not mutate the
     /// live canvas. In that case use the same isolated path as other leaves.
     func visiblePDFPage(raw requested: Bool) throws -> Data? {
-        guard hasInk, raw == requested else { return nil }
+        guard hasInk || !formulas.isEmpty, raw == requested else { return nil }
         return try autoreleasepool { try exportPDF() }
     }
 
@@ -1904,6 +2071,7 @@ struct PaperDocument: Sendable, Equatable {
             let scale = 1194 / max(bounds.width, bounds.height)
             page.size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
             page.bgPage = background
+            page.formulas=leaf.formulas ?? []
             page.legacyPlacement = !(leaf.fitBackground ?? ink.strokes.isEmpty)
             page.canvas.drawing = ink
             page.drawing = ink
@@ -1934,6 +2102,8 @@ struct PaperDocument: Sendable, Equatable {
     }
 
     func exportPDF() throws -> Data {
+        guard PlacedFormula.valid(formulas,in:size),formulas.allSatisfy({FormulaArt.available($0.key,tone:$0.tone)})
+        else {throw PlacedFormula.unavailable}
         let output = bgPage.map { Self.pageSize($0) } ?? size
         let bounds = CGRect(origin: .zero, size: output)
         let renderer = UIGraphicsPDFRenderer(bounds: bounds)
@@ -1958,6 +2128,9 @@ struct PaperDocument: Sendable, Equatable {
                     image(overlay,box:.mediaBox,scale:3).draw(in:rect)
                 }
                 c.restoreGState()
+            }
+            for mark in formulas {
+                FormulaArt.draw(mark.key,tone:mark.tone,in:mark.frame,on:c)
             }
             if let markerClip,!sketches.strokes.isEmpty {
                 c.saveGState()
@@ -2212,7 +2385,7 @@ extension Paper {
         try fileManager.createDirectory(at: stage, withIntermediateDirectories: false)
         return stage
     }
-    func appendArchiveCopies(_ copies: [Leaf]) throws {
+    func appendArchiveCopies(_ copies: [Leaf], openFirst: Bool = false) throws {
         guard !copies.isEmpty else { throw InkError.problem("备份中没有可恢复的页面。") }
         let root = try folder
         let stage = try importStage
@@ -2233,7 +2406,16 @@ extension Paper {
             _ = expanded.markDrawing(page.id, present: true)
         }
         try Task.checkCancellation()
-        try storeIndex(expanded)
-        count = book.pages.count
+        if openFirst {
+            let old = book
+            book = expanded
+            do { try activate(old.pages.count, publish: true, appended: true) }
+            catch { book = old; throw error }
+            onChange?()
+        } else {
+            try storeIndex(expanded)
+            count = book.pages.count
+            refreshExamList()
+        }
     }
 }

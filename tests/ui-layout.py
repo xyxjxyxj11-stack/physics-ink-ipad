@@ -5,12 +5,17 @@ sdk=Path(subprocess.check_output(["xcrun","--sdk","macosx","--show-sdk-path"],te
 support=sdk/'System/iOSSupport'
 src=Path('物理板书.swiftpm')
 practice='--practice' in sys.argv
+additions='--additions' in sys.argv
+pair='--pair' in sys.argv
+if sum([practice,additions,pair])>1:raise ValueError('Choose a single capture set')
 out=Path('tmp/ui-layout')
 out.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='InkUI-') as folder:
     tmp=Path(folder).resolve()
     if practice:
         shutil.copyfile('tmp/practice/practice.pdf',tmp/'practice.pdf')
+    if pair:
+        shutil.copyfile('tmp/exam-pair/exercises.physicsink',tmp/'exercises.physicsink')
     exe=tmp/'BoardUI.app/Contents/MacOS/BoardUI'
     content=exe.parents[1]
     exe.parent.mkdir(parents=True)
@@ -58,10 +63,11 @@ extension PDFExportPicker {
     subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
         '-module-name','BoardUI','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
         '-I',support/'usr/include','-F',support/'System/Library/Frameworks','-L',support/'usr/lib',
-        '-o',exe,*files,'tests/science-fixture.swift','tests/practice.swift','tests/ui-document.swift','tests/ui-layout.swift'],check=True)
+        '-o',exe,*files,'tests/science-fixture.swift','tests/practice.swift','tests/formula-pencil.swift','tests/ui-document.swift','tests/ui-layout.swift'],check=True)
     env=dict(os.environ,TMPDIR=str(tmp)+'/',HOME=str(tmp),CFFIXED_USER_HOME=str(tmp),TEST_DIR=str(tmp))
+    if additions:env['ADDITIONS_UI']='1'
     res=subprocess.run([exe],env=env,timeout=180)
     if res.returncode:sys.exit(res.returncode)
     images=sorted(tmp.glob('*.png'))
-    if len(images)!=(2 if practice else 56):raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
+    if len(images)!=(12 if additions else 4 if pair else 2 if practice else 56):raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
     for image in images:shutil.copyfile(image,out/image.name)

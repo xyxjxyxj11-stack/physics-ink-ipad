@@ -23,7 +23,7 @@ class FontReleaseTests(unittest.TestCase):
         self.ttf = self.web/'LibreBaskerville-Italic.ttf'
 
     def test_original_files(self):
-        self.assertEqual(audit(self.root), (36, 17))
+        self.assertEqual(audit(self.root), (39, 22))
 
     def test_unlisted_copy_outside_assets(self):
         shutil.copyfile(self.ttf, self.root/'AppFont.ttf')
@@ -42,6 +42,17 @@ class FontReleaseTests(unittest.TestCase):
 
     def test_new_bytes_same_name(self):
         shutil.copyfile(self.web/'Allura-Regular.ttf', self.ttf)
+        with self.assertRaisesRegex(ValueError, '内容不符'):
+            audit(self.root)
+
+    def test_unlicensed_copy_of_preview_only_font(self):
+        (self.licenses/'ARPHICPL.TXT').unlink()
+        with self.assertRaisesRegex(ValueError, '缺少资源'):
+            audit(self.root)
+
+    def test_modified_woff2(self):
+        target = self.web/'LingfeiQingkai-Regular.woff2'
+        target.write_bytes(target.read_bytes()[:-1])
         with self.assertRaisesRegex(ValueError, '内容不符'):
             audit(self.root)
 

@@ -44,11 +44,21 @@ struct CellGrid:Sendable {
     /// Transient evidence for a fresh, faint subscript. Never restore a base
     /// from this set or use it without its surviving .base lock.
     var fixedVelocityBases=Set<CellAddress>()
+    var fixedFractionLengths=Set<CellAddress>()
+    // nil for image-only reads. A set, including an empty set, records
+    // which fraction cells have independent path evidence on this scan.
+    var lengthLoops:Set<CellAddress>?
+    var hasStack:Bool {!fractionBands.isEmpty}
+    private let fractionBands:[FormulaBand]
+    func inStack(_ at:CellAddress)->Bool {
+        role(at) == .math && fractionBands.contains{$0.contains(at)}
+    }
     var cols:Int {Int(size.width/step)}
     var rows:Int {Int(size.height/step)}
     init(size:CGSize,step:CGFloat,bands:[FormulaBand]=[]) {
         self.size=size
         self.step=max(10,step)
+        fractionBands=bands.filter{$0.rows>1}
         placement=FormulaBand.mapping(bands,cols:Int(size.width/self.step),rows:Int(size.height/self.step)) ?? [:]
     }
     func role(_ at:CellAddress)->FormulaRole? {placement[at]}

@@ -1,4 +1,5 @@
 import UIKit
+import CoreText
 import PencilKit
 import WebKit
 
@@ -109,7 +110,8 @@ private extension Gray {
               doc.numberOfPages==1,let page=doc.page(at:1),page.getBoxRect(.mediaBox)==CGRect(origin:.zero,size:paper.size)
               else {throw InkError.problem("Bad PDF export")}
         if save && flags.contains("--proof") {
-            let prefix=flags.contains("--local") ? "local-" : flags.contains("--lasso") ? "science-lasso-" : "science-"
+            var prefix=flags.contains("--local") ? "local-" : flags.contains("--lasso") ? "science-lasso-" : "science-"
+            if flags.contains("--fractions") {prefix=flags.contains("--pdf") ? "fraction-pdf-":"fraction-"}
             try data.write(to:root.appendingPathComponent(prefix+(raw ? "raw.pdf":"clean.pdf")),options:.atomic)
         }
         // The synthetic paper is unrotated. Draw at three pixels per point
@@ -499,6 +501,82 @@ private extension Gray {
         if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
     }
 
+    func handwrittenFractions() async throws {
+        let pdf=flags.contains("--pdf")
+        if pdf {
+            let url=root.appendingPathComponent("test-ratios.pdf")
+            let file=UIGraphicsPDFRenderer(bounds:CGRect(origin:.zero,size:ink.size)).pdfData{output in
+                for title in ["Young modulus and circular motion","Second page"] {
+                    output.beginPage()
+                    (title as NSString).draw(at:CGPoint(x:52,y:15),withAttributes:[.font:UIFont.systemFont(ofSize:16)])
+                }
+            }
+            try file.write(to:url)
+            try paper.importPDF(url)
+            try await settled()
+        }
+        session.cellMode = .chinese
+        let stack=FractionPencil.bands
+        for b in stack {try paper.insertBand(b);try await settled()}
+        expect(paper.bands==stack && paper.usesGrid != pdf && !paper.hasInk,"empty fractions do not create ink")
+        let drawing=FractionPencil.sample()
+        let zero=drawing.strokes[8]
+        let withoutZero=PKDrawing(strokes:drawing.strokes.enumerated().compactMap{$0.offset==8 ? nil:$0.element})
+        try await write(withoutZero)
+        report("fractions before final length index")
+        let original=session.page.parts
+        let unindexed=FractionPencil.latex[0].replacingOccurrences(of:"L_{0}",with:"L")
+        func formulas()->[String] {FractionStack.groups(session.page,bands:paper.bands).map(\.latex)}
+        expect(formulas().first==unindexed && original.count==12,"no invented subscript or catalogue completion")
+        try await write(PKDrawing(strokes:withoutZero.strokes+[zero]))
+        report("fractions with subscript")
+        expect(unchanged(original) && formulas()==FractionPencil.latex,"later L subscript preserves all twelve earlier locks")
+        let all=session.page.parts
+        expect(all.count==13 && paper.canvas.layer.mask != nil,"only real handwritten slots are bound")
+        let clean=try proof(save:true),raw=try proof(raw:true,save:true)
+        let rules=FractionStack.groups(session.page,bands:stack).flatMap(\.lines)
+        let complete=rules.allSatisfy { line in
+            let area=CGRect(x:line.minX+0.003,y:line.midY-0.004,width:line.width-0.006,height:0.008)
+            return clean.ink(in:area)>Int(area.width*CGFloat(clean.width)) && raw.ink(in:area)==0
+        }
+        expect(complete && rules.count==5,"five exported fraction rules and no guide in original ink")
+        paper.configureGrid(visible:false)
+        let hidden=try proof()
+        expect(hidden.pixels==clean.pixels && unchanged(all),"hiding guides preserves every symbol and exported rule")
+        session.select(.eraser)
+        try await write(withoutZero)
+        expect(formulas().first==unindexed && unchanged(original),"erasing only zero keeps the full expression and all other locks")
+        paper.undo()
+        try await settled()
+        session.select(.writing)
+        expect(formulas()==FractionPencil.latex && unchanged(original),"undo restores zero and all rules")
+        let beforeMove=paper.canvas.drawing
+        let selection=Set(beforeMove.strokes.filter{$0.renderBounds.maxX<210}.map(Origin.init))
+        let moved=shifted(beforeMove,selection,dx:52,dy:52)
+        try await simulate([moved])
+        let shiftedBand=stack[0].at(.init(row:2,col:2))
+        expect(paper.bands.first==shiftedBand &&
+            Set(formulas())==Set(FractionPencil.latex) && unchanged(original.filter{($0.cell?.at.col ?? 0)>=5}),
+            "lasso moves the entire four-row template with its ink")
+        paper.undo()
+        try await settled()
+        expect(paper.bands==stack && formulas()==FractionPencil.latex,"one undo restores nested ratio at original origin")
+        let kept=session.page.parts
+        paper.save()
+        let reopened=BoardSession()
+        reopened.connect();try await settled(reopened)
+        let copy=reopened.page.plain(bands:reopened.paper.bands)
+        expect(unchanged(kept,in:reopened.page.parts) && reopened.paper.bands==stack &&
+               FractionPencil.latex.allSatisfy{copy.contains($0)},"reopen preserves nested LaTeX and lock identities")
+        reopened.interrupt()
+        if pdf {
+            paper.go(2);try await settled()
+            expect(paper.bands.isEmpty && session.page.empty,"second exam page is unaffected")
+            paper.go(1);try await settled()
+            expect(unchanged(kept) && formulas()==FractionPencil.latex,"exam page round trip preserves fractions")
+        }
+    }
+
     func localPage() async throws {
         let input=root.appendingPathComponent("class.pdf")
         let source=UIGraphicsPDFRenderer(bounds:CGRect(origin:.zero,size:ink.size)).pdfData { output in
@@ -886,12 +964,15 @@ private extension Gray {
         expect(!renderer.hasPersonalFont && renderer.english==NoteFace.standard,"ignore legacy import, use open default")
         expect(NoteFace.named("Baskerville-Italic")==NoteFace.standard,"unknown preference falls back to A")
         expect(NoteFace.all.count==12 && NoteFace.licenses.count==11,"12 styles, 11 English families")
-        NoteFace.preparePreviews()
         var common:[UInt8]?
         var styles=Set<Data>()
         for face in NoteFace.all {
             renderer.english=face
-            expect(UIFont(name:face.id,size:30) != nil,face.code+" native picker registration")
+            let sampleFont=face.sample(at:30)
+            expect(sampleFont.map{CTFontCopyPostScriptName($0) as String == face.id && CTFontGetSize($0)==30} == true,
+                   face.code+" native picker reads exact font without registration")
+            expect(face.sample(at:25).map{CTFontCopyPostScriptName($0) as String == face.id && CTFontGetSize($0)==25} == true,
+                   face.code+" recent picker reads same font at its own size")
             let result=try await renderer.render(sample,size:size)
             let sheet=try page(result.pdf)
             if !PDFSheet.canEmbed(sheet,personal:false) {
@@ -927,14 +1008,26 @@ private extension Gray {
         let cells=sentence.enumerated().map{item(String($1),42+80*$0,75,col:$0,y:216,h:75)}
         let scientific=[item("Initial velocity",40,470,y:375,h:75),item("v_{0}^{2}",663,132,math:true,y:375,h:75)]
         let hand=InkPage(rows:[hanRow,cells,scientific])
-        HanFace.preparePreviews()
+        var previewDigests=Set<Data>()
+        let previewStart=ProcessInfo.processInfo.systemUptime
+        for face in HanFace.all {
+            let bytes=try Data(contentsOf:face.sample)
+            guard let image=UIImage(data:bytes)?.cgImage,image.height==126,image.width==804,
+                  bytes.count<30_000 else {throw InkError.problem("Invalid sample "+face.code)}
+            previewDigests.insert(bytes)
+        }
+        expect(previewDigests.count==7,"seven lightweight style samples")
+        print(String(format:"PICKER seven sample files loaded %.1f ms",(ProcessInfo.processInfo.systemUptime-previewStart)*1000))
         renderer.english = .standard
         for face in HanFace.all {
             renderer.selectChinese(face)
-            expect(UIFont(name:face.id,size:32) != nil && renderer.fontLabel==face.title,face.id+" Chinese preview")
+            expect(FileManager.default.fileExists(atPath:Assets.root.appendingPathComponent("Web/"+face.filename).path) &&
+                   renderer.fontLabel==face.title,face.id+" Chinese preview and full font")
             let out=try await renderer.render(hand,size:size)
             let printLayer=try page(out.pdf)
-            expect(out.failed.isEmpty && out.items==hand.parts && PDFSheet.canEmbed(printLayer,personal:out.personalTypeface),face.id+" approved and complete")
+            expect(out.failed.isEmpty && out.items==hand.parts && out.personalTypeface==face.previewOnly &&
+                PDFSheet.canEmbed(printLayer,personal:out.personalTypeface) == !face.previewOnly,face.id+" approved export path and complete print")
+            if face.previewOnly {expect(!PDFSheet.canEmbed(printLayer,personal:false),face.id+" font not in vector allowlist")}
             paper.invalidatePrintCache()
             paper.show(out,raw:false)
             let bytes=try paper.exportPDF()
@@ -946,9 +1039,14 @@ private extension Gray {
                    face.id+" all Chinese glyphs are visible")
             hanSamples.insert(hanPixels)
             if stable==nil {stable=latin}
-            expect(stable==latin && latin.contains(where:{$0<160}),face.id+" Latin and formula untouched")
+            if face.previewOnly {
+                let drift=zip(stable!,latin).reduce(0){$0+abs(Int($1.0)-Int($1.1))}
+                expect(drift<latin.count*3 && scientific.allSatisfy{proof.ink(in:$0.frame)>48},face.id+" Latin and formula retained in raster")
+            } else {
+                expect(stable==latin && latin.contains(where:{$0<160}),face.id+" Latin and formula untouched")
+            }
         }
-        expect(hanSamples.count==4,"four distinct Chinese rendering styles")
+        expect(hanSamples.count==7,"seven distinct Chinese rendering styles")
         renderer.selectChinese(.standard)
         session.chooseChinese(HanFace.all[1])
         expect(BoardSession().renderer.chinese==HanFace.all[1],"Chinese selection is stored locally")
@@ -961,7 +1059,7 @@ private extension Gray {
         let latin=try Data(contentsOf:NoteFace.standard.url(in:Assets.root))
         expect((try? InkRenderer.nameOfFont(latin))==nil,"non-Chinese input rejected")
         do {
-            try await renderer.useFont(chinese,rightsConfirmed:false)
+            _ = try await InputReview.prepare([file],kind:.font,authorized:false)
             expect(false,"missing confirmation")
         } catch {expect(!renderer.hasPersonalFont,"missing confirmation has no effect")}
         let unknown=UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:120,height:120)).pdfData {ctx in
@@ -971,7 +1069,7 @@ private extension Gray {
         expect(!PDFSheet.canEmbed(try page(unknown),personal:false),"reject an unlisted system fallback")
         // Reuse only our OFL test face as an explicit local import. A name
         // match with the built-in font must not bypass raster export.
-        try await renderer.useFont(chinese,rightsConfirmed:true)
+        try await renderer.installFonts(InputReview.prepare([file],kind:.font,authorized:true))
         let personal=try await renderer.render(sample,size:size)
         expect(personal.personalTypeface && InkRenderer().hasPersonalFont,"confirmed copy persists")
         expect(!PDFSheet.canEmbed(try page(personal.pdf),personal:true),"private layer cannot embed even with identical name")
@@ -995,12 +1093,24 @@ private extension Gray {
         expect(!final.personalTypeface && final.failed.isEmpty,"restored bundled fonts after removal")
         // Reload the same page without waiting for unrelated UI work.
         for index in 1...3 {
-            try await renderer.useFont(chinese,rightsConfirmed:true)
+            try await renderer.installFonts(InputReview.prepare([file],kind:.font,authorized:true))
             try renderer.removePersonalFont()
             let fresh=try await renderer.render(sample,size:size)
             expect(!fresh.personalTypeface && fresh.failed.isEmpty && fresh.items==sample.parts,
                    "same-turn font reset "+String(index))
         }
+        let second=URL(fileURLWithPath:ProcessInfo.processInfo.environment["BATCH_FONT"]!)
+        let multi=try await InputReview.prepare([second,file,second],kind:.font,authorized:true)
+        try await renderer.installFonts(multi)
+        expect(renderer.myFaces.count==2 && renderer.activeFace?.title==multi.files[0].title,"select first newly added font in chosen order")
+        let installed=renderer.myFaces
+        try renderer.selectUserFace(installed[1])
+        let different=try await renderer.render(hand,size:size)
+        expect(different.personalTypeface && different.failed.isEmpty && InkRenderer().activeFace==installed[1],"multiple personal faces and selected identifier restored")
+        try renderer.removePersonalFont(installed[0])
+        expect(renderer.usingPersonal && renderer.activeFace==installed[1] && InkRenderer().myFaces==[installed[1]],"removing an inactive face leaves typesetting untouched")
+        try renderer.removePersonalFont(installed[1])
+        expect(renderer.chinese == .standard && !InkRenderer().hasPersonalFont,"removing selected face restores default")
         paper.show(nil,raw:false)
         session.cellMode = .english
         let original=ink.drawing{$0.row==5 && $0.label=="H"}
@@ -1029,6 +1139,12 @@ private extension Gray {
                "fresh empty 52-point paper")
         if flags.contains("--practice") {
             try await PracticeSheet.test(in:root,session:session)
+            return
+        }
+        if flags.contains("--fractions") {
+            try await handwrittenFractions()
+            print("Fraction board checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
             return
         }
         if flags.contains("--local") {

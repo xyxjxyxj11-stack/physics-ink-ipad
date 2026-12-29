@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="PhysicsInk-check-") as folder:
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     test=Path(folder)/"Probe.swift"
     test.write_text(Path("物理板书.swiftpm/App/Paper.swift").read_text() + "\n" +
-                    Path("tests/backup-probe.swift").read_text())
+                    Path("tests/import-batch.swift" if "--batch" in sys.argv else "tests/backup-probe.swift").read_text())
     subprocess.run([
         "xcrun", "--sdk", "macosx", "swiftc", "-swift-version", "5", "-parse-as-library",
         "-module-name", "PaperProbe", "-target", "arm64-apple-ios18.0-macabi",
@@ -31,5 +31,17 @@ with tempfile.TemporaryDirectory(prefix="PhysicsInk-check-") as folder:
         "物理板书.swiftpm/App/NotebookArchive.swift"
     ], check=True)
     env = dict(os.environ, TMPDIR=folder + "/")
-    sys.exit(subprocess.run([exe, *sys.argv[1:]], env=env, timeout=90).returncode)
+    if '--batch' in sys.argv:
+        from tools.font_wrap import unpack
+        other = Path(folder)/'LongCang-Regular.ttf'
+        other.write_bytes(unpack(Path('物理板书.swiftpm/Assets/Web/LongCang-Regular.woff').read_bytes()))
+        env['BATCH_FONT'] = str(other)
+    cmd=[exe, *sys.argv[1:]]
+    if '--scans' in sys.argv and '--batch' in sys.argv:
+        import runpy
+        scans=Path(folder)/'scans'
+        runpy.run_path('tests/scan_fixtures.py')['generate'](scans)
+        env['BATCH_SCANS']=str(scans)
+        cmd=['/usr/bin/time','-l']+cmd
+    sys.exit(subprocess.run(cmd, env=env, timeout=90).returncode)
 PY

@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct EnglishSample:View {
+    let face:NoteFace
+    @ScaledMetric private var size:CGFloat
+    init(_ face:NoteFace,size:CGFloat) {
+        self.face=face
+        _size=ScaledMetric(wrappedValue:size,relativeTo:.body)
+    }
+    var body:some View {
+        Text("Initial velocity").font(face.sample(at:size).map {Font($0)} ?? .body)
+    }
+}
+
 struct EnglishChoices: View {
     @ObservedObject var model: BoardSession
     @State private var group=0
@@ -32,7 +44,6 @@ struct EnglishChoices: View {
         }.background(Color.mist)
         .navigationTitle("英文字体").navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            NoteFace.preparePreviews()
             group=(NoteFace.all.firstIndex(of:model.englishFace) ?? 0)/4
             ready=true
         }
@@ -53,7 +64,7 @@ struct EnglishChoices: View {
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
-                Text("Initial velocity").font(.custom(face.id,size:group==2 ? 34:29))
+                EnglishSample(face,size:group==2 ? 34:29)
                     .lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(Color.ink)
                     .frame(minHeight:42,alignment:.leading)
             }.padding(.horizontal,16).padding(.vertical,13).frame(maxWidth:.infinity,alignment:.leading)

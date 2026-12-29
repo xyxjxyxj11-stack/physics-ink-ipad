@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         target.write_text(text)
         files.append(target)
     if not scan:
-        files.append(Path('tests/practice.swift'))
+        files.extend([Path('tests/practice.swift'),Path('tests/formula-pencil.swift')])
         if '--practice' in sys.argv:
             shutil.copyfile('tmp/practice/practice.pdf',tmp/'practice.pdf')
     args=['-DSCIENCE_SCAN_ONLY'] if scan else []
@@ -49,6 +49,11 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
         '-o',exe,*args,*files,'tests/science-fixture.swift','tests/science-board.swift'],check=True)
     env = dict(os.environ,TMPDIR=folder+'/',HOME=folder,CFFIXED_USER_HOME=folder,SCIENCE_PROBE_FOLDER=folder)
+    if '--fonts' in sys.argv:
+        from tools.font_wrap import unpack
+        other = tmp/'LongCang-Regular.ttf'
+        other.write_bytes(unpack((src/'Assets/Web/LongCang-Regular.woff').read_bytes()))
+        env['BATCH_FONT'] = str(other)
     run=subprocess.run([exe,*sys.argv[1:]],env=env,timeout=135)
     if not scan and '--practice' in sys.argv and run.returncode==0:
         for name,header in [('practice.physicsink',b'PHYINK'),('practice-raw.pdf',b'%PDF-'),('practice-print.pdf',b'%PDF-')]:
@@ -61,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
         out=Path('tmp/font-proof')
         if out.is_symlink() or out.parent.is_symlink():raise RuntimeError('Unexpected font directory link')
         out.mkdir(exist_ok=True,parents=True)
-        for name in ['font-'+letter+'.pdf' for letter in 'ABCDEFGHIJKL']+['personal.pdf']+['han-'+letter+'.pdf' for letter in 'ZLMC']:
+        for name in ['font-'+letter+'.pdf' for letter in 'ABCDEFGHIJKL']+['personal.pdf']+['han-'+letter+'.pdf' for letter in 'ZLMCQSD']:
             path=tmp/name
             target=out/name
             if target.is_symlink() or path.is_symlink():raise RuntimeError('Unexpected font file link')
@@ -69,6 +74,8 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
             elif run.returncode==0:raise RuntimeError('Missing font sheet')
     elif not scan and '--proof' in sys.argv:
         prefix = 'local-' if '--local' in sys.argv else 'science-lasso-' if '--lasso' in sys.argv else 'science-'
+        if '--fractions' in sys.argv:
+            prefix = 'fraction-pdf-' if '--pdf' in sys.argv else 'fraction-'
         paired = [tmp/(prefix+state+'.pdf') for state in ('raw','clean')]
         if all(p.is_file() and not p.is_symlink() and p.read_bytes().startswith(b'%PDF-') for p in paired):
             out=Path('tmp/science-proof')

@@ -2,7 +2,7 @@ import Foundation
 import PencilKit
 import UIKit
 
-// This in-memory store is seeded only from the disposable B6 test. It does
+// This in-memory store is seeded only from the disposable baseline test. It does
 // not require or read any macOS or iPad user settings.
 final class UpgradePreferences {
     static let shared=UpgradePreferences()
@@ -39,6 +39,9 @@ final class UpgradePreferences {
             store.values=try JSONSerialization.jsonObject(with:Data(contentsOf:prefs)) as? [String:Any] ?? [:]
         }
         store.set("upgrade",forKey:"checkedBuild")
+        #if BASELINE
+        store.set("manual",forKey:"pauseStyle")
+        #endif
         let model=BoardSession(),p=model.paper
         model.connect()
         func wait() async throws {
@@ -63,6 +66,9 @@ final class UpgradePreferences {
         #if BASELINE
         try check(!p.hasInk && p.count==1,"previous build starts in a clean transient directory")
         model.delay=0.66;model.cellMode = .physics
+        let original=try Data(contentsOf:Assets.root.appendingPathComponent("Web/ZhiMangXing-Regular.ttf"))
+        try await model.renderer.useFont(original,rightsConfirmed:true)
+        store.set("personal",forKey:"hanNoteFace")
         model.chooseEnglish(NoteFace.all[6]);try await wait()
         let sample=PenFixture.gridSample()
         try await enter(PKDrawing(strokes:Array(sample.strokes.prefix(3))))
@@ -82,7 +88,7 @@ final class UpgradePreferences {
         let out=UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:1194,height:834))
         try out.pdfData { ctx in
             ctx.beginPage()
-            ("Offline B6 exercise" as NSString).draw(at:CGPoint(x:35,y:42),withAttributes:nil)
+            ("Offline upgrade exercise" as NSString).draw(at:CGPoint(x:35,y:42),withAttributes:nil)
         }.write(to:doc)
         try p.importPDF(doc);try await wait()
         try await enter(PenFixture.sample())
@@ -96,6 +102,12 @@ final class UpgradePreferences {
         let pages=try JSONDecoder().decode([Snapshot].self,from:Data(contentsOf:file))
         let firstRun=CommandLine.arguments.contains("--upgrade")
         try check(p.count==(firstRun ? 3:6) && p.index==1,"selection and page count preserved")
+        try check(model.renderer.usingPersonal && model.renderer.myFaces.count==1 &&
+            model.renderer.activeFace?.legacy==true,"previous approved font available with no second import")
+        let folder=try Assets.userFolder()
+        let bytes=try model.renderer.activeFace?.read(in:folder)
+        let released=try Data(contentsOf:Assets.root.appendingPathComponent("Web/ZhiMangXing-Regular.ttf"))
+        try check(bytes==released,"original approved font retained byte for byte")
         try check(!model.adaptive && abs(model.delay-0.66)<0.001 && model.englishFace==NoteFace.all[6] &&
             !model.naturalEnglish,"manual timing, English font and one-letter mode preserved")
         func compare(_ offset:Int)async throws {

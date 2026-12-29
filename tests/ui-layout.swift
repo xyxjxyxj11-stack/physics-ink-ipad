@@ -81,6 +81,110 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             fflush(stdout)
             guard leading>20,more>20,add>8,(!paper.hasInk || drawn>30),reachable else {throw InkError.problem("Missing control or empty content at \(w)")}
         }
+        func options<V:View>(_ dialog:V,_ name:String,width:Int=386,height:Int=606) async throws {
+            let menu=UIHostingController(rootView:dialog.environment(\.locale,Locale(identifier:"zh-Hans")).preferredColorScheme(.light))
+            menu.overrideUserInterfaceStyle = .light
+            menu.view.overrideUserInterfaceStyle = .light
+            container.addChild(menu)
+            let box=CGRect(x:0,y:46,width:width,height:height)
+            menu.view.frame=box
+            container.view.addSubview(menu.view)
+            menu.didMove(toParent:container)
+            menu.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds:name.hasPrefix("search") ? 1_100_000_000:260_000_000)
+            let format=UIGraphicsImageRendererFormat()
+            format.scale=ProcessInfo.processInfo.environment["ADDITIONS_UI"]=="1" ? 1:2;format.opaque=true
+            let image=UIGraphicsImageRenderer(bounds:menu.view.bounds,format:format).image { _ in
+                menu.view.drawHierarchy(in:menu.view.bounds,afterScreenUpdates:true)
+            }
+            guard let bytes=image.pngData(),let cg=image.cgImage,try Gray(image:cg).inkBox() != nil else {throw InkError.problem("No formula choices")}
+            try bytes.write(to:dir.appendingPathComponent("choices-"+name+".png"))
+            menu.willMove(toParent:nil);menu.view.removeFromSuperview();menu.removeFromParent()
+        }
+        let exercises=dir.appendingPathComponent("exercises.physicsink")
+        if FileManager.default.fileExists(atPath:exercises.path) {
+            func idle() async throws {
+                for _ in 0..<480 where model.pending {try await Task.sleep(nanoseconds:42_000_000)}
+                if model.pending || model.errorMessage != nil {throw InkError.problem(model.errorMessage ?? model.status)}
+            }
+            try await idle()
+            guard try await paper.restoreInBackground(from:exercises)==2 else {throw InkError.problem("Exercise pair required")}
+            let strokes=FractionPencil.sample().strokes
+            func translated(_ range:Range<Int>,_ cols:Int,_ rows:Int)->[PKStroke] {
+                strokes[range].map { original in
+                    var moved=original
+                    moved.transform=CGAffineTransform(translationX:CGFloat(cols*52),y:CGFloat(rows*52))
+                    return moved
+                }
+            }
+            let writing=[translated(0..<9,3,3),translated(13..<16,-1,1)+translated(9..<13,-1,6)]
+            let answers=[[FractionPencil.latex[0]],[FractionPencil.latex[2],FractionPencil.latex[1]]]
+            for i in 0...1 {
+                paper.go(i+1);try await idle()
+                let before=paper.formulas
+                guard before.count==1,!paper.hasInk,paper.hasLocalBands,paper.gridVisible,
+                      !paper.usesGrid,paper.bands.count==i+1 else {throw InkError.problem("Lost guide or formula")}
+                try await capture("exercise-\(i+1)-blank",1194,920)
+                paper.canvasViewDidBeginUsingTool(paper.canvas)
+                paper.canvas.drawing=PKDrawing(strokes:writing[i])
+                paper.canvasViewDrawingDidChange(paper.canvas)
+                paper.canvasViewDidEndUsingTool(paper.canvas)
+                try await idle()
+                let typeset=FractionStack.groups(model.page,bands:paper.bands).map(\.latex)
+                print("EXERCISE",i+1,typeset)
+                guard typeset==answers[i],paper.formulas==before else {throw InkError.problem("Formula mismatch on restored exercise")}
+                try await capture("exercise-\(i+1)-filled",1194,920)
+            }
+            paper.go(1);try await idle()
+            guard FractionStack.groups(model.page,bands:paper.bands).map(\.latex)==answers[0] else {
+                throw InkError.problem("Wrong fraction after returning to the first paper")
+            }
+            print("PASS both restored exercises, all handwritten fractions, editable examples and page turn")
+            return
+        }
+        if ProcessInfo.processInfo.environment["ADDITIONS_UI"]=="1" {
+            let clock=ProcessInfo.processInfo
+            let start=clock.systemUptime
+            let picker=FormulaBrowser(items:InsertLibrary.entries,inserting:true){_ in}
+            print("PICKER prepare ms",(clock.systemUptime-start)*1000)
+            try await options(picker,"insert",width:630,height:782)
+            try await options(picker,"insert-compact",width:320,height:680)
+            try await options(NavigationStack{ChineseChoices(model:model)},"calligraphy",width:458,height:983)
+            try await options(NavigationStack{Preferences(model:model,importFont:{_ in})},"prefs10",width:550,height:900)
+            for kind in [FormulaBand.Kind.stackedFraction,.compoundFraction] {
+                try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),
+                                                lengths:.constant([:])),kind.rawValue,width:386,height:648)
+            }
+            paper.configureGrid(visible:false)
+            let centers=[CGPoint(x:288,y:225),CGPoint(x:605,y:225),CGPoint(x:912,y:225),
+                         CGPoint(x:288,y:482),CGPoint(x:605,y:482),CGPoint(x:912,y:482)]
+            for (i,point) in centers.enumerated() {
+                if i==0 {paper.choose(InkSwatch.writing[1])} else if i==1 {paper.choose(InkSwatch.writing[0])}
+                try paper.prepareFormula(InsertLibrary.entries[i]);try paper.place(at:point)
+            }
+            try await capture("insert-paper",1194,834)
+            try await options(FormulaInspector(paper:paper,mark:paper.formulas[0]),"inspector",width:518,height:500)
+            paper.addPage();paper.configureGrid(visible:true)
+            for (x,y,kind) in [(3,3,FormulaBand.Kind.compoundFraction),(9,3,.stackedFraction),(15,3,.fraction)] {
+                try paper.insertBand(FormulaBand(start:.init(row:y,col:x),kind:kind,count:2))
+            }
+            try await capture("fraction-guides",1194,834)
+            var files=[URL]()
+            for (i,name) in ["WPH11 • Mechanics and Materials","WPH12 • Waves and Electricity","WPH14 • Further Mechanics","WPH11 • 第二份","读取失败"].enumerated() {
+                let url=dir.appendingPathComponent(name+".pdf");files.append(url)
+                var bytes=UIDocumentSample.handout()
+                if i==1 || i==2 {bytes.append(Data("\n% \(i)\n".utf8))}
+                if i==4 {bytes=Data("broken".utf8)}
+                try bytes.write(to:url)
+            }
+            let batch=try await InputReview.prepare(files,kind:.pdf)
+            try await options(ImportPanel(input:batch){_ in},"exam-batch",width:605,height:755)
+            try await options(ImportPanel(input:batch){_ in},"exam-compact",width:320,height:700)
+            try paper.appendExams(batch);try await capture("exam-loaded",1194,834)
+            guard batch.accepted.count==3,paper.exams.count==3,paper.document?.page==1 else {throw InkError.problem("Batch not opened")}
+            print("PASS 12 additional native scenes")
+            return
+        }
         if FileManager.default.fileExists(atPath:dir.appendingPathComponent("practice.pdf").path) {
             try await PracticeSheet.test(in:dir,session:model) { name in
                 try await capture(name,1194,920)
@@ -166,26 +270,6 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         model.select(.lasso)
         try await capture("science-lasso",1194,834)
         model.select(.writing)
-        func options<V:View>(_ dialog:V,_ name:String,width:Int=386,height:Int=606) async throws {
-            let menu=UIHostingController(rootView:dialog.environment(\.locale,Locale(identifier:"zh-Hans")).preferredColorScheme(.light))
-            menu.overrideUserInterfaceStyle = .light
-            menu.view.overrideUserInterfaceStyle = .light
-            container.addChild(menu)
-            let box=CGRect(x:0,y:46,width:width,height:height)
-            menu.view.frame=box
-            container.view.addSubview(menu.view)
-            menu.didMove(toParent:container)
-            menu.view.layoutIfNeeded()
-            try await Task.sleep(nanoseconds:name.hasPrefix("search") ? 1_100_000_000:260_000_000)
-            let format=UIGraphicsImageRendererFormat()
-            format.scale=2;format.opaque=true
-            let image=UIGraphicsImageRenderer(bounds:menu.view.bounds,format:format).image { _ in
-                menu.view.drawHierarchy(in:menu.view.bounds,afterScreenUpdates:true)
-            }
-            guard let bytes=image.pngData(),let cg=image.cgImage,try Gray(image:cg).inkBox() != nil else {throw InkError.problem("No formula choices")}
-            try bytes.write(to:dir.appendingPathComponent("choices-"+name+".png"))
-            menu.willMove(toParent:nil);menu.view.removeFromSuperview();menu.removeFromParent()
-        }
         try await options(NavigationStack{ChineseChoices(model:model)},"chinese",width:490,height:688)
         try await options(RecentTypefaces(model:model),"recent",width:350,height:593)
         for kind in [FormulaBand.Kind.integral,.decay,.fraction,.summation,.condition] {

@@ -1,11 +1,14 @@
 'use strict';
 let chosen = null;
 let previousCells = new Map();
+let paintedGeneration=0, fontRevision=0, previousRules=[];
 async function registerType(src){
   // Only bytes the user has approved for this device. Never search local
   // font names. Keep the current face in place if the new one fails.
+  const revision=++fontRevision;
   const face = src ? await new FontFace('RequestedInk',
     'url("data:font/ttf;base64,'+src+'")').load() : null;
+  if (revision!==fontRevision) return false;
   previousCells.clear();
   if (chosen) {document.fonts.delete(chosen);chosen=null}
   if (face) {document.fonts.add(face);chosen=face}
@@ -278,24 +281,41 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
   const main=document.querySelector('main');
   const family='Note'+(/^[A-L]$/.test(face) ? face : 'A');
   main.style.setProperty('--english-note',family);
-  const chinese='InkChinese'+(/^[LMC]$/.test(hanChoice)?hanChoice:'');
+  const chinese='InkChinese'+(/^[LMCQSD]$/.test(hanChoice)?hanChoice:'');
   main.style.setProperty('--han-note',chinese);
   main.style.setProperty('--han-front',personal && chosen?'RequestedInk':chinese);
   const cells=new Map();
-  main.replaceChildren();
+  // Keep unchanged neighbours in the live tree. Reattaching hundreds of
+  // identical glyphs causes WebKit to shape and lay out the whole page again.
+  // Reconcile in document order, so PDF text extraction order stays stable.
+  const patch=paintedGeneration===ticket-1 && previousCells.size>0 &&
+    previousCells.size+previousRules.length===main.childElementCount && items.every(v=>!!v.slot);
+  if (patch) {
+    for (const bar of previousRules) bar.remove();
+    const kept=new Set(items.map(v=>v.id));
+    for (const [id,cell] of previousCells) if (!kept.has(id)) cell.box.remove();
+  } else main.replaceChildren();
+  let cursor=main.firstElementChild;
+  function appendBox(node) {
+    if (!patch) main.appendChild(node);
+    else if (node===cursor) cursor=cursor.nextElementSibling;
+    else main.insertBefore(node,cursor);
+  }
   main.style.width=W+'px';main.style.height=H+'px';
   // A fraction shares one vector rule but retains a distinct printed
   // glyph and color in each original numerator and denominator box.
+  const bars=[];
   for (const rule of rules) {
     if (![rule.x,rule.y,rule.w,rule.h].every(Number.isFinite) || rule.w<=0 || rule.h<=0) continue;
     const thickness=Math.max(.9,Math.min(3.2,rule.h*H*.027));
-    const width=rule.w*W, pad=Math.min(5,width*.06);
+    const width=rule.w*W, pad=rule.fitted===true ? 0:Math.min(5,width*.06);
     const bar=document.createElement('div');
     bar.className='fraction-rule';
     Object.assign(bar.style,{position:'absolute',left:(rule.x*W+pad)+'px',top:(rule.y*H-thickness*.5)+'px',
       width:Math.max(1,width-pad*2)+'px',height:thickness+'px',borderRadius:(thickness/2)+'px',
       background:/^#[0-9a-f]{6}$/i.test(rule.color || '') ? rule.color:'#141f2a'});
-    main.appendChild(bar);
+    main.insertBefore(bar,cursor);
+    bars.push(bar);
   }
   const failed=[],groups=[],columnCache=new Map(),projections={};
   const locations=new Map();
@@ -311,14 +331,18 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     // frame. A correction, color change or font change always builds anew.
     if (v.project) locations.set(v.id,{x,y});
     const previous=v.slot && previousCells.get(v.id);
-    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,v.color,w,h,v.math?'':family,v.math?'':chinese,!!personal]);
+    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,!!v.project,v.color,w,h,v.math?'':family,v.math?'':chinese,!!personal]);
     if (previous && previous.key===key && Number.isFinite(x) && Number.isFinite(y)) {
-      previous.box.style.left=x+'px';
-      previous.box.style.top=y+'px';
-      main.appendChild(previous.box);
+      if (previous.box.style.left!==x+'px') previous.box.style.left=x+'px';
+      if (previous.box.style.top!==y+'px') previous.box.style.top=y+'px';
+      appendBox(previous.box);
       cells.set(v.id,previous);
       remember(v.id,previous.geometry);
       continue;
+    }
+    if (patch && previous) {
+      if (cursor===previous.box) cursor=cursor.nextElementSibling;
+      previous.box.remove();
     }
     const box=document.createElement('div');
     box.className='ink-box';
@@ -340,7 +364,7 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
       } catch {}
     }
     if (!choices.length) {failed.push(v.id);continue}
-    main.appendChild(box);
+    appendBox(box);
     groups.push({id:v.id,w,h,box,choices,key});
   }
   // Flush once before waiting. WebKit starts loading a font only after it has
@@ -406,7 +430,7 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
       if (cells.has(g.id)) cells.get(g.id).geometry=geometry;
       remember(g.id,geometry);
     }
-    previousCells=cells;
+    previousCells=cells;previousRules=bars;paintedGeneration=ticket;
   }
   return project ? {failed,projections}:failed;
 }

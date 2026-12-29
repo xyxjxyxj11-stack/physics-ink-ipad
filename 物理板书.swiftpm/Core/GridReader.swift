@@ -266,12 +266,13 @@ struct GridReader {
     /// cutoff along a complete arc. Only reconsider a weak, clipped script in
     /// its own lane. Never rescan a body letter, a chemical token or a lock.
     private func faintScript(_ page:Gray,in q:Box,sample:CellGrid.Sample,crop:Gray,first:Answer?,
-                             velocity:Bool)throws->(Answer,Box)? {
+                             initialValue:Bool,loop:Bool?)throws->(Answer,Box)? {
         let b=sample.box,lower=sample.slot == .lower
         if lower {
-            // An explicit lowercase velocity in this cell supports an initial
-            // value. A point label P_O or a lone O has no such prior.
-            guard velocity,first?.value=="O" || first?.value=="C" else {return nil}
+            // An explicit v or a length L inside a multi-row fraction can
+            // support an initial value. A point label or lone O cannot.
+            guard initialValue,loop != false,first?.value=="O" || first?.value=="C" ||
+                  (loop==true && first==nil) else {return nil}
         } else {
             guard sample.slot == .upper,b.width*2<b.height,
                   first==nil || (first?.note.isEmpty==false && first?.value.count==1 &&
@@ -285,7 +286,16 @@ struct GridReader {
         let full=page.crop(wider,margin:max(3,wider.height/9)).normalized(cleanPaper:false)
         if lower {
             guard wider.height*5>=wider.width*6,let ring=full.inkBox(below:185),
-                  Self.ovalIndex(full,ring),!GreekSymbols.letterOval(full,ring) else {return nil}
+                  !GreekSymbols.letterOval(full,ring) else {return nil}
+            // A path can be closed even if an arc vanished during rasterization.
+            // Only a physically closed, narrow lower index belonging to L can
+            // use this route. Still require the complete crop to read O or 0.
+            if loop==true {
+                let value=try words.read(full).value
+                guard value=="O" || value=="0" else {return nil}
+                return ((.formula,"0","核对原长下标 0 或 O"),wider)
+            }
+            guard Self.ovalIndex(full,ring) else {return nil}
             // Reuse the original two model readings. Only their geometric
             // cross-check gets the missing light pixels.
             let text=try words.read(crop)
@@ -344,9 +354,18 @@ struct GridReader {
                     else if let hint {answer=(.text,hint,"")}
                     else {answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)}
                     if script && assist && (role==nil || role == .math) && (contextual == .physics || contextual == .auto) {
-                        let velocity=tile.fixed.contains(.base) ? grid.fixedVelocityBases.contains(tile.at) :
-                            parts.contains{$0.cell?.slot == .base && $0.kind == .formula && $0.latex=="v"}
-                        if let retry=try faintScript(page,in:tile.box,sample:sample,crop:crop,first:answer,velocity:velocity) {
+                        let velocity:Bool,length:Bool
+                        if tile.fixed.contains(.base) {
+                            velocity=grid.fixedVelocityBases.contains(tile.at)
+                            length=grid.fixedFractionLengths.contains(tile.at) && grid.inStack(tile.at)
+                        } else {
+                            let owner=parts.first{$0.cell?.slot == .base && $0.kind == .formula}?.latex
+                            velocity=owner=="v"
+                            length=owner=="L" && grid.inStack(tile.at)
+                        }
+                        if let retry=try faintScript(page,in:tile.box,sample:sample,crop:crop,first:answer,
+                                                     initialValue:velocity || length,
+                                                     loop:length ? grid.lengthLoops?.contains(tile.at):nil) {
                             answer=retry.0
                             b=retry.1
                             crop=page.crop(b,margin:max(3,b.height/9))

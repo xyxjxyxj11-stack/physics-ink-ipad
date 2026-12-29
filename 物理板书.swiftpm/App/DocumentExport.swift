@@ -149,7 +149,7 @@ extension Paper {
                 if !hasFile && (snapshot.drawingIDs.contains(leaf.id) || fm.fileExists(atPath: file.path)) {
                     throw InkError.problem("PDF 第 \(page) 页的笔迹文件缺失或无法读取。请先打开该页，核对恢复结果再导出。")
                 }
-                if printed == nil && (hasFile || leaf.fitBackground == false) {
+                if printed == nil && (hasFile || leaf.fitBackground == false || leaf.formulas?.isEmpty == false) {
                     let drawing: PKDrawing
                     do {
                         drawing = try autoreleasepool {
@@ -158,7 +158,7 @@ extension Paper {
                     } catch {
                         throw InkError.problem("PDF 第 \(page) 页的笔迹无法读取，已保留原件。请先打开该页，核对恢复结果再导出。")
                     }
-                    if !drawing.strokes.isEmpty || leaf.fitBackground == false {
+                    if !drawing.strokes.isEmpty || leaf.fitBackground == false || leaf.formulas?.isEmpty == false {
                         if composer == nil { composer = try PDFComposer(url: document.url, scratch: scratch) }
                         guard let composer else { throw InkError.problem("未能创建排版副本。") }
                         let locks = snapshot.directory.appendingPathComponent("fixed-" + leaf.id.uuidString + ".json")

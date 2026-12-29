@@ -1,8 +1,9 @@
-"""Exercise a real B6 to current build upgrade and editable archive recovery.
-Run from a clone containing the annotated tag ipad-b6, with Xcode on Apple silicon.
+"""Exercise a real B6 or B9 upgrade and editable archive recovery.
+Run with --baseline ipad-b6 or --baseline ipad-b9 from a tagged Apple silicon clone.
 Only synthetic data is created in a temporary, verified app-support path.
 """
 from pathlib import Path
+import argparse
 import os
 import plistlib
 import shutil
@@ -11,8 +12,14 @@ import tempfile
 
 project = Path(__file__).resolve().parents[1]
 os.chdir(project)
-previous = '339de93b5c50e1e78a38ac05479ce6d2f1755ed2'
-assert sp.check_output(['git','rev-parse','ipad-b6^{commit}'],text=True).strip()==previous
+pinned={'ipad-b6':'339de93b5c50e1e78a38ac05479ce6d2f1755ed2',
+        'ipad-b9':'3111fc93635a6df9a01a84fb283d5cfa241bdad0'}
+parser=argparse.ArgumentParser()
+parser.add_argument('--baseline',choices=pinned.keys(),default='ipad-b6')
+tag=parser.parse_args().baseline
+previous=pinned[tag]
+assert sp.check_output(['git','rev-parse',tag+'^{commit}'],text=True).strip()==previous
+print("Upgrade from",tag,flush=True)
 sdk = Path(sp.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip())
 lib = sdk/'System/iOSSupport'
 package = '物理板书.swiftpm'
@@ -57,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='InkUpgrade-') as scratch:
     sp.run(['git','archive','--format=tar','-o',archive,previous,'--',package,'tests/science-fixture.swift'],check=True)
     sp.run(['/usr/bin/tar','-xf',archive,'-C',snapshot],check=True)
     env=dict(os.environ,HOME=str(home),CFFIXED_USER_HOME=str(home),TMPDIR=scratch+'/',UPGRADE_TEST=str(home))
-    old_app=compile_app(snapshot,root/'v6',home,True)
+    old_app=compile_app(snapshot,root/tag,home,True)
     sp.run([old_app],check=True,timeout=100,env=env)
     new_app=compile_app(project,root/'latest',home,False)
     for mode in ['--upgrade','--cold-reopen']:

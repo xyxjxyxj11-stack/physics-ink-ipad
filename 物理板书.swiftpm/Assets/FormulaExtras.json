@@ -1,0 +1,86 @@
+[
+ {
+  "id": "NOTE-01",
+  "unit": "NOTE",
+  "topic": "材料与形变",
+  "zh": "杨氏模量 · 应力除以应变",
+  "en": "Young modulus, stress over strain",
+  "tex": "E=\\dfrac{\\dfrac{F}{A}}{\\dfrac{\\Delta L}{L_{0}}}",
+  "aliases": [
+   "杨式模量",
+   "复合分式",
+   "原长",
+   "伸长量",
+   "横截面积",
+   "Young's modulus",
+   "应力应变"
+  ]
+ },
+ {
+  "id": "NOTE-02",
+  "unit": "NOTE",
+  "topic": "材料与形变",
+  "zh": "杨氏模量 · 原长形式",
+  "en": "Young modulus, original length",
+  "tex": "E=\\dfrac{FL_{0}}{A\\,\\Delta L}",
+  "aliases": [
+   "杨式模量",
+   "伸长量",
+   "横截面积",
+   "Young's modulus",
+   "复合分数"
+  ]
+ },
+ {
+  "id": "NOTE-03",
+  "unit": "NOTE",
+  "topic": "材料与形变",
+  "zh": "拉应变 · 伸长量与原长",
+  "en": "Tensile strain, original length",
+  "tex": "\\varepsilon=\\dfrac{\\Delta L}{L_{0}}",
+  "aliases": [
+   "杨氏模量",
+   "应变",
+   "strain"
+  ]
+ },
+ {
+  "id": "NOTE-04",
+  "unit": "NOTE",
+  "topic": "圆周运动",
+  "zh": "向心力 · 线速度",
+  "en": "Centripetal force using speed",
+  "tex": "F=\\dfrac{mv^{2}}{r}",
+  "aliases": [
+   "圆周运动",
+   "mv2/r",
+   "circular motion"
+  ]
+ },
+ {
+  "id": "NOTE-05",
+  "unit": "NOTE",
+  "topic": "圆周运动",
+  "zh": "向心加速度 · 周期",
+  "en": "Centripetal acceleration using period",
+  "tex": "a=\\dfrac{4\\pi^{2}r}{T^{2}}",
+  "aliases": [
+   "圆周运动",
+   "周期",
+   "circular motion"
+  ]
+ },
+ {
+  "id": "NOTE-06",
+  "unit": "NOTE",
+  "topic": "圆周运动",
+  "zh": "向心力 · 周期",
+  "en": "Centripetal force using period",
+  "tex": "F=\\dfrac{4\\pi^{2}mr}{T^{2}}",
+  "aliases": [
+   "圆周运动",
+   "周期",
+   "circular motion"
+  ]
+ }
+]

@@ -1,6 +1,7 @@
 *.bin binary
 *.mlmodel binary
 *.mil -text
+*.woff binary
 *.woff2 binary
 *.ttf binary
 # Preserve upstream license files verbatim, including their original line endings.

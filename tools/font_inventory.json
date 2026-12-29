@@ -1,5 +1,5 @@
 {
-  "schema": 1,
+  "schema": 2,
   "googleFontsRevision": "d50d12f162efc7bde4ce60f64b03949c56c9f317",
   "katexSHA512": "A6BFAST8DIJsneMOcyX59AYfUi7CMul1Mr37YVBLGtXNaSvhY0LBLZPffzlrLtWz2eAtV2DYrR6RkK1rvq2aXw==",
   "fonts": {
@@ -204,20 +204,62 @@
       "sha256": "71d517d67827787cfabdf186914cc3358eda539e37931941f2b2fd4a21f68c0b",
       "license": "KaTeX-Fonts-OFL.txt"
     },
-    "Web/LongCang-Regular.ttf": {
+    "Web/LongCang-Regular.woff": {
       "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/longcang/LongCang-Regular.ttf",
-      "sha256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc",
-      "license": "LongCang-OFL.txt"
+      "sha256": "46bec6b59182298e83f9313607eba6fc165ba007e814dfeca796167baf3ca2ee",
+      "license": "LongCang-OFL.txt",
+      "sourceSHA256": "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc"
     },
-    "Web/MaShanZheng-Regular.ttf": {
+    "Web/MaShanZheng-Regular.woff": {
       "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/mashanzheng/MaShanZheng-Regular.ttf",
-      "sha256": "6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb",
-      "license": "MaShanZheng-OFL.txt"
+      "sha256": "f58ce1746c71866c09a283a03c442263634427470fba9ff68e9065f735feb5e7",
+      "license": "MaShanZheng-OFL.txt",
+      "sourceSHA256": "6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb"
     },
-    "Web/LiuJianMaoCao-Regular.ttf": {
+    "Web/LiuJianMaoCao-Regular.woff": {
       "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/liujianmaocao/LiuJianMaoCao-Regular.ttf",
-      "sha256": "cab396b91a5b7c0b4005a35891180d06e6751f5ac261fe680aec65c1ae209033",
-      "license": "LiuJianMaoCao-OFL.txt"
+      "sha256": "6a53108254e97b5d59d3bcc025abcdd4bdc9e2a4da973e2be0b5e780005d32f1",
+      "license": "LiuJianMaoCao-OFL.txt",
+      "sourceSHA256": "cab396b91a5b7c0b4005a35891180d06e6751f5ac261fe680aec65c1ae209033"
+    },
+    "Web/LingfeiQingkai-Regular.woff2": {
+      "source": "https://raw.githubusercontent.com/gradetwo/lingfei/13cf70776f943e89b60128e9e84eb0d28422a80d/fonts/woff2/LingfeiQingkai-Regular.woff2",
+      "han": "Q",
+      "title": "灵飞清楷",
+      "hint": "清秀小楷",
+      "license": "LingfeiQingkai-LICENSE.txt",
+      "also": [
+        "ARPHICPL.TXT",
+        "DejaVu-LICENSE.txt"
+      ],
+      "export": "raster",
+      "sha256": "011d0b7275eda6e814dae9b3e8c710db9060243697aaf44fabdeac149a34cdc7"
+    },
+    "Web/XuanheShoujin-Text.woff2": {
+      "source": "https://raw.githubusercontent.com/gradetwo/shoujin/e45e7db697791dfa6bec240eea33d0193905580a/fonts/woff2/XuanheShoujin-Text.woff2",
+      "han": "S",
+      "title": "宣和瘦金",
+      "hint": "瘦金正文",
+      "license": "XuanheShoujin-LICENSE.txt",
+      "also": [
+        "ARPHICPL.TXT",
+        "DejaVu-LICENSE.txt"
+      ],
+      "export": "raster",
+      "sha256": "0e658fdb8aece95fa8188b6fa8caed45d276f9c3d9a636d6f2b07d9cae8c9cfc"
+    },
+    "Web/DongpoXingshu-Regular.woff2": {
+      "source": "https://raw.githubusercontent.com/gradetwo/sushi/795a6e66f9317797747d463e086a69d83f02cdb4/fonts/woff2/DongpoXingshu-Regular.woff2",
+      "han": "D",
+      "title": "东坡行书",
+      "hint": "浑厚行书",
+      "license": "DongpoXingshu-LICENSE.txt",
+      "also": [
+        "ARPHICPL.TXT",
+        "DejaVu-LICENSE.txt"
+      ],
+      "export": "raster",
+      "sha256": "9409936d936cf4078f1c69d6305eb9adb2beed4a5f8f6840a87b3526a0402cfe"
     }
   },
   "notices": {
@@ -289,6 +331,26 @@
     "LiuJianMaoCao-OFL.txt": {
       "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/liujianmaocao/OFL.txt",
       "sha256": "ff56684b0212481e7c3886c26d5a655de9b211c8119e5ccc756138a97b066acc"
+    },
+    "ARPHICPL.TXT": {
+      "source": "https://raw.githubusercontent.com/skishore/makemeahanzi/bddc96d41bef78427ed0e034e9f7e31d71fd1b92/APL/english/ARPHICPL.TXT",
+      "sha256": "3a5e90c0957524a89e48203febcd4492ca4393678abaa7e5b4d70f3ff32b386d"
+    },
+    "DejaVu-LICENSE.txt": {
+      "source": "https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/9b5d1b2ffeec20c7b46aa89c0223d783c02762cf/LICENSE",
+      "sha256": "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93"
+    },
+    "LingfeiQingkai-LICENSE.txt": {
+      "source": "https://raw.githubusercontent.com/gradetwo/lingfei/13cf70776f943e89b60128e9e84eb0d28422a80d/LICENSE",
+      "sha256": "59faad8e4d77da57056c557082741665b11760a699b03f9f5ecd8b80ce449dd4"
+    },
+    "XuanheShoujin-LICENSE.txt": {
+      "source": "https://raw.githubusercontent.com/gradetwo/shoujin/e45e7db697791dfa6bec240eea33d0193905580a/LICENSE",
+      "sha256": "685598af7ec227bee1205fafcab181bc95d07fcaa7fd07dc5af79aa3dcb2948d"
+    },
+    "DongpoXingshu-LICENSE.txt": {
+      "source": "https://raw.githubusercontent.com/gradetwo/sushi/795a6e66f9317797747d463e086a69d83f02cdb4/LICENSE",
+      "sha256": "823786d5904b3b372f8e54998aa25778e776eef258115e7f0536c4dcb8a0aa1c"
     }
   }
 }

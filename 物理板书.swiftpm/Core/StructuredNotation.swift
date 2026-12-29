@@ -119,3 +119,136 @@ enum StructuredNotation {
         }
     }
 }
+
+/// A full row keeps a base and both script boxes for every operand. These
+/// display groups are rebuilt from live, independently locked fragments.
+/// Only a complete pair earns a bar. A half-finished compound fraction can
+/// show a completed inner pair, but it cannot produce the outer quotient.
+struct FractionStack: Sendable {
+    let items:[Fragment]
+    let latex:String
+    let frame:CGRect
+    let lines:[CGRect] // midY = rule position, height = local weight reference
+
+    static func groups(_ page:InkPage, bands:[FormulaBand])->[Self] {
+        let templates=bands.filter{$0.rows>1}
+        guard !templates.isEmpty, FormulaBand.mapping(templates,cols:37,rows:37) != nil else {return []}
+        let values=page.rows.flatMap{$0}
+        var fields=[CellAddress:[Fragment]]()
+        for v in values {if let a=v.cell?.at {fields[a,default:[]].append(v)}}
+        var result=[Self]()
+        for band in templates {
+            var lanes=[[Fragment]]()
+            for y in 0..<band.rows {
+                var lane=[Fragment]()
+                for x in 0..<band.count {
+                    let a=CellAddress(row:band.start.row+y,col:band.start.col+x)
+                    if let group=fields[a] {lane+=group.sorted{($0.cell?.order ?? 0)<($1.cell?.order ?? 0)}}
+                }
+                lanes.append(lane)
+            }
+            func make(_ range:Range<Int>)->Self? {
+                let rows=range.map{lanes[$0]}
+                guard let group=assemble(rows,band:band) else {return nil}
+                let members=Set(group.items.map(\.id))
+                guard !values.contains(where:{!members.contains($0.id) &&
+                    ($0.frame.intersects(group.frame) || $0.originalFrame.intersects(group.frame))}) else {return nil}
+                return group
+            }
+            if let full=make(0..<band.rows) {result.append(full)}
+            else if band.rows==4 {
+                if let top=make(0..<2) {result.append(top)}
+                if let bottom=make(2..<4) {result.append(bottom)}
+            }
+        }
+        return result
+    }
+
+    private static func assemble(_ lanes:[[Fragment]],band:FormulaBand)->Self? {
+        guard lanes.allSatisfy({!$0.isEmpty}) else {return nil}
+        var w=CGFloat.zero,h=CGFloat.zero,seen=Set<CellMark>(),ids=Set<UUID>()
+        var bounds=[CGRect](),terms=[String]()
+        for lane in lanes {
+            var row=CGRect.null,last:Int?
+            for v in lane {
+                guard v.kind == .formula,v.role == .math,v.vertical != true,
+                      let mark=v.cell,mark.slot != .whole,seen.insert(mark).inserted,
+                      ids.insert(v.id).inserted,Physics.valid(v.latex),!v.latex.tight.isEmpty else {return nil}
+                let col=mark.at.col
+                if mark.slot == .base {
+                    if let last,col != last+1 {return nil}
+                    last=col
+                } else if last != col { return nil }
+                let unit=FormulaRole.math.unit(mark.slot)
+                if w==0 { w=v.frame.width/unit.width;h=v.frame.height/unit.height }
+                let cell=CGRect(x:CGFloat(col)*w,y:CGFloat(mark.at.row)*h,width:w,height:h)
+                let expected=unit.applying(.init(scaleX:w,y:h)).offsetBy(dx:cell.minX,dy:cell.minY)
+                guard w>0,h>0,cell.maxX<=1.00001,cell.maxY<=1.00001,
+                      abs(v.frame.minX-expected.minX)<0.00001,abs(v.frame.minY-expected.minY)<0.00001,
+                      abs(v.frame.width-expected.width)<0.00001,abs(v.frame.height-expected.height)<0.00001
+                else {return nil}
+                row=row.union(cell)
+            }
+            let text=InkPage.transcription(lane)
+            guard text.count>2,text.first=="$",text.last=="$" else {return nil}
+            let value=String(text.dropFirst().dropLast())
+            guard !value.contains("$"),Physics.valid(value) else {return nil}
+            terms.append(value);bounds.append(row)
+        }
+        let whole=bounds.reduce(CGRect.null){$0.union($1)}
+        // A lone F occupies the left base box, not a complete square.
+        // Span the written slots, including scripts, with just enough
+        // overhang to clear their edges. Never move a locked symbol.
+        func rule(_ area:CGRect,_ range:Range<Int>,_ weight:CGFloat)->CGRect {
+            let ink=range.reduce(CGRect.null){all,i in lanes[i].reduce(all){$0.union($1.frame)}}
+            let pad:CGFloat=weight>1 ? 0.31:weight==1 ? 0.105:0.045
+            let x=max(area.minX+0.017*w,ink.minX-pad*w)
+            let end=min(area.maxX-0.017*w,ink.maxX+pad*w)
+            return CGRect(x:x,y:area.midY-h*weight/2,width:end-x,height:h*weight)
+        }
+        func pair(_ i:Int)->String {#"\frac{\#(terms[i])}{\#(terms[i+1])}"#}
+        var lines=[CGRect](),latex=pair(0)
+        if lanes.count==4 {
+            latex=#"\frac{\#(pair(0))}{\#(pair(2))}"#
+            lines=[rule(bounds[0].union(bounds[1]),0..<2,0.84),
+                   rule(whole,0..<4,1.55),
+                   rule(bounds[2].union(bounds[3]),2..<4,0.84)]
+        } else {
+            lines=[rule(whole,0..<2,band.rows==4 ? 0.84:1)]
+        }
+        guard Physics.valid(latex) else {return nil}
+        return Self(items:lanes.flatMap{$0},latex:latex,frame:whole.insetBy(dx:w*0.015,dy:h*0.016),lines:lines)
+    }
+}
+
+extension InkPage {
+    // Copy an assembled fraction once, next to its equality if present.
+    // The original handwriting and the review list remain cell-by-cell.
+    func plain(bands:[FormulaBand])->String {
+        let stacks=FractionStack.groups(self,bands:bands)
+        guard !stacks.isEmpty else {return plain}
+        var replace=[UUID:Fragment](),used=Set<UUID>()
+        for stack in stacks {
+            let members=Set(stack.items.map(\.id))
+            let left=stack.items.compactMap{$0.cell?.at.col}.min() ?? 0
+            let anchor=stack.items.first { part in
+                guard let mark=part.cell,mark.slot == .base else {return false}
+                return rows.contains { row in
+                    row.contains { value in
+                        guard let m=value.cell,!members.contains(value.id) else {return false}
+                        return m.at.row==mark.at.row && m.at.col==left-1 && value.latex=="="
+                    }
+                }
+            } ?? stack.items[0]
+            var copy=anchor
+            copy.latex=stack.latex
+            if let m=anchor.cell {copy.cell=CellMark(at:.init(row:m.at.row,col:left),slot:.base)}
+            replace[anchor.id]=copy
+            used.formUnion(members)
+        }
+        return rows.compactMap { row in
+            let parts=row.compactMap{used.contains($0.id) ? replace[$0.id]:$0}
+            return parts.isEmpty ? nil:Self.transcription(parts)
+        }.joined(separator:"\n")
+    }
+}

@@ -2,6 +2,50 @@ import Foundation
 import PencilKit
 import UIKit
 
+extension CellGrid {
+    /// Read the pen trajectory before rasterization. No points are retained.
+    /// Never infer missing ink from a masked path or combine several strokes.
+    mutating func checkFractionPaths(_ drawing:PKDrawing) {
+        guard hasStack else {return}
+        var matches=Set<CellAddress>(),visited=Set<CellAddress>()
+        for stroke in drawing.strokes {
+            let bounds=stroke.renderBounds
+            let x=bounds.midX/step,y=bounds.midY/step
+            guard x>=0,y>=0,x<CGFloat(cols),y<CGFloat(rows),
+                  x-floor(x)>0.62,y-floor(y)>0.5 else {continue}
+            let at=CellAddress(row:Int(y),col:Int(x))
+            guard inStack(at) else {continue}
+            guard visited.insert(at).inserted else {matches.remove(at);continue}
+            guard stroke.mask==nil,stroke.ink.inkType == .pen else {continue}
+            let path=stroke.path
+            guard path.count>=5 else {continue}
+            let n=min(64,path.count)
+            let origin=CGPoint(x:CGFloat(at.col)*step,y:CGFloat(at.row)*step)
+            var points=[CGPoint](),box=CGRect.null
+            points.reserveCapacity(n)
+            for i in 0..<n {
+                let pt=path[i*(path.count-1)/(n-1)].location.applying(stroke.transform)
+                let p=CGPoint(x:(pt.x-origin.x)/step,y:(pt.y-origin.y)/step)
+                points.append(p)
+                box=box.union(CGRect(origin:p,size:.zero))
+            }
+            guard box.minX>=0.62,box.maxX<1,box.minY>0.5,box.maxY<1,
+                  (0.13...0.42).contains(box.height),(0.33...0.83).contains(box.width/box.height),
+                  let last=points.last,let first=points.first,
+                  hypot(first.x-last.x,first.y-last.y)<box.height*0.28 else {continue}
+            var prior=last,area:CGFloat=0,clear=true
+            for p in points {
+                // A crossbar, a figure eight or a retraced line isn't a zero.
+                if abs(p.x-box.midX)<box.width*0.19 && abs(p.y-box.midY)<box.height*0.19 {clear=false;break}
+                area+=prior.x*p.y-p.x*prior.y
+                prior=p
+            }
+            if clear && (0.52...0.97).contains(abs(area)/(2*box.width*box.height)) {matches.insert(at)}
+        }
+        lengthLoops=matches
+    }
+}
+
 /// Bind glyphs to the paths that produced them, not the stroke-fragment object.
 /// A bitmap eraser can split one stroke into several fragments of the same path.
 struct InkBinding:Codable,Sendable {

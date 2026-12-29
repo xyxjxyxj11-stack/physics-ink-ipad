@@ -2,6 +2,8 @@
 The Swift companion packages and reopens this PDF with real local guides.
 """
 from pathlib import Path
+from io import BytesIO
+from font_wrap import unpack
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.pdfbase import pdfmetrics as fonts
 from reportlab.pdfbase.ttfonts import TTFont
@@ -13,7 +15,9 @@ out.mkdir(exist_ok=True,parents=True)
 for name, file in [('zh','MaShanZheng-Regular'),('title','ZhiMangXing-Regular'),
                    ('label','AtkinsonHyperlegible-Regular'),('number','IBMPlexMono-Regular'),
                    ('roman','LibreBaskerville-Regular'),('ital','LibreBaskerville-Italic')]:
-    fonts.registerFont(TTFont(name,str(base/'物理板书.swiftpm/Assets/Web'/(file+'.ttf'))))
+    path=base/'物理板书.swiftpm/Assets/Web'/(file+'.ttf')
+    source=str(path) if path.is_file() else BytesIO(unpack(path.with_suffix('.woff').read_bytes()))
+    fonts.registerFont(TTFont(name,source))
 W,H=1194,834
 page=Canvas(str(out/'practice.pdf'),pagesize=(W,H),initialFontName='label',invariant=True)
 page.setTitle('物理板书 · 一页试写')

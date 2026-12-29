@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="IndexProbe-") as folder:
     subprocess.run(["xcrun","--sdk","macosx","swiftc","-swift-version","5","-parse-as-library","-O","-whole-module-optimization",
                     "-module-name","IndexProbe","-target","arm64-apple-ios18.0-macabi","-sdk",sdk,
                     "-I",support/"usr/include","-F",support/"System/Library/Frameworks","-L",support/"usr/lib",
-                    "-o",exe,*files,"tests/greek-fixture.swift","tests/moving-index.swift"],check=True)
+                    "-o",exe,*files,"tests/greek-fixture.swift","tests/formula-pencil.swift","tests/moving-index.swift"],check=True)
     env=dict(os.environ,TMPDIR=folder+"/",HOME=folder,CFFIXED_USER_HOME=folder,INDEX_HOME=folder)
     subprocess.run([exe,*sys.argv[1:]],env=env,timeout=150,check=True)
 PY

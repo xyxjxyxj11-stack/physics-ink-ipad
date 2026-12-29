@@ -1,15 +1,15 @@
 import SwiftUI
-import WebKit
+import UIKit
 import UniformTypeIdentifiers
 
 private enum AtlasIndex {
     static let labels = [
-        "U1":"力学与材料", "U2":"波与电学", "U4":"进阶力学与电磁学",
+        "NOTE":"分式常用写法", "U1":"力学与材料", "U2":"波与电学", "U4":"进阶力学与电磁学",
         "U5":"热学、核物理与天体物理", "LAB":"实验与数据处理",
         "EXT":"拓展公式", "IG":"International GCSE", "UK":"英国 A Level", "DATA":"物理常量"
     ]
     static let shortLabels = [
-        "LAB":"实验", "EXT":"拓展", "IG":"IGCSE", "UK":"英国 A Level", "DATA":"常量"
+        "NOTE":"常用分式", "LAB":"实验", "EXT":"拓展", "IG":"IGCSE", "UK":"英国 A Level", "DATA":"常量"
     ]
     static let symbols: [Character:String] = [
         "α":"alpha","β":"beta","γ":"gamma","δ":"delta","ε":"epsilon","η":"eta",
@@ -50,25 +50,31 @@ private enum AtlasIndex {
 @MainActor struct FormulaBrowser: View {
     private let fields: [AtlasIndex.Field]
     private let units: [String]
+    private static let allFields=InsertLibrary.entries.map(AtlasIndex.Field.init)
+    let inserting:Bool
     let choose: ((EquationEntry) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var unit = ""
     @State private var query = ""
     @State private var copied = ""
-    @State private var fallback = false
+    @State private var recent=[String]()
     @FocusState private var focused: Bool
 
-    init(items: [EquationEntry], choose: ((EquationEntry) -> Void)? = nil) {
-        fields = items.map(AtlasIndex.Field.init)
+    init(items: [EquationEntry], inserting:Bool=false, choose: ((EquationEntry) -> Void)? = nil) {
+        self.inserting=inserting
+        fields = inserting ? Self.allFields:items.map(AtlasIndex.Field.init)
         var found = Set<String>()
         units = [""] + items.map(\.unit).filter { !$0.isEmpty && found.insert($0).inserted }
         self.choose = choose
+        let keys=UserDefaults.standard.stringArray(forKey:"recentEquations") ?? []
+        _recent=State(initialValue:inserting ? keys.filter{InsertLibrary.lookup[$0] != nil}:[])
     }
 
     private var results: [EquationEntry] {
         let terms = query.split(whereSeparator: { $0.isWhitespace }).map { AtlasIndex.key(String($0)) }.filter { !$0.isEmpty }
-        return fields.compactMap { field in
-            guard unit.isEmpty || field.entry.unit == unit else { return nil }
+        let source=unit=="RECENT" ? recent.compactMap{ key in fields.first{$0.entry.id==key}}:fields
+        return source.compactMap { field in
+            guard unit.isEmpty || unit=="RECENT" || field.entry.unit == unit else { return nil }
             return terms.allSatisfy(field.contains) ? field.entry : nil
         }
     }
@@ -95,9 +101,9 @@ private enum AtlasIndex {
     private var filters: some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:7) {
-                ForEach(units,id:\.self) { code in
+                ForEach(recent.isEmpty ? units:["","RECENT"]+Array(units.dropFirst()),id:\.self) { code in
                     let selected = unit == code
-                    let label = code.isEmpty ? "全部" : AtlasIndex.shortLabels[code] ?? code
+                    let label = code.isEmpty ? "全部" : code=="RECENT" ? "最近" : AtlasIndex.shortLabels[code] ?? code
                     Button {
                         unit = code
                         focused = false
@@ -109,7 +115,7 @@ private enum AtlasIndex {
                             .frame(minHeight:44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(code.isEmpty ? "全部" : code+" "+(AtlasIndex.labels[code] ?? ""))
+                    .accessibilityLabel(label+" "+(AtlasIndex.labels[code] ?? ""))
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }.padding(.horizontal,16)
@@ -123,7 +129,7 @@ private enum AtlasIndex {
                 search.padding(.top,6)
                 filters.padding(.vertical,4)
                 HStack {
-                    Text(choose == nil ? "轻点公式复制 LaTeX" : "轻点公式替换当前识别结果")
+                    Text(inserting ? "选公式，再点纸面放置" : choose == nil ? "轻点公式复制 LaTeX" : "轻点公式替换当前公式")
                     Spacer()
                     Text("\(list.count) 项").monospacedDigit()
                 }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal,18).padding(.bottom,11)
@@ -137,15 +143,17 @@ private enum AtlasIndex {
                         actions: {
                             Button("查看全部") { unit = ""; query = ""; focused = false }
                         }
-                    } else if fallback {
-                        fallbackList(list)
                     } else {
-                        AtlasView(rows:list,replacing:choose != nil,action:use,failed:{fallback = true})
+                        ScrollView {
+                            LazyVGrid(columns:[GridItem(.adaptive(minimum:239,maximum:396),spacing:12)],spacing:12) {
+                                ForEach(list){entry in card(entry)}
+                            }.padding(16)
+                        }.scrollDismissesKeyboard(.immediately).id(unit)
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
             .background(.white)
-            .navigationTitle(choose == nil ? "Edexcel 物理公式" : "选择正确的公式")
+            .navigationTitle(inserting ? "插入公式" : choose == nil ? "Edexcel 物理公式" : "选择公式")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
@@ -171,133 +179,152 @@ private enum AtlasIndex {
         }
     }
 
+    static func remember(_ key:String) {
+        let store=UserDefaults.standard
+        let previous=store.stringArray(forKey:"recentEquations") ?? []
+        let next=Array(([key]+previous.filter{$0 != key}).prefix(12))
+        store.set(next,forKey:"recentEquations")
+    }
     private func use(_ entry: EquationEntry) {
-        focused = false
+        focused=false
         if let choose {
             choose(entry)
             dismiss()
+        } else {copy(entry)}
+    }
+    private func copy(_ entry:EquationEntry) {
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier:entry.tex]],options:[.localOnly:true])
+        withAnimation {copied=entry.zh}
+        UIAccessibility.post(notification:.announcement,argument:"公式已复制")
+    }
+    @ViewBuilder private func preview(_ entry:EquationEntry)->some View {
+        if FormulaArt.available(entry.id,tone:InkSwatch.writing[0].id) {
+            let crop=InsertLibrary.source(entry.id,tone:InkSwatch.writing[0].id)?.crop ?? .zero
+            PlatePreview(key:entry.id,tone:InkSwatch.writing[0].id)
+                .frame(width:min(194,crop.width*0.73),height:min(80,crop.height*0.73))
+                .frame(maxWidth:.infinity).frame(height:82)
         } else {
-            UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier:entry.tex]],
-                                           options:[.localOnly:true])
-            withAnimation { copied = entry.zh }
-            UIAccessibility.post(notification:.announcement,argument:"公式已复制")
+            Text(entry.tex).font(.caption.monospaced()).foregroundStyle(Color.ink)
+                .frame(maxWidth:.infinity,minHeight:82,alignment:.leading)
         }
     }
-
-    // A WebKit process termination must not block correcting a handwritten line.
-    private func fallbackList(_ rows: [EquationEntry]) -> some View {
-        List {
-            Text("公式预览暂不可用，下面显示 LaTeX。").font(.footnote).foregroundStyle(.secondary)
-            ForEach(rows) { entry in
-                Button { use(entry) } label: {
-                    VStack(alignment:.leading,spacing:6) {
-                        Text(entry.unit+"  ·  "+entry.zh).font(.headline).foregroundStyle(Color.ink)
-                        Text(entry.en).font(.footnote).foregroundStyle(.secondary)
-                        Text(entry.tex).font(.body.monospaced())
-                    }
-                }
+    private func actions(_ entry:EquationEntry)->some View {
+        HStack(spacing:0) {
+            Button {use(entry)} label:{
+                HStack(spacing:6) {
+                    Text(AtlasIndex.shortLabels[entry.unit] ?? entry.unit)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer()
+                    Label(inserting ? "插入" : choose == nil ? "复制" : "替换",
+                          systemImage:inserting ? "plus" : choose == nil ? "doc.on.doc":"arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(Color.pine)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if choose != nil {
+                Button {copy(entry)} label:{
+                    Image(systemName:"doc.on.doc").font(.subheadline).frame(width:44,height:44)
+                }.accessibilityLabel("复制"+entry.zh+"的 LaTeX")
             }
-        }
+        }.padding(.leading,14).padding(.trailing,choose == nil ? 14:2)
+    }
+    private func card(_ entry:EquationEntry)->some View {
+        VStack(spacing:0) {
+            Button {use(entry)} label:{
+                VStack(alignment:.leading,spacing:4) {
+                    Text(entry.zh).font(.subheadline.weight(.semibold)).foregroundStyle(Color.ink)
+                        .lineLimit(2).fixedSize(horizontal:false,vertical:true)
+                    Text(entry.en).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    preview(entry)
+                }.padding(.horizontal,14).padding(.top,14).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel(entry.zh+"，"+entry.en+"，"+entry.tex)
+                .accessibilityHint(inserting ? "点两下放置公式":"点两下选择")
+            actions(entry)
+        }.background(.white,in:RoundedRectangle(cornerRadius:15))
+            .overlay(RoundedRectangle(cornerRadius:15).strokeBorder(Color.ink.opacity(0.085),lineWidth:0.75))
     }
 }
 
-/// A single local WebKit process lays out the complete filtered collection.
-/// Neither user queries nor drawing data cross this interface.
-@MainActor private struct AtlasView: UIViewRepresentable {
-    let rows: [EquationEntry]
-    let replacing: Bool
-    let action: (EquationEntry) -> Void
-    let failed: () -> Void
-    static let directory = Assets.root.appendingPathComponent("Web",isDirectory:true)
-    static let page = directory.appendingPathComponent("atlas.html")
+private struct PlatePreview:UIViewRepresentable {
+    let key:String
+    let tone:String
+    func makeUIView(context:Context)->FormulaImage {FormulaImage(frame:.zero)}
+    func updateUIView(_ view:FormulaImage,context:Context){view.configure(key,tone)}
+}
 
-    func makeCoordinator() -> Bridge { Bridge() }
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.userContentController.add(context.coordinator,name:"equationTap")
-        let view = WKWebView(frame:.zero,configuration:config)
-        view.navigationDelegate = context.coordinator
-        view.isOpaque = false
-        view.backgroundColor = .clear
-        view.overrideUserInterfaceStyle = .light
-        view.scrollView.backgroundColor = .clear
-        view.scrollView.contentInsetAdjustmentBehavior = .never
-        view.scrollView.keyboardDismissMode = .onDrag
-        view.allowsLinkPreview = false
-        view.loadFileURL(Self.page,allowingReadAccessTo:Self.directory)
-        return view
+struct FormulaInspector:View {
+    @ObservedObject var paper:Paper
+    let original:PlacedFormula
+    @State private var draft:PlacedFormula
+    @State private var changing=false
+    @State private var message:String?
+    @State private var copied=false
+    @Environment(\.dismiss) private var dismiss
+    init(paper:Paper,mark:PlacedFormula){
+        self.paper=paper;original=mark;_draft=State(initialValue:mark)
     }
-
-    func updateUIView(_ web: WKWebView, context: Context) {
-        context.coordinator.update(self,web:web)
+    private func perform(_ edit:()throws->Void){
+        do {
+            guard paper.formulas.contains(original) else {dismiss();return}
+            try edit()
+            dismiss()
+        } catch {message=error.localizedDescription}
     }
-    static func dismantleUIView(_ web: WKWebView, coordinator: Bridge) {
-        coordinator.current = nil
-        web.configuration.userContentController.removeScriptMessageHandler(forName:"equationTap")
-        web.navigationDelegate = nil
-        web.stopLoading()
+    private func resize(_ scale:CGFloat) {
+        do {draft=try draft.scaled(scale,in:paper.size);message=nil}
+        catch {message=error.localizedDescription}
     }
-
-    @MainActor final class Bridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        var current: AtlasView?
-        private var ready = false
-        private var ticket = 0
-
-        func update(_ next: AtlasView, web: WKWebView) {
-            let changed = current?.rows.map(\.id) != next.rows.map(\.id) || current?.replacing != next.replacing
-            current = next
-            if changed && ready { paint(web) }
-        }
-        private func valid(_ url: URL?) -> Bool {
-            guard let url, url.isFileURL else { return false }
-            return url.standardizedFileURL.path == AtlasView.page.standardizedFileURL.path
-        }
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            let local = valid(navigationAction.request.url) && navigationAction.targetFrame?.isMainFrame == true
-            decisionHandler(local ? .allow : .cancel)
-        }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard valid(webView.url) else { current?.failed(); return }
-            ready = true
-            paint(webView)
-        }
-        private func paint(_ web: WKWebView) {
-            guard let current else { return }
-            ticket += 1
-            let token = ticket
-            let encoded = current.rows.map { row in
-                ["id":row.id,"zh":row.zh,"en":row.en,"tex":row.tex,"unit":row.unit,
-                 "topic":row.topic,"label":AtlasIndex.labels[row.unit] ?? row.unit]
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing:16) {
+                    PlatePreview(key:draft.key,tone:draft.tone)
+                        .frame(height:min(158,max(44,draft.frame.height))).frame(maxWidth:draft.frame.width)
+                        .accessibilityLabel(draft.tex)
+                    HStack(spacing:10) {
+                        Button {resize(1/1.18)} label:{Image(systemName:"minus").frame(width:44,height:44)}.accessibilityLabel("缩小公式")
+                        Text("\(Int((draft.frame.width/original.frame.width*100).rounded()))%")
+                            .font(.body.monospacedDigit()).frame(minWidth:64)
+                        Button {resize(1.18)} label:{Image(systemName:"plus").frame(width:44,height:44)}.accessibilityLabel("放大公式")
+                    }
+                    HStack(spacing:2) {
+                        ForEach(InkSwatch.writing){tone in
+                            Button {draft.tone=tone.id} label:{
+                                Circle().fill(Color(uiColor:tone.color)).frame(width:28,height:28)
+                                    .overlay {if tone.id==draft.tone {Image(systemName:"checkmark").font(.caption.bold()).foregroundStyle(.white)}}
+                                    .frame(width:44,height:44)
+                            }.accessibilityLabel(tone.name).accessibilityAddTraits(tone.id==draft.tone ? .isSelected:[])
+                        }
+                    }
+                    if let message {Text(message).font(.footnote).foregroundStyle(.red)}
+                    LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:8) {
+                        Button {perform{paper.beginPlacement(.equation(draft))}} label:{
+                            Label("移动",systemImage:"arrow.up.and.down.and.arrow.left.and.right").frame(maxWidth:.infinity,minHeight:36)
+                        }
+                        Button {changing=true} label:{Label("更换公式",systemImage:"function").frame(maxWidth:.infinity,minHeight:36)}
+                        Button {
+                            UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier:draft.tex]],options:[.localOnly:true])
+                            copied=true
+                        } label:{Label(copied ? "已复制":"复制 LaTeX",systemImage:copied ? "checkmark":"doc.on.doc").frame(maxWidth:.infinity,minHeight:36)}
+                        Button(role:.destructive) {perform{try paper.deleteFormula(original)}} label:{
+                            Label("删除",systemImage:"trash").frame(maxWidth:.infinity,minHeight:36)
+                        }.tint(.red)
+                    }.buttonStyle(.bordered)
+                }.padding(.horizontal,22).padding(.vertical,16).frame(maxWidth:480)
             }
-            let replacing = current.replacing
-            Task { @MainActor [weak self, weak web] in
-                guard let web, self?.ticket == token else { return }
-                do {
-                    _ = try await web.callAsyncJavaScript("paintAtlas(rows, replacing, token); return true;",
-                        arguments:["rows":encoded,"replacing":replacing,"token":token],
-                        in:nil,contentWorld:.page)
-                } catch {
-                    if let self, token == self.ticket { self.current?.failed() }
+            .navigationTitle(draft.title).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}
+                ToolbarItem(placement:.topBarTrailing){Button("完成"){perform{try paper.saveFormula(draft)}}.fontWeight(.semibold)}
+            }
+            .sheet(isPresented:$changing) {
+                FormulaBrowser(items:InsertLibrary.entries){entry in
+                    do {
+                        draft=try PlacedFormula(entry,tone:draft.tone,step:paper.gridStep,limit:paper.size,replacing:draft)
+                        copied=false;message=nil
+                    } catch {message=error.localizedDescription}
                 }
             }
-        }
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let current, message.name == "equationTap", message.frameInfo.isMainFrame,
-                  valid(message.webView?.url), let body = message.body as? [String:Any],
-                  let token = body["token"] as? Int, ticket == token,
-                  let id = body["id"] as? String,
-                  let row = current.rows.first(where:{$0.id == id}) else { return }
-            current.action(row)
-        }
-        func webView(_ webView: WKWebView,didFail navigation: WKNavigation!,withError error: Error) {
-            current?.failed()
-        }
-        func webView(_ webView: WKWebView,didFailProvisionalNavigation navigation: WKNavigation!,withError error: Error) {
-            current?.failed()
-        }
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { current?.failed() }
+        }.tint(.pine)
     }
 }

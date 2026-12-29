@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Runs only local Catalyst executables in independent, disposable homes.
-# Usage: tools/response-bench.zsh [--baseline ipad-b6|ipad-b5] [--target both|working] [--rounds 20]
+# Usage: tools/response-bench.zsh [--baseline ipad-b9|ipad-b6|ipad-b5] [--target both|working] [--rounds 20]
 # --target working also compares against the last compatible local baseline.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,8 +10,8 @@ import argparse, hashlib, json, math, os, plistlib, re, shutil, statistics, subp
 from pathlib import Path
 
 parser=argparse.ArgumentParser()
-parser.add_argument('--baseline',choices=('ipad-b6','ipad-b5'))
-parser.add_argument('--target',choices=('both','ipad-b6','ipad-b5','working'),default='both')
+parser.add_argument('--baseline',choices=('ipad-b9','ipad-b6','ipad-b5'))
+parser.add_argument('--target',choices=('both','ipad-b9','ipad-b6','ipad-b5','working'),default='both')
 parser.add_argument('--rounds',type=int,default=20)
 args=parser.parse_args()
 if not 1<=args.rounds<=100:parser.error('choose 1 to 100 rounds')
@@ -32,7 +32,7 @@ pause='try await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))'
 # Each clock pair surrounds the real function. Nested spans overlap. A bypassed
 # function has zero calls and is never credited with an infinite speedup.
 timers={
- 'Paper.swift':{'snapshot':'func snapshot','show':'func show','masks':'func updateMasks',
+ 'Paper.swift':{'snapshot':'func snapshot','show':'func show(','masks':'func updateMasks',
                 'pencilRaster':'func inkImage(','overlayImage':'func image(',
                 'updateTiles':'func refreshTiles(','patchInk':'func patchSnapshot('},
  'BoardSession.swift':{'present':'func present'},

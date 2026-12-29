@@ -109,6 +109,108 @@ final class ProbePreferences {
             }
         }
     }
+    @MainActor static func loopControls(_ reader:GridReader,_ paper:Paper)throws {
+        let at=CellAddress(row:7,col:4)
+        let guide=FormulaBand(start:.init(row:4,col:4),kind:.compoundFraction,count:2)
+        let original=FractionPencil.sample().strokes
+        var loop=original[8]
+        loop.transform=CGAffineTransform(translationX:156,y:156)
+        let geometry=CellGrid(size:paper.size,step:52,bands:[guide])
+        func pen(_ path:[(Int,Int)])->PKStroke {
+            let points=path.enumerated().map { (i,p) in
+                PKStrokePoint(location:CGPoint(x:p.0+208,y:p.1+364),timeOffset:Double(i)/120,
+                              size:CGSize(width:2,height:2),opacity:1,force:1,azimuth:0,altitude:1.2)
+            }
+            return PKStroke(ink:PKInk(.pen,color:.black),path:PKStrokePath(controlPoints:points,creationDate:Date()))
+        }
+        func verify(_ name:String,_ strokes:[PKStroke],expected:Bool=false)throws {
+            var grid=geometry
+            grid.checkFractionPaths(PKDrawing(strokes:strokes))
+            let expectedCells:Set<CellAddress> = expected ? [at]:[]
+            guard grid.lengthLoops==expectedCells else {throw InkError.problem("Wrong loop: "+name)}
+            print("PASS trajectory",name)
+        }
+        try verify("translated L index",[loop],expected:true)
+        try verify("open C",[pen([(46,34),(42,33),(37,34),(36,38),(36,43),(39,46),(43,47),(46,46)])])
+        try verify("round O",[pen([(40,33),(46,35),(48,40),(46,45),(41,47),(36,45),(34,40),(35,35),(40,33)])])
+        try verify("figure eight",[pen([(41,33),(37,36),(41,40),(46,44),(41,47),(36,44),(41,40),(45,36),(41,33)])])
+        try verify("theta bar",[loop,pen([(36,40),(39,40),(42,40),(44,40),(46,40)])])
+        try verify("Q tail",[pen([(41,33),(46,37),(46,44),(41,47),(36,44),(36,37),(41,33),(42,42),(47,48)])])
+        try verify("single dot",[pen([(40,42),(41,42),(41,43),(40,43),(40,42)])])
+        var moved=loop
+        moved.transform=moved.transform.translatedBy(x:-52,y:0)
+        try verify("outside the template",[moved])
+        moved=loop
+        moved.transform=moved.transform.translatedBy(x:0,y:-26)
+        try verify("upper index",[moved])
+        var marker=loop;marker.ink=PKInk(.marker,color:.yellow)
+        try verify("marker",[marker])
+        let clipped=PKStroke(ink:loop.ink,path:loop.path,transform:loop.transform,
+                             mask:UIBezierPath(rect:CGRect(x:87,y:242,width:7,height:14)))
+        try verify("masked index",[clipped])
+        var grid=geometry
+        paper.canvas.drawing=PKDrawing(strokes:[loop])
+        let image=try paper.snapshot()
+        grid.checkFractionPaths(paper.handwriting)
+        let lock=CellMark(at:at,slot:.base)
+        func read(_ g:CellGrid,_ assist:Bool)throws->[String] {
+            try reader.parse(image,grid:g,mode:.physics,locked:[lock],assist:assist).rows.joined().map(\.value)
+        }
+        let unknown=try read(grid,true)
+        grid.fixedFractionLengths=[at]
+        let disabled=try read(grid,false)
+        let enabled=try read(grid,true)
+        guard unknown==["O"],disabled==unknown,enabled==["0"] else {
+            throw InkError.problem("A known L and assistance are both required at the formerly ambiguous site")
+        }
+        print("PASS known L, unknown owner and assistance-off controls",unknown,disabled,enabled)
+    }
+    @MainActor static func lengths(_ reader:GridReader,_ paper:Paper)throws {
+        try loopControls(reader,paper)
+        let source=FractionPencil.sample().strokes
+        let grid=CellGrid(size:paper.size,step:52)
+        var misses=0,count=0
+        for phase in 0..<4 {
+            var strokes=[PKStroke](),bands=[FormulaBand](),cells=[CellAddress]()
+            for row in stride(from:phase+3,to:grid.rows,by:4) {
+                for col in 0..<grid.cols {
+                    let at=CellAddress(row:row,col:col)
+                    cells.append(at)
+                    bands.append(.init(start:.init(row:row-3,col:col),kind:.compoundFraction,count:1))
+                    for index in [7,8] {
+                        var next=source[index]
+                        next.transform=CGAffineTransform(translationX:CGFloat(col-1)*52,y:CGFloat(row-4)*52)
+                        strokes.append(next)
+                    }
+                }
+            }
+            var placement=CellGrid(size:paper.size,step:52,bands:bands)
+            paper.canvas.drawing=PKDrawing(strokes:strokes)
+            placement.checkFractionPaths(paper.handwriting)
+            guard placement.lengthLoops==Set(cells) else {throw InkError.problem("Missing fresh loop trajectory")}
+            let ink=try paper.snapshot()
+            let together=try reader.parse(ink,grid:placement,mode:.auto,locked:[],assist:true)
+            let pairs=Dictionary(grouping:together.rows.joined(),by:{$0.cell!.at})
+            let locked=Set(cells.map{CellMark(at:$0,slot:.base)})
+            placement.fixedFractionLengths=Set(cells)
+            paper.canvas.drawing=PKDrawing(strokes:strokes.enumerated().compactMap{$0.offset%2==1 ? $0.element:nil})
+            placement.checkFractionPaths(paper.handwriting)
+            guard placement.lengthLoops==Set(cells) else {throw InkError.problem("Missing delayed loop trajectory")}
+            let late=try reader.parse(paper.snapshot(),grid:placement,mode:.auto,locked:locked,assist:true)
+            let sub=Dictionary(grouping:late.rows.joined(),by:{$0.cell!.at})
+            for at in cells {
+                let a=pairs[at] ?? [],b=sub[at] ?? []
+                count+=1
+                if a.map(\.value) != ["L","0"] || a.compactMap({$0.cell?.slot}) != [.base,.lower] ||
+                        b.map(\.value) != ["0"] || b.first?.cell?.slot != .lower {
+                    print("L0 MISS",at.row,at.col,a.map(\.value),b.map(\.value))
+                    misses+=1
+                }
+            }
+            print("lengths",count,"miss",misses);fflush(stdout)
+        }
+        guard count==(grid.rows-3)*grid.cols,misses==0 else {throw InkError.problem("Length index moved or changed")}
+    }
     @MainActor static func main() async throws {
         guard let home=ProcessInfo.processInfo.environment["INDEX_HOME"],try Assets.userFolder().path==home+"/PhysicsInk" else {
             throw InkError.problem("Storage isolation failed")
@@ -117,6 +219,7 @@ final class ProbePreferences {
         let grid=CellGrid(size:paper.size,step:52)
         let words=try LineReader(Assets.root),math=try FormulaReader(Assets.root)
         let reader=GridReader(words:words,math:math,library:EquationIndex(EquationBook(assets:Assets.root)))
+        if CommandLine.arguments.contains("--lengths") {try lengths(reader,paper);return}
         var seed:UInt32=3000
         var glyph=PenFixture.gridSample().strokes
         func stroke(_ index:Int,_ at:CellAddress)->PKStroke {

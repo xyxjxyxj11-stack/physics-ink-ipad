@@ -60,6 +60,33 @@ struct RoundTool:View {
 }
 enum ImportWhat {case font,pdf,archive}
 
+/// Keep the top-level menu short on a full term of past papers. Small
+/// documents still take one tap, with the PDF's own numbering preserved.
+private struct PageJumpLinks:View {
+    let count:Int
+    var exam:[Int:Int]?=nil
+    let go:(Int)->Void
+    private func links(_ range:Range<Int>,_ keys:[Int]?)->some View {
+        ForEach(range,id:\.self) { i in
+            let page=keys?[i] ?? i+1
+            Button("第 \(page) 页"){go(exam?[page] ?? i)}
+        }
+    }
+    var body:some View {
+        let keys=exam?.keys.sorted()
+        let total=keys?.count ?? count
+        if total<=40 {links(0..<total,keys)}
+        else {
+            ForEach(Array(stride(from:0,to:total,by:25)),id:\.self) { start in
+                let end=min(total,start+25)
+                let first=keys?[start] ?? start+1
+                let last=keys?[end-1] ?? end
+                Menu("第 \(first)–\(last) 页") {links(start..<end,keys)}
+            }
+        }
+    }
+}
+
 struct BoardHome:View {
     @ObservedObject var model:BoardSession
     @ObservedObject var paper:Paper
@@ -77,6 +104,7 @@ struct BoardHome:View {
     @State private var goodnotes=false
     @State private var demo=false
     @State private var importing=false
+    @State private var selection:InputReview?
     @State private var fontRightsConfirmed=false
     @State private var kind=ImportWhat.pdf
     @State private var share:ExportFile?
@@ -95,7 +123,7 @@ struct BoardHome:View {
         ZStack {
             Color.mist
             PaperView(paper:paper)
-            if !paper.hasInk && !paper.isPDF && paper.count==1 && paper.bands.isEmpty && paper.placement==nil {
+            if !paper.hasInk && !paper.isPDF && paper.count==1 && paper.bands.isEmpty && paper.formulas.isEmpty && paper.placement==nil {
                 VStack(spacing:12) {
                     Image(systemName:"pencil.and.scribble").font(.system(size:31,weight:.light))
                     Text(model.pencilOnly ? "用 Apple Pencil 直接写":"用手指或 Apple Pencil 直接写").font(.headline.weight(.medium))
@@ -115,7 +143,10 @@ struct BoardHome:View {
             Button("取消"){paper.cancelPlacement()}.frame(minWidth:44,minHeight:44)
             switch placement {
             case .add(let value):
-                Text(width>590 ? "点空白起点，向右放置 \(value.roles.count) 格\(value.kind.title)" : "点起点 · \(value.roles.count) 格")
+                Text(width>590 ? "点左上角放置\(value.kind.title) · \(value.dimensions)" : "点起点 · \(value.dimensions)")
+                    .font(.footnote.weight(.medium)).lineLimit(1).foregroundStyle(Color.pine)
+            case .equation(let mark):
+                Text(width>590 ? "点空白处放置「\(mark.title)」"+(paper.pencilOnly ? "，用手指点公式可编辑":"，在「更多 › 本页公式」编辑") : "点空白处放置公式")
                     .font(.footnote.weight(.medium)).lineLimit(1).foregroundStyle(Color.pine)
             case .remove:
                 Text(width>590 ? "点要移除的空公式格，撤销可恢复":"点空公式格").font(.footnote).lineLimit(1)
@@ -192,8 +223,18 @@ struct BoardHome:View {
                         if proxy.size.width<=394 {
                             Button("方格与识别",systemImage:"square.grid.3x3"){smallGrid=true}
                         }
-                        Button("爱德思物理公式库",systemImage:"function"){formulas=true}
-                        Button("导入 PDF 题纸",systemImage:"doc.badge.plus"){pick(.pdf)}
+                        Button("插入物理公式",systemImage:"function"){formulas=true}
+                        if !paper.formulas.isEmpty {
+                            Menu("本页公式",systemImage:"list.bullet.rectangle") {
+                                ForEach(Array(paper.formulas.enumerated()),id:\.element.id) { index,mark in
+                                    Button("\(index + 1)  \(mark.title)") {
+                                        paper.cancelPlacement()
+                                        paper.formulaSelection=mark
+                                    }
+                                }
+                            }
+                        }
+                        Button("导入 PDF 试卷（可多选）",systemImage:"doc.badge.plus"){pick(.pdf)}.disabled(model.pending)
                         Button("新建空白页",systemImage:"plus"){paper.addPage()}
                         Button("添加一页试写",systemImage:"square.and.pencil"){
                             do {try paper.addPracticePage()}
@@ -269,13 +310,34 @@ struct BoardHome:View {
                     }
                     Button {paper.go(paper.index-1)}label:{Image(systemName:"chevron.left").frame(width:36,height:42)}.disabled(paper.index<=0).accessibilityLabel("上一页")
                     Menu {
-                        ForEach(0..<paper.count,id:\.self){i in Button("第 \(i+1) 页"){paper.go(i)}}
+                        if !paper.exams.isEmpty {
+                            Section("切换试卷") {
+                                ForEach(paper.exams) { exam in
+                                    Button {
+                                        paper.go(exam.start)
+                                    } label: {
+                                        let title="\(exam.title) · \(exam.length) 页"
+                                        if exam.id==paper.document?.id {Label(title,systemImage:"checkmark")}
+                                        else {Text(title)}
+                                    }
+                                }
+                            }
+                            if let current=paper.document {
+                                Menu("本卷页码") {
+                                    PageJumpLinks(count:current.rows.count,exam:current.rows,go:paper.go)
+                                }
+                            }
+                            Menu("全部页码") {pageLinks}
+                        } else {pageLinks}
                     }label:{Text("\(paper.index+1) / \(paper.count)").font(.subheadline.monospacedDigit()).fixedSize().frame(minHeight:42)}
                     Button {paper.go(paper.index+1)}label:{Image(systemName:"chevron.right").frame(width:36,height:42)}.disabled(paper.index+1>=paper.count).accessibilityLabel("下一页")
                     Button {paper.addPage()}label:{Image(systemName:"plus").font(.headline).frame(width:40,height:42)}.accessibilityLabel("新建空白页")
                 }.padding(.horizontal,regular ? 20:8).frame(height:46)
             }.background(.white)
         }
+    }
+    private var pageLinks:some View {
+        PageJumpLinks(count:paper.count,go:paper.go)
     }
     var body:some View {
         board
@@ -292,17 +354,31 @@ struct BoardHome:View {
                 }
             }
         }
-        .onAppear{updates.activate(true);model.connect()}
+        .onAppear{
+            paper.onInsertedFormula=FormulaBrowser.remember
+            updates.activate(true)
+            model.connect()
+        }
         .onChange(of:paper.document?.id){_,_ in model.documentTab = .thumbnails}
         .onChange(of:phase){_,next in
             if next != .active {model.inactive()}
             let idle = next == .background && archiveWork==nil && model.quickEdit==nil && detailed==nil && !typefaces &&
-                !review && !goodnotes && !importing && !choosingPDFPages && share==nil && paper.safeForUpdate()
+                !review && !goodnotes && !importing && selection==nil && paper.formulaSelection==nil && !formulas && !choosingPDFPages && share==nil && paper.safeForUpdate()
             updates.activate(!idle)
         }
         .sheet(isPresented:$support){SupportPanel(updates:updates)}
         .sheet(isPresented:$smallGrid){GridOptions(model:model,paper:paper)}
-        .sheet(isPresented:$formulas){FormulaBrowser(items:EquationBook.shared.entries)}
+        .sheet(isPresented:$formulas) {
+            FormulaBrowser(items:InsertLibrary.entries,inserting:true) {entry in
+                model.select(.writing)
+                do {try paper.prepareFormula(entry)}
+                catch {model.errorMessage=error.localizedDescription}
+            }
+        }
+        .sheet(item:$paper.formulaSelection) { mark in
+            FormulaInspector(paper:paper,mark:mark)
+                .presentationDetents([.height(500),.large])
+        }
         .sheet(isPresented:$prefs) { Preferences(model:model){ confirmed in
             if confirmed {fontRightsConfirmed=true;pick(.font)}
         } }
@@ -321,7 +397,14 @@ struct BoardHome:View {
         }
         .sheet(item:$share) {ShareItem(file:$0)}
         .fullScreenCover(isPresented:$goodnotes) { Sidecar(position:position,demo:demo,assist:model.assist) }
-        .fileImporter(isPresented:$importing,allowedContentTypes:importTypes,onCompletion:handleImport)
+        .sheet(item:$selection) { staged in
+            ImportPanel(input:staged,existingPages:paper.count,existingBytes:paper.totalPDFBytes) { batch in
+                if batch.kind == .font {try await model.importFonts(batch)}
+                else {try saveExams(batch)}
+            }
+        }
+        .fileImporter(isPresented:$importing,allowedContentTypes:importTypes,allowsMultipleSelection:kind != .archive,
+                      onCompletion:handleImport,onCancellation:{fontRightsConfirmed=false})
         .alert("物理板书",isPresented:Binding(get:{model.errorMessage != nil},set:{if !$0 {model.errorMessage=nil}})){
             Button("知道了",role:.cancel){}
         }message:{Text(model.errorMessage ?? "")}
@@ -333,13 +416,35 @@ struct BoardHome:View {
         case .font:return [.font,UTType(filenameExtension:"ttf") ?? .font,UTType(filenameExtension:"otf") ?? .font]
         }
     }
-    private func handleImport(_ result:Result<URL,Error>){
+    @MainActor private func saveExams(_ batch:InputReview)throws {
+        let count = try paper.appendExams(batch)
+        model.status="已添加 \(batch.accepted.count) 份试卷，共 \(count) 页"
+    }
+    @MainActor private func stageSelection(_ urls:[URL],kind:LocalInput,authorized:Bool){
+        guard archiveWork==nil else {return}
+        let known=kind == .pdf ? paper.knownPDFs:Set(model.renderer.myFaces.map(\.id))
+        archiveText="正在读取文件"
+        archiveWork=Task { @MainActor in
+            defer {archiveWork=nil}
+            do {
+                let batch=try await InputReview.prepare(urls,kind:kind,known:known,authorized:authorized){ n,total in
+                    await MainActor.run { archiveText="正在读取 \(n) / \(total)" }
+                }
+                try Task.checkCancellation()
+                if batch.canSkipReview {try saveExams(batch)}
+                else {selection=batch}
+            } catch is CancellationError {model.status="已取消，原笔记已保留"}
+            catch {model.errorMessage=error.localizedDescription}
+        }
+    }
+    private func handleImport(_ result:Result<[URL],Error>){
         defer {fontRightsConfirmed=false}
         do {
-            let url=try result.get()
+            let urls=try result.get()
+            guard let url=urls.first else {return}
             switch kind {
-            case .pdf:model.acceptPDF(url)
-            case .font:model.importFont(url,rightsConfirmed:fontRightsConfirmed)
+            case .pdf:stageSelection(urls,kind:.pdf,authorized:false)
+            case .font:stageSelection(urls,kind:.font,authorized:fontRightsConfirmed)
             case .archive:archive(url)
             }
         } catch {

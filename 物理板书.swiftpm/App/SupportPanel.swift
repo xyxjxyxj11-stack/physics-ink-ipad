@@ -181,13 +181,16 @@ private struct WritingGuide:View {
                 Text("写 ν、ρ、ω 时可在「方格」里勾选「优先识别希腊字母」。写完后关闭。手指点排好的字可核对或替换。")
             }
             Section("写公式和英文"){
-                Text("在「x² 模板」里，分数上写分子、下写分母。求和上写上限、下写下限。导数上写函数、下写自变量。")
+                Text("点「更多 → 插入物理公式」，选好后点题纸空白处。用手指点公式可移动、缩放或更换。允许手指书写时，用「更多 → 本页公式」编辑。")
+                Text("点「x² 模板 → 分数」手写。两行分式上写分子、下写分母。杨氏模量选「复合」，四行依次写 F、A、ΔL、L₀。每个字母一格，末行 0 写在 L 右下角。")
+                Text("求和上写上限、下写下限。导数上写函数、下写自变量。")
                 Text("写核素时左上写质量数，左下写原子序数。反应条件写在箭头的上半格。")
                 Text("想连起来写英文，在「书写与字体 → 英文」选「自然词距」。空一格分词，空两格分栏。用手指点字母校对，套索或橡皮会在需要时显示原笔迹。")
             }
             Section("上课时"){
                 Text("记号笔可以在字上标重点。去掉最后一笔时，对应符号才会消失。选择「原笔迹」可对照还没擦掉的笔画。")
                 Text("在题纸或无格页上，点「x² 模板」放置局部公式格。旁边的推导照常自由写，格线可在方格设置里隐藏。")
+                Text("从「更多 → 导入 PDF 试卷」一次选择多份，在导入前勾选、排序。点底部页码按卷名切换。重复试卷可以再勾选一份重做。")
                 Text("点「PDF 浏览」搜索章节和正文。无文字层的扫描页可按需在本机识别。导出可选当前页、指定页或整份。")
             }
         }.navigationTitle("书写提示")
@@ -217,7 +220,14 @@ private struct LicensesView:View {
         List {
             Text("公式参考 Pearson Edexcel IAL Physics 2018 Issue 3 和 WPH15/01 公式表。题名及检索词独立整理。其他课程与课堂延伸另列。本应用与考试局无隶属关系。")
             Text("文字识别采用 PP-OCRv6，公式识别采用 PP-FormulaNet Plus-S，均以 Core ML 运行。KaTeX 排版程序使用 MIT 许可。")
-            Text("4 款中文字体、12 款英文字体和 KaTeX 数学字体均随附 SIL 开放字体许可 1.1。个人导入的字体与原始 PDF 中的字体适用各自许可。分享前请确认使用范围。")
+            Text("志莽行、龙藏体、马善政楷书、流江毛笔草体、12 款英文和 KaTeX 数学字体随附 SIL 开放字体许可 1.1。个人字体和原 PDF 内字体适用各自许可。")
+            Text("灵飞清楷、宣和瘦金和东坡行书使用作者原版文件，汉字按文鼎公众授权，西文源自 DejaVu Serif，适用 Bitstream Vera 与公有领域声明。可依所附许可复制、修改和再分发，字体不提供担保。导出时不嵌入这些字库。")
+            DisclosureGroup("取得原版字体") {
+                Link("灵飞清楷",destination:URL(string:"https://github.com/gradetwo/lingfei/blob/13cf70776f943e89b60128e9e84eb0d28422a80d/fonts/woff2/LingfeiQingkai-Regular.woff2")!)
+                Link("宣和瘦金",destination:URL(string:"https://github.com/gradetwo/shoujin/blob/e45e7db697791dfa6bec240eea33d0193905580a/fonts/woff2/XuanheShoujin-Text.woff2")!)
+                Link("东坡行书",destination:URL(string:"https://github.com/gradetwo/sushi/blob/795a6e66f9317797747d463e086a69d83f02cdb4/fonts/woff2/DongpoXingshu-Regular.woff2")!)
+            }
+            Text("字体文件沿用其原许可，应用条款不额外限制许可赋予的权利。")
             ForEach(notices,id:\.self){ item in
                 NavigationLink {
                     ScrollView {

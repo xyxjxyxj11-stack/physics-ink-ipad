@@ -219,7 +219,6 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         for id in names+[NoteFace.standard.id,"Caveat-Regular","CormorantGaramond-LightItalic"] {
             if list.count<3,let option=NoteFace.all.first(where:{$0.id==id}),!list.contains(option) {list.append(option)}
         }
-        for option in list {option.register()}
         recentEnglish=list
         store.set(list.map(\.id).joined(separator:"|"),forKey:"recentFaces")
     }
@@ -262,6 +261,10 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     private var editsDirty=false, editsProtected=false
     private var fixed=LockedInk()
     private var printed:RenderResult?
+    // Only the immediately preceding, already verified layout on this sheet.
+    // Deleting a newly added script or undoing an edit often returns exactly
+    // to it. Never infer an identity from similar-looking strokes or text.
+    private var priorPrint:(rows:[[Fragment]],bands:[FormulaBand],size:CGSize,output:RenderResult)?
     private var generation=0
     private var lastWriting:PKDrawing?
     private var printedBands=[FormulaBand]()
@@ -288,13 +291,12 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         pencilOnly=defaults.bool(forKey:"pencilOnly")
         paper.pencilOnly=pencilOnly
         englishFace=NoteFace.named(defaults.string(forKey:"englishNoteFace"))
-        englishFace.register()
         renderer.english=englishFace
         naturalEnglish=defaults.bool(forKey:"naturalEnglish")
         renderer.naturalEnglish=naturalEnglish
         if let saved=defaults.string(forKey:"hanNoteFace") {
             renderer.selectChinese(saved=="personal" && renderer.hasPersonalFont ? nil:HanFace.named(saved) ?? .standard)
-        }
+        } else if renderer.hasPersonalFont {renderer.selectChinese(nil)}
         noteRecent(englishFace)
         fontLabel=renderer.fontLabel
     }
@@ -332,7 +334,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             self.fixed.move(strokes,by:delta,grid:self.paper.recognitionGrid)
             self.justMoved=true
             self.lastWriting=nil
-            self.printed=nil
+            self.printed=nil;self.priorPrint=nil
             self.paper.show(nil,raw:self.showingOriginal)
         }
         paper.onChange={ [weak self] in
@@ -364,7 +366,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     }
     private func resetPage(){
         inputModes.removeAll(keepingCapacity:true)
-        page=InkPage(rows:[]);printed=nil
+        page=InkPage(rows:[]);printed=nil;priorPrint=nil
         paper.show(nil,raw:showingOriginal)
     }
     private func storageNotice(_ message: String) {
@@ -454,12 +456,17 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                     var grid=paper.recognitionGrid
                     grid.mixedScripts=scriptsAtPenLift
                     let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
-                    if assist && formulaEnabled {
+                    if assist && (formulaEnabled || !paper.bands.isEmpty) {
+                        if grid.hasStack {grid.checkFractionPaths(paper.handwriting)}
                         for binding in fixed.current {
                             let f=binding.fragment
-                            guard f.kind == .formula,f.latex=="v",f.role==nil || f.role == .math,
+                            guard f.kind == .formula,f.role==nil || f.role == .math,
                                   let mark=f.cell,mark.slot == .base else {continue}
-                            grid.fixedVelocityBases.insert(mark.at)
+                            if f.latex=="v",formulaEnabled || f.role == .math {
+                                grid.fixedVelocityBases.insert(mark.at)
+                            } else if f.latex=="L",grid.inStack(mark.at) {
+                                grid.fixedFractionLengths.insert(mark.at)
+                            }
                         }
                     }
                     if paper.usesGrid {
@@ -502,13 +509,20 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         }
         let result:RenderResult?
         let input=paper.handwriting
-        if next.parts.contains(where:{$0.kind != .ink}) {
+        if let priorPrint,priorPrint.size==paper.size,priorPrint.bands==paper.bands,
+           priorPrint.rows==next.rows {
+            result=priorPrint.output
+        } else if next.rows.contains(where:{$0.contains(where:{$0.kind != .ink})}) {
             result=try await renderer.render(next,size:paper.size,bands:paper.bands)
         } else {result=nil}
         try Task.checkCancellation()
         guard ticket==generation else {return}
         guard input == paper.handwriting else {throw CancellationError()}
         lastWriting=input
+        if let printed,printed.failed.isEmpty,printed.pdf.count<=1_048_576,
+           printedBands==paper.bands, !renderer.usingPersonal, result != nil {
+            priorPrint=(page.rows,printedBands,paper.size,printed)
+        } else {priorPrint=nil}
         printedBands=paper.bands
         printed=result;page=result.map{next.markingFailures($0)} ?? next
         paper.show(result,raw:showingOriginal)
@@ -569,7 +583,6 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     }
     func chooseEnglish(_ choice:NoteFace) {
         guard choice != englishFace, NoteFace.all.contains(choice) else {return}
-        choice.register()
         englishFace=choice
         noteRecent(choice)
         UserDefaults.standard.set(choice.id,forKey:"englishNoteFace")
@@ -584,6 +597,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         refreshLayout()
     }
     private func refreshLayout() {
+        priorPrint=nil
         paper.invalidatePrintCache()
         guard paper.hasInk else {
             if !completedCheck {interrupt();runCheck()}
@@ -593,7 +607,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         // Redraw the retained fragments in place. Pending ink is handled by
         // the normal path, which only reads the still-unlocked strokes.
         printed=nil
-        if pending || page.parts.isEmpty {changed(immediate:true);return}
+        if pending || page.parts.isEmpty || lastWriting != paper.handwriting {changed(immediate:true);return}
         interrupt()
         let ticket=generation,source=page
         checking=true;status="更新字形与排版"
@@ -605,36 +619,40 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             }
         }
     }
-    func importFont(_ file:URL,rightsConfirmed:Bool) {
-        guard rightsConfirmed else {errorMessage="请先确认字体授权。";return}
-        Task {
-            do {
-                let access=file.startAccessingSecurityScopedResource()
-                defer {if access {file.stopAccessingSecurityScopedResource()}}
-                let size=try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
-                guard size<36_000_000 else {throw InkError.problem("请选择小于 36 MB 的字体文件。")}
-                let data=try Data(contentsOf:file)
-                try await renderer.useFont(data,rightsConfirmed: rightsConfirmed)
-                UserDefaults.standard.set("personal",forKey:"hanNoteFace")
+    func importFonts(_ batch:InputReview) async throws {
+        try await renderer.installFonts(batch)
+        setPersonalFace()
+    }
+    func usePersonalFace(_ face:UserFace) {
+        guard !(renderer.usingPersonal && face==renderer.activeFace) else {return}
+        do {
+            try renderer.selectUserFace(face)
+            setPersonalFace()
+        } catch {errorMessage=error.localizedDescription}
+    }
+    private func setPersonalFace(){
+        UserDefaults.standard.set("personal",forKey:"hanNoteFace")
+        fontLabel=renderer.fontLabel
+        refreshLayout()
+    }
+    func removePersonalFont(_ face:UserFace) {
+        do {
+            let refresh=renderer.usingPersonal && face==renderer.activeFace
+            try renderer.removePersonalFont(face)
+            if refresh {
+                UserDefaults.standard.set(HanFace.standard.id,forKey:"hanNoteFace")
                 fontLabel=renderer.fontLabel
                 refreshLayout()
-            } catch {errorMessage=error.localizedDescription}
-        }
-    }
-    func removePersonalFont() {
-        do {
-            try renderer.removePersonalFont()
-            UserDefaults.standard.set(HanFace.standard.id,forKey:"hanNoteFace")
-            fontLabel=renderer.fontLabel
-            refreshLayout()
+            } else {objectWillChange.send()}
         } catch {errorMessage=error.localizedDescription}
     }
     func acceptPDF(_ url:URL){
         do {try paper.importPDF(url)}
         catch {errorMessage=error.localizedDescription}
     }
-    func inactive(){paper.save()}
+    func inactive(){priorPrint=nil;paper.save()}
     func memoryPressure(){
+        priorPrint=nil
         preparation?.cancel();preparation=nil
         paper.releaseSnapshot()
         Task {await engine.release()}

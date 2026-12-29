@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="Physics-Notation-") as folder:
     subprocess.run(["xcrun","--sdk","macosx","swiftc","-swift-version","5","-parse-as-library",
         "-module-name","NotationProbe","-target","arm64-apple-ios18.0-macabi","-sdk",sdk,
         "-I",lib/"usr/include","-F",lib/"System/Library/Frameworks","-L",lib/"usr/lib","-o",exe,
-        *files,src/"App/PenFixture.swift","tests/greek-fixture.swift","tests/structured-notation.swift"],check=True)
+        *files,src/"App/PenFixture.swift","tests/greek-fixture.swift","tests/formula-pencil.swift","tests/structured-notation.swift"],check=True)
     env=dict(os.environ,TMPDIR=folder+"/",HOME=folder,CFFIXED_USER_HOME=folder,NOTATION_HOME=folder)
     subprocess.run([exe],env=env,timeout=90,check=True)
     if "--proof" in sys.argv:
@@ -43,4 +43,9 @@ with tempfile.TemporaryDirectory(prefix="Physics-Notation-") as folder:
         out.mkdir(exist_ok=True,parents=True)
         shutil.copyfile(tmp/"notation.pdf",pdf)
         print("PDF",pdf)
+        for name in ("fractions.pdf","handwritten-fractions.pdf"):
+            tall=out/name
+            if tall.is_symlink():raise RuntimeError("Unexpected symlink")
+            shutil.copyfile(tmp/name,tall)
+            print("PDF",tall)
 PY

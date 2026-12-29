@@ -87,7 +87,7 @@ struct RecentTypefaces:View {
                             Text(face.code).font(.caption.monospaced().bold()).foregroundStyle(Color.pine)
                             VStack(alignment:.leading,spacing:3) {
                                 Text(face.title).font(.caption).foregroundStyle(.secondary)
-                                Text("Initial velocity").font(.custom(face.id,size:25))
+                                EnglishSample(face,size:25)
                                     .lineLimit(1).minimumScaleFactor(0.68)
                             }
                             Spacer(minLength:1)
@@ -107,7 +107,6 @@ struct RecentTypefaces:View {
                 Spacer(minLength:0)
             }.padding(.horizontal,18).foregroundStyle(Color.ink)
                 .navigationTitle("最近使用").navigationBarTitleDisplayMode(.inline)
-                .onAppear{for face in model.recentEnglish {face.register()}}
         }.tint(Color.pine).presentationCompactAdaptation(.popover)
             .frame(idealWidth:360,idealHeight:634)
     }

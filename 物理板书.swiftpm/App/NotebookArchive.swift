@@ -78,6 +78,15 @@ enum NotebookArchive {
         let pdfIDs = Set(manifest.pages.compactMap(\.source))
         guard pageIDs.count == manifest.pages.count, pdfIDs.isDisjoint(with: pageIDs) else { throw invalid }
         for page in manifest.pages {
+            if let text = page.pdfTitle {
+                guard page.number == 1, text.count <= 140, text.utf8.count <= 2048,
+                      text.rangeOfCharacter(from: .controlCharacters) == nil else { throw invalid }
+            }
+            if let digest = page.pdfDigest {
+                guard page.number == 1, digest.utf8.count == 64,
+                      digest.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw invalid }
+            }
+            if let count = page.pdfBytes { guard page.number == 1, count > 0 else { throw invalid } }
             if page.source == nil {
                 guard page.number == 0 else { throw invalid }
             } else {
@@ -85,6 +94,11 @@ enum NotebookArchive {
             }
             if let grid = page.grid {
                 guard (32...96).contains(grid.step), grid.step.truncatingRemainder(dividingBy: 4) == 0 else { throw invalid }
+            }
+            if let formulas=page.formulas,!formulas.isEmpty {
+                let w:CGFloat = page.source==nil && page.portrait==true ? 834:1194
+                let h:CGFloat = page.source==nil && page.portrait != true ? 834:1194
+                guard (page.source != nil || page.portrait != nil),PlacedFormula.valid(formulas,in:.init(width:w,height:h)) else {throw invalid}
             }
             if let bands = page.bands, !bands.isEmpty {
                 // A freehand page may contain explicit local formula guides.
@@ -283,6 +297,8 @@ enum NotebookArchive {
                 guard (1...100_000).contains(box.width), (1...100_000).contains(box.height) else { throw invalid }
                 let ratio = page.rotationAngle % 180 == 0 ? box.width / box.height : box.height / box.width
                 guard (0.15...6).contains(ratio) else { throw invalid }
+                let size=CGSize(width:1194*min(1,ratio),height:1194*min(1,1/ratio))
+                guard PlacedFormula.valid(leaf.formulas ?? [],in:size) else {throw invalid}
                 if let bands=leaf.bands, !bands.isEmpty {
                     guard let grid=leaf.grid, FormulaBand.mapping(bands,cols:Int(1194 * min(1,ratio)/grid.step),
                         rows:Int(1194 * min(1,1/ratio)/grid.step)) != nil else {throw invalid}
@@ -356,6 +372,43 @@ extension Paper {
         catch { return InkError.problem("恢复未完成，原页面未变。临时文件将在下次启动时重新清理。") }
         if error is CancellationError || error is InkError { return error }
         return InkError.problem("备份无法读取或写入。请检查文件与可用空间，原页面未变。")
+    }
+    // Shares the crash-safe publication path with notebook recovery. Prepared
+    // files are private immutable copies, each with an independent PDF identity.
+    @MainActor @discardableResult func appendExams(_ input: InputReview) throws -> Int {
+        let files = input.accepted
+        guard input.kind == .pdf, !files.isEmpty, Set(files.map(\.id)).count == files.count,
+              files.allSatisfy({ $0.pages > 0 }) else { throw InkError.problem("请选择至少一份有效 PDF。") }
+        try Task.checkCancellation()
+        _ = try beginArchive()
+        defer { endArchive() }
+        let stage = try makeImportStage()
+        do {
+            var leaves = [Leaf]()
+            for file in files {
+                try Task.checkCancellation()
+                let source = input.folder.url(file.id)
+                let attrs = try FileManager.default.attributesOfItem(atPath: source.path)
+                guard attrs[.type] as? FileAttributeType == .typeRegular,
+                      (attrs[.size] as? NSNumber)?.intValue == file.bytes else {
+                    throw InkError.problem("预览文件已变化，请重新选择。原笔记未变。")
+                }
+                let id = UUID()
+                try FileManager.default.linkItem(at: source, to: stage.appendingPathComponent(id.uuidString + ".pdf"))
+                for n in 1...file.pages {
+                    leaves.append(Leaf(source: id, pdfTitle: n == 1 ? file.title : nil,
+                        pdfDigest: n == 1 ? file.digest : nil, pdfBytes: n == 1 ? file.bytes : nil,
+                        number: n, fitBackground: true, grid: GridSettings(enabled: false)))
+                }
+            }
+            try appendArchiveCopies(leaves, openFirst: true)
+            try? cleanImportStage()
+            return leaves.count
+        } catch {
+            let issue = rollbackImport(error)
+            if error is CancellationError || error is InkError { throw issue }
+            throw InkError.problem("无法保存这批试卷。请检查可用空间后重试，原笔记已保留。")
+        }
     }
     @MainActor func backup(to url: URL) throws {
         let state = try beginArchive()

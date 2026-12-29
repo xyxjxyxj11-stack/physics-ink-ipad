@@ -50,7 +50,7 @@ struct DocumentSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("PDF 浏览").font(.headline)
+                Text(document.title).font(.headline).lineLimit(1).truncationMode(.middle).accessibilityLabel("PDF 浏览，"+document.title)
                 Spacer()
                 Text("\(document.page) / \(document.rows.count)").font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)

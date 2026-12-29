@@ -85,14 +85,43 @@ const chosenChinese=new Set();
 const picker=read(pkg+'Core/NoteFaces.swift');
 const sheet=read(pkg+'Core/InkRenderer.swift');
 const codes=new Set(), titles=new Set(), families=new Set();
-let woff=0;
+let woff=0, wrapped=0;
 for (const [file,meta] of Object.entries(inventory.fonts)) {
     const data=fs.readFileSync(path.join(root,assets,file));
-    const {names,fsType,sha256}=metadata(data);
+    const lossless = file.endsWith('.woff');
+    let original = data;
+    if (lossless) {
+        wrapped++;
+        assert.equal(crypto.createHash('sha256').update(data).digest('hex'),meta.sha256,file);
+        original = require('node:child_process').execFileSync('python3', [
+            '-c','from tools.font_wrap import unpack;import sys;sys.stdout.buffer.write(unpack(sys.stdin.buffer.read()))'
+        ], {cwd:root,input:data,maxBuffer:36_000_000});
+        assert(meta.source.endsWith('/'+path.parse(file).name+'.ttf'));
+        assert(hanCSS.includes("url('"+path.basename(file)+"') format('woff')"));
+    }
+    const {names,fsType,sha256}=metadata(original);
     const id=path.parse(file).name;
     assert.deepEqual(names[6],[id],file);
+    assert.equal(sha256,lossless ? meta.sourceSHA256 : meta.sha256,file);
+    if (meta.han) {
+        assert.equal(fsType,4,file);
+        assert.equal(meta.export,'raster');
+        assert.deepEqual(meta.also,['ARPHICPL.TXT','DejaVu-LICENSE.txt']);
+        assert.deepEqual(names[6],[id]);
+        assert.match(names[13].join(' '),/Arphic Public License \(1999\).*Bitstream Vera/);
+        assert(!names[13].join(' ').match(/SIL Open Font/i));
+        assert.match(meta.source,/^https:\/\/raw\.githubusercontent\.com\/gradetwo\/(lingfei|shoujin|sushi)\/[0-9a-f]{40}\/fonts\/woff2\//);
+        assert(meta.source.endsWith('/'+id+'.woff2'));
+        assert.match(read(assets+'Licenses/'+meta.license),/Arphic Public License/i);
+        assert.match(read(assets+'Licenses/ARPHICPL.TXT'),/Automatic Receipt/);
+        assert.match(read(assets+'Licenses/DejaVu-LICENSE.txt'),/Bitstream Vera Fonts Copyright/);
+        assert(picker.includes('code:"'+meta.han+'",id:"'+id+'",title:"'+meta.title+'",hint:"'+meta.hint+'",previewOnly:true'));
+        assert(hanCSS.includes('font-family:InkChinese'+meta.han+";src:url('"+id+".woff2')"));
+        assert(!sheet.includes('"'+id+'"'));
+        chosenChinese.add(id);
+        continue;
+    }
     assert.equal(fsType,0,file);
-    assert.equal(sha256,meta.sha256,file);
     const notice=read(assets+'Licenses/'+meta.license).replaceAll('\r','');
     assert.match(notice,/SIL OPEN FONT LICENSE Version 1\.1/i,file);
     assert.match(notice,/TERMINATION/);
@@ -114,13 +143,23 @@ for (const [file,meta] of Object.entries(inventory.fonts)) {
         } else {
             assert(['ZhiMangXing-Regular','LongCang-Regular','LiuJianMaoCao-Regular','MaShanZheng-Regular'].includes(id));
             assert(picker.includes('id:"'+id+'"'));
-            assert(hanCSS.includes("url('"+id+".ttf')"));
+            assert(hanCSS.includes("url('"+path.basename(file)+"')"));
             chosenChinese.add(id);
             assert(sheet.includes('"'+id+'"'));
         }
     }
 }
-assert.equal(chosenChinese.size,4);
+assert.equal(chosenChinese.size,7);
+const samples=new Set();
+for(const code of 'ZLMCQSD') {
+    const data=fs.readFileSync(path.join(root,assets,'TypeSamples','Han-'+code+'.png'));
+    assert.equal(data.toString('ascii',1,4),'PNG');
+    assert.equal(data.readUInt32BE(16),804);
+    assert.equal(data.readUInt32BE(20),126);
+    assert(data.length<30000 && data.length>2000);
+    samples.add(crypto.createHash('sha256').update(data).digest('hex'));
+}
+assert.equal(samples.size,7);
 assert(!/(https?:|local\s*\(|@import|data:)/i.test(hanCSS));
 assert.equal(woff,20);
 assert.equal(families.size,12);
@@ -128,8 +167,16 @@ assert.equal([...codes].sort().join(''),'ABCDEFGHIJKL');
 assert.equal(titles.size,12);
 assert.equal(css.match(/@font-face/g)?.length,12);
 assert(!/(https?:|local\s*\(|@import|data:)/i.test(css));
-assert(read(assets+'Web/atlas.css').includes("url('LibreBaskerville-Italic.ttf')"));
+assert.equal(wrapped,3);
+const browser=read(pkg+'App/FormulaBrowser.swift');
+assert(!browser.includes('WKWebView') && browser.includes('FormulaImage'));
+const {plates,tones}=JSON.parse(read(assets+'FormulaPlates.json'));
+const formulas=['FormulaExtras','Edexcel'].flatMap(name=>JSON.parse(read(assets+name+'.json')));
+assert.equal(tones.length,6);
+assert.equal(plates.length,200);
+assert.deepEqual(plates.map(({id,tex})=>[id,tex]), formulas.map(({id,tex})=>[id,tex]));
+assert.equal(new Set(plates.map(p=>p.id)).size,plates.length);
 assert(!/(Baskerville-Italic\.ttc|local\s*\()/i.test(read(assets+'Web/ink.css')));
 assert(!sheet.includes('王羲之') && !sheet.includes('"Chinese.font"'));
 assert(sheet.includes('UserAuthorizedChinese-v1.font'));
-console.log('Verified 36 original SFNT names, embedding flags, OFL notices, 4 Chinese and 12 English picker styles and 12 KaTeX families.');
+console.log('Verified 39 original SFNT names, embedding flags, OFL / Arphic / Bitstream notices, 7 Chinese and 12 English picker styles and 12 KaTeX families.');

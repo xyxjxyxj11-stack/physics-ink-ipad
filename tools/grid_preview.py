@@ -29,7 +29,8 @@ science = [
 ]
 scenes=[]
 local=[('local','题纸混写','左边在局部小框里写积分和角标，右边直接在题纸上自由写。打开格线只会标出左边的模板。',32,44,692,203)]
-for name,title,caption,x,y,*size in science + labels + local:
+fractions=[('fraction','复合分式','左边从上到下写 F、A、ΔL、L₀。右边写向心力和向心加速度。0 和 2 各占自己的小框，分数线自动补齐。',32,32,352,246)]
+for name,title,caption,x,y,*size in science + labels + local + fractions:
     item = dict(title=title,caption=caption,x=x,y=y)
     if name=='local':
         item['guides']=[[52-x,52-y,208,52],[52-x,156-y,52,52]]
@@ -84,7 +85,16 @@ for filename,title,caption in [
     ('pdf-guide','题纸放格','在答题区放一个积分模板，其余区域保持无格。右边已经写好的 x² 仍在原处。'),
     ('pdf-local','题纸作答','同一页的左侧按模板识别，右侧自由书写。PDF 原题没有参与笔迹识别。'),
     ('choices-search','全文搜索','在本机查找章节与段落，点结果跳到题纸原文。没有文字层的扫描页可以按需识别。'),
-    ('choices-pdf-range','选页导出','输入 PDF 页码，可以只发相关题目。支持多个页码和连续范围，重复的页只导出一次。')
+    ('choices-pdf-range','选页导出','输入 PDF 页码，可以只发相关题目。支持多个页码和连续范围，重复的页只导出一次。'),
+    ('choices-insert','插入公式','点工具栏的函数图标。常用分式排在前面，还能按名称、单元、公式和符号查找。'),
+    ('choices-inspector','改公式','用手指点已插入的公式，可以调大小、换颜色、移动、更换或复制 LaTeX。'),
+    ('insert-paper','公式上纸','选好后点空白处放置。每条公式独立保存，手写笔迹保留在原处。'),
+    ('choices-stackedFraction','两行分式','第一行写分子，第二行写分母。v 的右上角写 2。'),
+    ('choices-compoundFraction','四行分式','在复合分式里写应力和应变。每个字母一格，末行 L 右下角写 0。'),
+    ('fraction-guides','分式格位','用浅色短线分隔小分式，正中长线分开分子和分母。'),
+    ('choices-exam-batch','批量导卷','勾选要导入的试卷，点「调整顺序」可以拖动。相同内容默认只选一份，打不开的文件会标明原因。'),
+    ('exam-loaded','导入后','导入后打开第一份试卷。点底部页码，按试卷名切换或跳到本卷指定页。'),
+    ('choices-calligraphy','七款中文','右上角的对勾表示已选字体。七款中文都可免费离线用。')
 ]:
     file=ROOT/'tmp/ui-layout'/(filename+'.png')
     png=file.read_bytes()
@@ -186,7 +196,7 @@ function choose(i){
 }
 scenes.forEach((s,i)=>{let b=document.createElement('button');b.textContent=s.title;b.onclick=()=>choose(i);nav.append(b)});
 guide.onclick=()=>{const value=document.body.classList.toggle("lines");guide.setAttribute("aria-pressed",value);guide.textContent=value?"隐藏格线":"显示格线"};
-choose(0);
+choose(12);
 const layouts=__LAYOUTS__,swap=document.querySelector("#swap"),nativeView=document.querySelector("#native"),pairs=document.querySelector("#pairs"),choices=nativeView.querySelector(".choices");
 function showSize(i){
  const current=layouts[i];

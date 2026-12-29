@@ -278,6 +278,142 @@ extension Paper {
         try paper.backup(to: copy)
         try check(try Data(contentsOf: copy) == archive, "new editable backup still identical after all exports")
         print("PASS", passed, "PDF export checks")
+        try await checkInserts(root,input:input,renderer:renderer)
+    }
+    static func checkInserts(_ root:URL,input:URL,renderer:InkRenderer) async throws {
+        var count=0
+        func check(_ ok:Bool,_ message:String)throws{
+            guard ok else {throw InkError.problem("FAIL "+message)}
+            count+=1;print("PASS",message);fflush(stdout)
+        }
+        func rejects(_ what:String,_ action:()throws -> Void)throws {
+            do {try action()}catch{try check(true,what);return}
+            throw InkError.problem("FAIL accepted "+what)
+        }
+        let fm=FileManager.default
+        let folder=root.appendingPathComponent("formulas")
+        try fm.createDirectory(at:folder,withIntermediateDirectories:false)
+        let p=Paper(testFolder:folder)
+        let t0=ProcessInfo.processInfo.systemUptime
+        let all=InsertLibrary.entries
+        try check(all.count==200 && InsertLibrary.lookup.count==200 && EquationBook.shared.entries.count==194,"200 insertions independent of OCR dictionary")
+        try check(InsertLibrary.tones==InkSwatch.writing.map(\.id),"six matching ink colours")
+        let first=all[0],center=CGPoint(x:248,y:255)
+        var recents=[String]()
+        p.onInsertedFormula={recents.append($0)}
+        try p.prepareFormula(first)
+        p.cancelPlacement()
+        try check(recents.isEmpty && p.formulas.isEmpty && !p.canUndo,"cancelled picker leaves recents and undo clean")
+        try p.prepareFormula(first)
+        try p.place(at:center)
+        let t1=ProcessInfo.processInfo.systemUptime
+        print(String(format:"PLATE cold load + first placement commit %.1f ms",(t1-t0)*1000))
+        try check(p.formulas.count==1 && p.formulas[0].tex==first.tex && !p.hasInk && !p.canRedo && p.canUndo,"placement saves true equation with its own undo")
+        try check(try p.snapshot().inkBox()==nil && p.handwriting.strokes.isEmpty,"insert never re-enters recognition")
+        let mark=p.formulas[0]
+        try check(mark.frame.midX==center.x && mark.frame.midY==center.y && p.placement==nil,"tap is the center and placement ends")
+        p.undo()
+        try check(p.formulas.isEmpty && !p.canUndo && p.canRedo,"single undo of insertion")
+        p.redo()
+        try check(p.formulas==[mark] && p.canUndo && !p.canRedo,"redo retains exact location and identity")
+        try p.prepareFormula(all[1])
+        try rejects("insertion over another equation"){try p.place(at:center)}
+        try check(p.placement != nil && p.formulas==[mark],"overlap keeps the pending choice")
+        p.cancelPlacement()
+        let at=CellAddress(row:Int(center.y/p.gridStep),col:Int(center.x/p.gridStep))
+        try rejects("template cannot cover inserted formula"){try p.insertBand(FormulaBand(start:at,kind:.compoundFraction,count:2))}
+        var changed=try mark.scaled(1.15,in:p.size)
+        changed.tone=InkSwatch.writing[1].id
+        p.beginPlacement(.equation(changed))
+        try p.place(at:CGPoint(x:280,y:218))
+        let moved=p.formulas[0]
+        try check(p.formulas.count==1 && moved.id==mark.id && moved.tone==changed.tone && moved.frame==changed.centered(at:CGPoint(x:280,y:218),in:p.size),"resize recolour and reposition are one edit")
+        try p.prepareFormula(all[2],replacing:moved)
+        let alternate=p.formulas[0]
+        try check(alternate.id==mark.id && alternate.key==all[2].id && alternate.tone==moved.tone,"swap expression retains stable identity and ink")
+        try check(recents==[first.id,all[2].id],"recent list changes only on committed insertion or replacement")
+        try p.deleteFormula(alternate)
+        try check(p.formulas.isEmpty,"delete one independent equation")
+        p.undo();p.undo()
+        try check(p.formulas==[moved],"undo deletion and replacement")
+        let t2=ProcessInfo.processInfo.systemUptime
+        let expected=[(540,216),(822,216),(280,515),(540,515),(822,515)]
+        for (i,pair) in expected.enumerated(){
+            try p.prepareFormula(all[i+1])
+            try p.place(at:CGPoint(x:pair.0,y:pair.1))
+        }
+        let t3=ProcessInfo.processInfo.systemUptime
+        print(String(format:"PLATE warm placements with storage %.1f ms average",(t3-t2)*200))
+        try check(p.formulas.count==6 && p.formulas.map(\.key)==Array(all.prefix(6)).map(\.id),"six independent placements")
+        let sample=root.appendingPathComponent("inserts.pdf")
+        try p.exportPDF().write(to:sample)
+        let raster=try PDFSample.proof(sample,1)
+        try check(try PDFSample.hasFont(sample,1) && PDFSample.colors(sample,page:1).blue>140,"vector formula layer and coloured ink exported")
+        let norm=CGAffineTransform(scaleX:1/p.size.width,y:1/p.size.height)
+        try check(p.formulas.allSatisfy{PDFSample.pixels(raster,in:$0.frame.applying(norm))>85},"every placed equation in intended PDF region")
+        let formulas=p.formulas
+        p.go(0)
+        let cold=Paper(testFolder:folder)
+        try check(cold.formulas==formulas && !cold.hasInk && cold.count==1,"placements persist with no drawing file")
+        try check(try !fm.fileExists(atPath:cold.drawingURL(cold.book.pages.first!).path),"no synthetic PencilKit file")
+        let archive=root.appendingPathComponent("formula-backup.physicsink")
+        try cold.backup(to:archive)
+        let restored=root.appendingPathComponent("recovered")
+        try fm.createDirectory(at:restored,withIntermediateDirectories:false)
+        let q=Paper(testFolder:restored)
+        _=try q.restore(from:archive)
+        q.go(1)
+        try check(q.formulas==formulas && q.count==2,"editable backup restores exact stamps on separate page")
+        var invalid=mark
+        invalid.frame.origin.x = -.infinity
+        try check(!PlacedFormula.valid([invalid],in:p.size) && !PlacedFormula.valid([mark,mark],in:p.size),"invalid rectangle or duplicate identities rejected")
+        invalid=mark;invalid.tone="not-a-swatch"
+        try check(!PlacedFormula.valid([invalid],in:p.size),"only bundled colours restored")
+        var corrupt=try JSONSerialization.jsonObject(with:JSONEncoder().encode(mark)) as! [String:Any]
+        corrupt["tex"]="x=0"
+        let altered=try JSONDecoder().decode(PlacedFormula.self,from:JSONSerialization.data(withJSONObject:corrupt))
+        try check(!PlacedFormula.valid([altered],in:p.size),"incoming formula cannot substitute different TeX under same key")
+        try q.importPDF(input)
+        guard let doc=q.document else {throw InkError.problem("Missing paper")}
+        let point=CGPoint(x:277,y:314)
+        try q.prepareFormula(all[0]);try q.place(at:point)
+        let old=q.formulas[0]
+        q.jump(in:doc.id,page:2,area:nil)
+        try q.prepareFormula(all[3]);try q.place(at:point)
+        let current=q.formulas[0]
+        let live=q.index
+        for raw in [true,false] {
+            let result=try await q.exportPDFPages(in:doc.id,pages:[1,2],raw:raw,render:renderer.renderExistingPDFInk,progress:{_,_ in})
+            if !raw {try fm.copyItem(at:result.url,to:root.appendingPathComponent("two-pages.pdf"))}
+            for (n,f) in [old,current].enumerated() {
+                let s=try PDFSample.proof(result.url,n+1)
+                let t=CGAffineTransform(scaleX:1/(n==0 ? 895.5:1194),y:1/(n==0 ? 1194:895.5))
+                try check(try PDFSample.hasFont(result.url,n+1) && PDFSample.pixels(s,in:f.frame.applying(t))>100,
+                          "PDF-only mark retained on page \(n+1), raw \(raw)")
+            }
+        }
+        try check(q.index==live && q.formulas==[current] && q.canUndo,"range export keeps live formula and undo stack")
+        q.undo()
+        try check(q.formulas.isEmpty,"undo after export")
+        let (drawing,_)=PDFSample.ink(q.size)
+        q.canvas.drawing=drawing;q.canvasViewDrawingDidChange(q.canvas)
+        try q.prepareFormula(all[4])
+        let overlap=CGPoint(x:PDFSample.origin.midX*q.size.width,y:PDFSample.origin.midY*q.size.height)
+        try rejects("insertion over live handwriting"){try q.place(at:overlap)}
+        q.cancelPlacement()
+        let before=q.canvas.drawing
+        try q.prepareFormula(all[1]);try q.place(at:CGPoint(x:0.65*q.size.width,y:0.4*q.size.height))
+        try check(q.canvas.drawing==before,"mixed insertion leaves real strokes untouched")
+        let start=ProcessInfo.processInfo.systemUptime
+        var visible=0
+        for entry in all {
+            for color in InsertLibrary.tones {
+                if FormulaArt.available(entry.id,tone:color) {visible+=1}
+            }
+        }
+        try check(visible==1200,"all local formula pages bound to correct identifiers")
+        print(String(format:"1200 page checks %.1f ms",(ProcessInfo.processInfo.systemUptime-start)*1000))
+        print("PASS",count,"direct insertion checks")
     }
 }
 
@@ -289,6 +425,9 @@ extension Paper {
                 throw InkError.problem("Test isolation failed")
             }
             try await Paper.checkExport(root)
+            if ProcessInfo.processInfo.environment["TEST_EXAM_PAIR"]=="1" {
+                try await Paper.makeExercisePair(in:root)
+            }
         } catch { print("FAIL", error.localizedDescription); exit(1) }
     }
 }

@@ -1,11 +1,11 @@
 import Foundation
 
-/// One local, horizontal run of writing guides. It carries geometry, never
+/// A local rectangle of writing guides. It carries geometry, never
 /// generated text. Blank cells do not participate in transcription or export.
 struct FormulaBand: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable, CaseIterable {
         case math, integral, integralSign, differential, partial, chemistry, reaction, isotope, decay
-        case fraction, radical, vector, overline, derivative, secondDerivative
+        case fraction, stackedFraction, compoundFraction, radical, vector, overline, derivative, secondDerivative
         case summation, limit, dot, doubleDot, condition
     }
     enum Variable: String, Codable, Sendable, CaseIterable {
@@ -38,11 +38,24 @@ struct FormulaBand: Codable, Equatable, Sendable {
         let moved = Self(start: point, kind: kind, count: count, variable: variable)
         return isRetainedSign ? moved.retainingSign() : moved
     }
+    var rows: Int {
+        switch kind {
+        case .stackedFraction:return 2
+        case .compoundFraction:return 4
+        default:return 1
+        }
+    }
+    var dimensions: String {
+        rows == 1 ? "\(roles.count) 格":"\(roles.count) 列 × \(rows) 行"
+    }
+    // Zero, one or three horizontal guides. Heights are specified in grid units.
+    var separators: [Int] { rows>1 ? Array(1..<rows) : [] }
+    func inset(at row:Int)->CGFloat {rows == 4 && row != 2 ? 0.23:0.035}
     var roles: [FormulaRole] {
         // JSON is also an import surface. Bound counts before allocating.
         guard (1...37).contains(count) else { return [] }
         switch kind {
-        case .math: return Array(repeating: .math, count: count)
+        case .math, .stackedFraction, .compoundFraction: return Array(repeating: .math, count: count)
         case .integral: return [.integral] + Array(repeating: .math, count: count) + [.differential, variable.role]
         case .integralSign: return [.integral]
         case .differential: return [.differential, variable.role]
@@ -69,7 +82,8 @@ struct FormulaBand: Codable, Equatable, Sendable {
         }
     }
     func contains(_ a: CellAddress) -> Bool {
-        a.row == start.row && a.col >= start.col && start.col >= 0 && a.col - start.col < roles.count
+        start.row >= 0 && a.row >= start.row && a.row - start.row < rows &&
+            start.col >= 0 && a.col >= start.col && a.col - start.col < roles.count
     }
 
     /// Valid for the actual leaf size, or the largest possible page when an
@@ -81,10 +95,12 @@ struct FormulaBand: Codable, Equatable, Sendable {
             let a = band.start, roles = band.roles
             guard (band.retained != true || band.kind == .integralSign),
                   !roles.isEmpty, (0..<rows).contains(a.row), (0..<cols).contains(a.col),
-                  roles.count <= cols - a.col else { return nil }
-            for (n, role) in roles.enumerated() {
-                let cell = CellAddress(row: a.row, col: a.col + n)
-                guard map.updateValue(role, forKey: cell) == nil else { return nil }
+                  roles.count <= cols - a.col, band.rows <= rows - a.row else { return nil }
+            for offset in 0..<band.rows {
+                for (n, role) in roles.enumerated() {
+                    let cell = CellAddress(row:a.row + offset, col:a.col + n)
+                    guard map.updateValue(role, forKey: cell) == nil else {return nil}
+                }
             }
         }
         return map

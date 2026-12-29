@@ -111,7 +111,7 @@ struct RecognitionStrip: View {
             }.accessibilityLabel("公式、化学和核衰变模板")
                 .popover(isPresented:$choosing,arrowEdge:.top) {
                     FormulaOptions(paper:paper,model:model,kind:$template,variable:$variable,lengths:$lengths)
-                        .frame(idealWidth:386,idealHeight:600).presentationCompactAdaptation(.popover)
+                        .frame(idealWidth:386,idealHeight:template == .compoundFraction || template == .stackedFraction ? 668:600).presentationCompactAdaptation(.popover)
                 }
             Button {settings=true} label:{
                 HStack(spacing:5) {

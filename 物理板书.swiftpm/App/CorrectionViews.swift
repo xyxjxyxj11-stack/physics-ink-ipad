@@ -4,7 +4,6 @@ struct Preferences:View {
     @ObservedObject var model:BoardSession
     var importFont:(Bool)->Void
     @State private var confirmRights=false
-    @State private var confirmRemove=false
     @State private var confirmClear=false
     @Environment(\.dismiss) private var dismiss
     var body:some View {
@@ -41,7 +40,7 @@ struct Preferences:View {
                         }
                     }
                     LabeledContent("物理公式",value:"KaTeX 数学字体")
-                    Button("导入已授权的中文字体",systemImage:"textformat"){confirmRights=true}
+                    Button("导入已授权的中文字体（可多选）",systemImage:"textformat"){confirmRights=true}
                         .alert("确认字体使用范围",isPresented:$confirmRights){
                             Button("我有授权，选择文件"){
                                 dismiss()
@@ -49,17 +48,10 @@ struct Preferences:View {
                             }
                             Button("取消",role:.cancel){}
                         } message:{
-                            Text("请确认许可覆盖在本应用中加载字体、排版和导出文档。用于授课、公开分享或商业用途时，也需有相应授权。仅安装或购买字体并不能说明获准全部用途。")
+                            Text("请确认每款字体的许可覆盖在本应用中加载字体、排版和导出文档。用于授课、公开分享或商业用途时，也需有相应授权。仅安装或购买字体并不能说明获准全部用途。")
                         }
-                    if model.renderer.hasPersonalFont {
-                        Button("移除个人字体并恢复志莽行"){confirmRemove=true}
-                            .alert("移除应用中的字体副本？",isPresented:$confirmRemove){
-                                Button("恢复志莽行",role:.destructive){model.removePersonalFont()}
-                                Button("取消",role:.cancel){}
-                            } message:{Text("保留你选取的原文件和所有笔迹。排版将使用默认行书。")}
-                    }
                 } header:{Text("免费默认字体")}
-                footer:{Text("4 款中文和 12 款英文字体均可免费离线使用。个人字体文件不会进入笔记备份，导出时会把使用个人字体的排版层转为图像。")}
+                footer:{Text("\(HanFace.all.count) 款中文和 \(NoteFace.all.count) 款英文字体可免费离线使用。个人字体不进备份。使用灵飞、瘦金、东坡或个人字体的排版层导出为图像。")}
                 Section {
                     Toggle("从我的改字中学习",isOn:$model.learnLocally)
                     Button("清除字形记录（\(model.learnedCount)）",role:.destructive){confirmClear=true}
@@ -75,7 +67,7 @@ struct Preferences:View {
                     Text("用套索圈选原笔迹并拖动，点“完成”回到排版。")
                     Text("记号笔只作标注。书写和记号笔的颜色分别保存。")
                     Text("用 Apple Pencil 写完后，手指点一下排版结果就能改字、改角标或保留原笔迹。开启手指书写时，从顶部“校对”进入。")
-                    Text("在“更多”中导入 PDF 题纸。书写时只识别新写的笔迹，题目和原图保持原样。选“原笔迹”可以随时对照。")
+                    Text("从「更多」可一次导入多份 PDF 试卷。只识别新增的手写，原题保持原样。选“原笔迹”可以随时对照。")
                     Text("本机自动保存原笔迹。需要在 Goodnotes 查看时，点分享导出当前页的 PDF。")
                     Text("识别模型和排版字体随应用提供，笔记不会被上传。请定期导出重要笔记，卸载会删除本地数据。")
                 }.font(.subheadline).foregroundStyle(.secondary)
@@ -97,7 +89,7 @@ struct ReviewList:View {
             }.navigationTitle("校对本页").navigationBarTitleDisplayMode(.inline)
                 .toolbar{
                     ToolbarItem(placement:.cancellationAction){Button("完成"){dismiss()}}
-                    ToolbarItem(placement:.primaryAction){Button("复制文字与 LaTeX"){UIPasteboard.general.string=model.page.plain}.disabled(model.page.plain.isEmpty)}
+                    ToolbarItem(placement:.primaryAction){Button("复制文字与 LaTeX"){UIPasteboard.general.string=model.page.plain(bands:model.paper.bands)}.disabled(model.page.plain.isEmpty)}
                 }
         }
     }
