@@ -1204,6 +1204,22 @@ struct PaperDocument: Sendable, Equatable {
         } catch { report(error) }
     }
     func importPDF(_ url: URL) throws {
+        try appendPDF(url, guides: nil)
+    }
+
+    func addPracticePage() throws {
+        // The template and the single-page PDF are added in one transaction.
+        // Ordinary PDF imports never infer a template from the file name.
+        try appendPDF(Assets.root.appendingPathComponent("Practice.pdf"), guides: [
+            .init(start: .init(row: 4, col: 2), kind: .math),
+            .init(start: .init(row: 4, col: 13), kind: .integral),
+            .init(start: .init(row: 8, col: 2), kind: .fraction, count: 3),
+            .init(start: .init(row: 8, col: 13), kind: .chemistry, count: 2),
+            .init(start: .init(row: 12, col: 2), kind: .decay)
+        ])
+    }
+
+    private func appendPDF(_ url: URL, guides: [FormulaBand]?) throws {
         guard !inStroke else { throw InkError.problem("请先完成这一笔。") }
         try flush()
         let scoped = url.startAccessingSecurityScopedResource()
@@ -1211,12 +1227,13 @@ struct PaperDocument: Sendable, Equatable {
         guard let doc = CGPDFDocument(url as CFURL), doc.isUnlocked, doc.numberOfPages > 0 else {
             throw InkError.problem("请选择可打开的无密码 PDF。")
         }
+        if guides != nil && doc.numberOfPages != 1 { throw InkError.problem("试写页不完整，未添加。") }
         let id = UUID(), start = book.pages.count
         let copied = try sourceURL(id)
         do { try fileManager.copyItem(at: url, to: copied) }
         catch { throw LocalPaperStorage.error(error, saving: true) }
         book.pages.append(contentsOf: (1...doc.numberOfPages).map {
-            Leaf(source: id, number: $0, fitBackground: true, grid: GridSettings(enabled: false))
+            Leaf(source: id, number: $0, fitBackground: true, grid: GridSettings(enabled: false), bands: guides)
         })
         do { try activate(start, publish: true, appended: true) }
         catch {

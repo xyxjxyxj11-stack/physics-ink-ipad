@@ -11,6 +11,10 @@
 - [PP-FormulaNet_plus-S Core ML](https://huggingface.co/bitsbyteslab/PP-FormulaNet_plus-S-CoreML) 和 [PP-OCRv6 small Core ML](https://huggingface.co/QuincySx/pp-ocrv6-small-coreml) 的原项目为 [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)。随附 Apache 2.0 许可及文本模型声明，见 [Text](物理板书.swiftpm/Assets/Text)。版本和校验规则见 [模型准备脚本](tools/model_assets.py)。
 - [KaTeX](https://github.com/KaTeX/KaTeX) 0.19.4 用于本地排版。[程序的 MIT 许可](物理板书.swiftpm/Assets/Licenses/KaTeX-LICENSE.txt)与[数学字体的 SIL OFL 1.1 声明](物理板书.swiftpm/Assets/Licenses/KaTeX-Fonts-OFL.txt)分别保留。20 个原始 WOFF2 来自同一版本的 npm 发布包。按 12 个字体家族保留文件内部的原始版权、保留名称及许可声明。
 
+## 一页试写
+
+[空白题纸](物理板书.swiftpm/Assets/Practice.pdf)由本项目的 [生成脚本](tools/practice.py) 绘制，示例是独立编写的常见记号练习。PDF 只嵌入志莽行、马善政楷书、IBM Plex Mono、Atkinson Hyperlegible、Libre Baskerville 正体和斜体的字形子集。五组手写框由应用绘制，题纸不包含用户手稿。
+
 ## 字体与输出
 
 应用附带的字体采用 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/)。允许随软件分发，需保留字体版权及许可，字体本身不可作为单独商品出售。文档内使用和软件捆绑的具体范围参见 [OFL 官方问答](https://openfontlicense.org/ofl-faq/)。这项许可适用于字体文件，应用代码和识别模型另按各自许可处理。

@@ -195,6 +195,10 @@ struct BoardHome:View {
                         Button("爱德思物理公式库",systemImage:"function"){formulas=true}
                         Button("导入 PDF 题纸",systemImage:"doc.badge.plus"){pick(.pdf)}
                         Button("新建空白页",systemImage:"plus"){paper.addPage()}
+                        Button("添加一页试写",systemImage:"square.and.pencil"){
+                            do {try paper.addPracticePage()}
+                            catch {model.errorMessage=error.localizedDescription}
+                        }.disabled(model.pending)
                         Button(paper.document == nil ? "导出本页 PDF" : "导出 PDF",systemImage:"square.and.arrow.up"){export()}.disabled(model.pending)
                         if proxy.size.width<=463 {
                             Button(model.showingOriginal ? "显示排版":"显示原笔迹",systemImage:"textformat"){

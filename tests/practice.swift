@@ -25,8 +25,9 @@ import PencilKit
             .init(start:.init(row:12,col:2),kind:.decay)
         ]
         try await wait(session)
-        try paper.importPDF(source);try await wait(session)
-        for guide in guides {try paper.insertBand(guide)}
+        let bundled=Assets.root.appendingPathComponent("Practice.pdf")
+        try check(FileManager.default.contentsEqual(atPath:source.path,andPath:bundled.path),"bundled practice PDF matches original handout")
+        try paper.addPracticePage()
         try await wait(session)
         let state=try paper.archiveState()
         let page=state.pages[state.selected]
@@ -97,6 +98,15 @@ import PencilKit
         reopened.connect();try await wait(reopened)
         try check(reopened.page.plain==sheet.plain && reopened.page.parts.map(\.id)==sheet.parts.map(\.id) &&
                   reopened.paper.bands==guides && reopened.paper.isPDF,"reopening the completed practice page preserves the original answers")
+        let filled=reopened.paper.pageID
+        try reopened.paper.addPracticePage();try await wait(reopened)
+        try check(reopened.paper.count==4 && reopened.paper.pageID != filled && reopened.paper.bands==guides &&
+                  !reopened.paper.hasInk && reopened.page.empty,"another practice sheet is always blank")
+        try reopened.paper.importPDF(bundled);try await wait(reopened)
+        try check(reopened.paper.count==5 && reopened.paper.bands.isEmpty,"ordinary import of the same PDF receives no implicit template")
+        reopened.paper.go(2);try await wait(reopened)
+        try check(reopened.paper.pageID==filled && reopened.page.parts.map(\.id)==sheet.parts.map(\.id),
+                  "the pen strokes and typesetting of the completed exercise are preserved")
         reopened.interrupt()
     }
 }

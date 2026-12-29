@@ -6,6 +6,8 @@
 
 **1.0（9）** 直接打开 iPad 上的「物理板书」。点顶部九宫格，展开「中文、英文、公式、∫」一排开关。再次点按收起。日常书写、阅读和反馈都不需要打开 Xcode。
 
+**第一次试写**　点右上角「更多 → 添加一页试写」。新页带五组小格和一处自由书写区，可以分三次写 v、右下角的 0 和右上角的 2。原笔记会保留。
+
 [一页试写的空白页](docs/practice-blank.png) · [排版效果](docs/practice.png) · [局部积分格](docs/pdf-local.png) · [搜索讲义](docs/search.png)
 
 ## 一页内混写
@@ -49,7 +51,7 @@
 5. 复现离线对照时依次运行 `zsh tools/board-grid-probe.zsh --regular --proof`、`zsh tools/science-board-probe.zsh --proof`、`zsh tools/science-board-probe.zsh --lasso --proof`、`zsh tools/science-board-probe.zsh --local --proof`、`python3 tests/ui-layout.py` 和 `python3 tools/grid_preview.py`。打开 `output/物理板书原位排版预览.html` 可切换 12 对 PDF 实测图和 33 张 Mac Catalyst 界面截图。预览页不接收手写输入。`node tests/preview.cjs` 可离线验证预览页。
 6. 运行 `zsh tests/ial-print.zsh --extra`，可在本机把 100 行 IAL 参考式及 30 条自定义变式转为四种字号的图像，分别开关公式辅助，复核排版输出。测试使用已有的 Node、Playwright 和 Chrome 或 Chromium，浏览器在离线模式下运行。可以通过 `CHROME_BIN` 指定浏览器路径。
 7. `python3 tools/check_fonts.py` 和 `node tests/font-audit.cjs` 核对字体和声明。运行 `zsh tools/science-board-probe.zsh --fonts`，再使用带有 ReportLab 的 Python 运行 `tools/specimen.py`，可从原生 PDF 导出两页字样。需要 Poppler。
-8. 用带有 ReportLab 的 Python 运行 `tools/practice.py`，再执行 `zsh tools/science-board-probe.zsh --practice`。生成的 `tmp/practice/practice.physicsink` 仅含原创空白练习页、五段局部模板，无用户笔记。把文件保存到 iPad，在「更多 → 备份与恢复 → 从备份添加副本」里选它。用 `python3 tests/ui-layout.py --practice` 核对练习页放格与填写效果。
+8. 用带有 ReportLab 的 Python 运行 `tools/practice.py`，再执行 `zsh tools/science-board-probe.zsh --practice`。核对内置 [Practice.pdf](物理板书.swiftpm/Assets/Practice.pdf)、五组格位和追加后的旧页。另生成 `tmp/practice/practice.physicsink` 供手动导入，无用户笔记。把文件保存到 iPad，在「更多 → 备份与恢复 → 从备份添加副本」里选它。用 `python3 tests/ui-layout.py --practice` 核对练习页放格与填写效果。
 9. 在带有旧版本标签的 Git 工作树运行 `python3 tests/upgrade.py`，从第 6 版生成合成笔记，验证原位升级、跨版本备份和二次冷启动。
 
 上课前请试写并核对易混符号，自动识别可能出错。请保留重要页面备份。卸载会删除应用本地数据。
