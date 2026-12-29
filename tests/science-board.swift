@@ -754,6 +754,14 @@ private extension Gray {
                "only the approved app copy removed")
         let final=try await renderer.render(sample,size:size)
         expect(!final.personalTypeface && final.failed.isEmpty,"restored bundled fonts after removal")
+        // Reload the same page without waiting for unrelated UI work.
+        for index in 1...3 {
+            try await renderer.useFont(chinese,rightsConfirmed:true)
+            try renderer.removePersonalFont()
+            let fresh=try await renderer.render(sample,size:size)
+            expect(!fresh.personalTypeface && fresh.failed.isEmpty && fresh.items==sample.parts,
+                   "same-turn font reset "+String(index))
+        }
         paper.show(nil,raw:false)
         session.cellMode = .english
         let original=ink.drawing{$0.row==5 && $0.label=="H"}

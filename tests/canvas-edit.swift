@@ -193,7 +193,9 @@ extension Paper {
         try await write(canvas.drawing.strokes+[yellow])
         try check(scroll.markerImage.image != nil && scroll.sketchImage.image != nil && unchanged(locked),
                   "marker and sketch both remain visible through a glyph mask")
-        let archive=FileManager.default.temporaryDirectory.appendingPathComponent("roundtrip.physicsink")
+        // Catalyst's temporaryDirectory may ignore TMPDIR. Use the test host's
+        // verified disposable home, never a global or user document folder.
+        let archive=try Assets.userFolder().deletingLastPathComponent().appendingPathComponent("roundtrip.physicsink")
         try backup(to:archive)
         let base=count
         let imported=try restore(from:archive)

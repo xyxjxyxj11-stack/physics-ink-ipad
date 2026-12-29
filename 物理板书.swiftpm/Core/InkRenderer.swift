@@ -38,6 +38,9 @@ struct RenderResult {
     private var loadedFont=""
     private var stamp=0
     private var failedLoad:String?
+    // A new file navigation can start while the previous document still
+    // reports readyState == complete, particularly after removing a font.
+    private var pendingNavigation:WKNavigation?
     private(set) var fontLabel="志莽行"
     private var dataFont:Data?
     var hasPersonalFont:Bool {dataFont != nil}
@@ -66,10 +69,17 @@ struct RenderResult {
         restoreApprovedFont()
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
-        initialized=false;scriptsReady=false;loadedFont=""
+        initialized=false;scriptsReady=false;loadedFont="";pendingNavigation=nil;failedLoad="本地排版进程已中断，请重试。"
     }
-    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error){failedLoad=error.localizedDescription}
-    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){failedLoad=error.localizedDescription}
+    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+        if let navigation,navigation === pendingNavigation {pendingNavigation=nil}
+    }
+    func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
+        if let navigation,navigation === pendingNavigation {pendingNavigation=nil;failedLoad=error.localizedDescription}
+    }
+    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
+        if let navigation,navigation === pendingNavigation {pendingNavigation=nil;failedLoad=error.localizedDescription}
+    }
     private func restoreApprovedFont(){
         #if os(iOS)
         // Never auto-select an installed font or reactivate a pre-consent
@@ -149,11 +159,16 @@ struct RenderResult {
             guard FileManager.default.fileExists(atPath:root.appendingPathComponent("index.html").path)
             else {throw InkError.problem("未找到离线排版资源，请使用完整安装包。")}
             initialized=true;scriptsReady=false;failedLoad=nil;loadedFont=""
-            web.loadFileURL(root.appendingPathComponent("index.html"),allowingReadAccessTo:root)
+            pendingNavigation=web.loadFileURL(root.appendingPathComponent("index.html"),allowingReadAccessTo:root)
+            if pendingNavigation==nil {initialized=false;throw InkError.problem("本地排版页无法打开。")}
         }
-        for _ in 0..<220 {
+        for _ in 0..<600 {
             try Task.checkCancellation()
             if let failedLoad {initialized=false;throw InkError.problem(failedLoad)}
+            if pendingNavigation != nil {
+                try await Task.sleep(nanoseconds:12_000_000)
+                continue
+            }
             let ready=(try? await web.evaluateJavaScript("document.readyState === 'complete' && typeof layoutInk === 'function' && typeof katex === 'object'")) as? Bool
             if ready==true { scriptsReady=true; return }
             try await Task.sleep(nanoseconds:35_000_000)

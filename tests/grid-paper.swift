@@ -52,7 +52,7 @@ extension Paper {
         try check(layer.lineWidth == 0.55 && (layer.strokeColor?.alpha ?? 0) == 0.17 &&
                   !guides.isUserInteractionEnabled, "faint 0.55 pt noninteractive guides")
         let stack = scroll.surface.subviews
-        try check(stack == [scroll.background, guides, scroll.highlight, scroll.typeset, paper.canvas], "isolated layer order")
+        try check(stack == [scroll.background, guides, scroll.highlight, scroll.typeset, scroll.sketch, paper.canvas], "isolated layer order")
         let format = UIGraphicsImageRendererFormat()
         format.opaque = true
         format.scale = 2
