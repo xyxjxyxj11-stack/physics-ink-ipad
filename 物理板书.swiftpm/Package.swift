@@ -17,6 +17,6 @@ let package = Package(
         )
     ],
     targets:[.executableTarget(name:"InkPad",path:".",resources:[
-        .copy("Assets")
+        .copy("Assets"),.copy("App/PrivacyInfo.xcprivacy")
     ])]
 )

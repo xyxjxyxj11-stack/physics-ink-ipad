@@ -63,7 +63,7 @@ struct GridButton:View {
     }
 }
 
-private struct GridOptions:View {
+struct GridOptions:View {
     @ObservedObject var model:BoardSession
     @ObservedObject var paper:Paper
     @Environment(\.dismiss) private var dismiss

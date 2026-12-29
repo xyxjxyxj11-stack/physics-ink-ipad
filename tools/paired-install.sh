@@ -22,8 +22,8 @@ args = sys.argv[1:] or ['--status']
 mode = args[0]
 checks_app = mode in ('--check', '--install')
 if not ((checks_app and len(args) == 2) or
-        (mode in ('--report','--status') and len(args) == 1)):
-    sys.exit('Usage: tools/paired-install.sh [--status | --report | --check Xcode.app | --install Xcode.app]')
+        (mode in ('--report','--status','--update-status') and len(args) == 1)):
+    sys.exit('Usage: tools/paired-install.sh [--status | --report | --update-status | --check Xcode.app | --install Xcode.app]')
 
 def require(condition, reason):
     if not condition:
@@ -87,6 +87,11 @@ def main():
             ['tools/paired_install.c','-o',helper]+flags)
         if mode == '--status':
             run([helper,mode], env=env, stdin=sp.DEVNULL)
+        elif mode == '--update-status':
+            # The read-only helper emits only validated JSON. Preserve exit 3
+            # for an absent settings file, distinct from a transport error.
+            result = sp.run([helper, mode], env=env, stdin=sp.DEVNULL)
+            sys.exit(result.returncode if result.returncode in (0, 3) else 1)
         elif mode == '--report':
             raw = captured([helper,mode], env=env, stdin=sp.DEVNULL)
             print(json.dumps(json.loads(raw), ensure_ascii=False, indent=2))

@@ -266,12 +266,12 @@ struct Corrections:Codable {
             var checks:[String:Any]=["build":build,"fixture":"Trial.png"]
             do {
                 let test=try Gray.decode(Data(contentsOf:Assets.root.appendingPathComponent("Trial.png")))
-                let start=ProcessInfo.processInfo.systemUptime
+                let start=Date()
                 let p=try await engine.parse(test,assist:true)
                 try Task.checkCancellation()
                 let r=try await renderer.render(p,size:CGSize(width:test.width,height:test.height))
                 let strings=r.items.map(\.value)
-                let measured=ProcessInfo.processInfo.systemUptime-start
+                let measured=max(0,Date().timeIntervalSince(start))
                 let sheetChecks=try Paper.selfCheck()
                 checks["paper"]=sheetChecks
                 let pins=try LockedInk.selfCheck()
@@ -302,9 +302,28 @@ struct Corrections:Codable {
                 checks["pencilFormulas"]=penPDF.items.map(\.value)
                 checks["pencilExact"]=exact
                 checks["pencilRendered"]=penPDF.items.count
+                try Task.checkCancellation()
+                let gridSize=CGSize(width:1194,height:834)
+                let grid=CellGrid(size:gridSize,step:52)
+                var bitmap=UIImage()
+                UITraitCollection(userInterfaceStyle:.light).performAsCurrent {
+                    bitmap=PenFixture.gridSample().image(from:CGRect(origin:.zero,size:gridSize),scale:2304/1194)
+                }
+                guard let cg=bitmap.cgImage else {throw InkError.problem("无法生成格纸自检。")}
+                let gridPage=try await engine.parseCells(Gray(image:cg),grid:grid,mode:.physics)
+                let gridPrint=try await renderer.render(gridPage,size:gridSize)
+                let expected=["v","0","2","x","2","F","=","m","a",#"\omega"#,"+",#"\Delta"#,#"\theta"#,"+"]
+                let gridValues=gridPrint.items.map(\.value)
+                let gridPass=gridValues==expected && gridPrint.failed.isEmpty &&
+                    gridPrint.items.allSatisfy { f in
+                        guard let cell=f.cell else {return false}
+                        return f.frame==grid.frame(cell.at,slot:cell.slot)
+                    }
+                checks["grid"]=gridPass
+                checks["gridSymbols"]=gridValues
                 let verified=["bilingual","scripts","negativeExponent","latinFont"].allSatisfy{checks[$0] as? Bool==true}
                 checks["success"]=r.items.count==13 && r.failed.isEmpty && verified &&
-                    !sheetChecks.values.contains(false) && !pins.values.contains(false) && headers && penPDF.items.count==5 && exact==5
+                    !sheetChecks.values.contains(false) && !pins.values.contains(false) && headers && gridPass && penPDF.items.count==5 && exact==5
             } catch is CancellationError {return}
             catch {checks["failure"]=error.localizedDescription;checks["success"]=false}
             guard generation==ticket else {return}

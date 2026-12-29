@@ -23,6 +23,7 @@ extension Color {
 struct ExportFile:Identifiable {
     let id=UUID()
     let location:URL
+    init(location:URL){self.location=location}
     init(data:Data,name:String)throws {
         let dir=FileManager.default.temporaryDirectory.appendingPathComponent("export-"+id.uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
@@ -39,6 +40,10 @@ struct ShareItem:UIViewControllerRepresentable {
         return c
     }
     func updateUIViewController(_ c:UIActivityViewController,context:Context){}
+    static func dismantleUIViewController(_ c:UIActivityViewController,coordinator:()){
+        // AirDrop and Save to Files can finish after the sheet closes. Their
+        // UIActivity completion handlers own removal of the private export.
+    }
 }
 struct RoundTool:View {
     var name:String
@@ -53,12 +58,17 @@ struct RoundTool:View {
         }.buttonStyle(.plain).accessibilityLabel(name).help(name)
     }
 }
-enum ImportWhat {case font,pdf}
+enum ImportWhat {case font,pdf,archive}
 
 struct BoardHome:View {
     @ObservedObject var model:BoardSession
     @ObservedObject var paper:Paper
     @Environment(\.scenePhase) private var phase
+    @StateObject private var updates=UpdateSettings()
+    @State private var support=false
+    @State private var smallGrid=false
+    @State private var archiveWork:Task<Void,Never>?
+    @State private var archiveText=""
     @State private var prefs=false
     @State private var formulas=false
     @State private var review=false
@@ -113,6 +123,9 @@ struct BoardHome:View {
                         RoundTool(name:"导出本页 PDF",symbol:"square.and.arrow.up"){export()}.disabled(model.pending)
                     }
                     Menu {
+                        if proxy.size.width<=354 {
+                            Button("方格与识别",systemImage:"square.grid.3x3"){smallGrid=true}
+                        }
                         Button("爱德思物理公式库",systemImage:"function"){formulas=true}
                         Button("导入 PDF 题纸",systemImage:"doc.badge.plus"){pick(.pdf)}
                         Button("新建空白页",systemImage:"plus"){paper.addPage()}
@@ -130,6 +143,11 @@ struct BoardHome:View {
                         Button("适合页面",systemImage:"arrow.down.right.and.arrow.up.left"){paper.fit()}
                         Button("识别未排版笔迹",systemImage:"arrow.clockwise"){model.changed(immediate:true)}.disabled(!paper.hasInk)
                         Button("书写与字体",systemImage:"slider.horizontal.3"){prefs=true}
+                        Menu("备份与恢复",systemImage:"externaldrive"){
+                            Button("备份全部笔记",systemImage:"arrow.up.doc"){archive(nil)}
+                            Button("从备份添加副本",systemImage:"arrow.down.doc"){pick(.archive)}
+                        }.disabled(model.pending)
+                        Button("更新与反馈",systemImage:"bubble.left.and.text.bubble.right"){support=true}
                     } label:{Image(systemName:"ellipsis.circle").font(.title2).foregroundStyle(Color.ink).frame(width:44,height:44)}
                     .accessibilityLabel("更多")
                 }.foregroundStyle(Color.ink).padding(.horizontal,regular ? 14:4).frame(height:60)
@@ -168,8 +186,27 @@ struct BoardHome:View {
     var body:some View {
         board
         .background(TrackWindow{position=$0})
-        .onAppear{model.connect()}
-        .onChange(of:phase){_,new in if new != .active {model.inactive()}}
+        .disabled(archiveWork != nil)
+        .overlay {
+            if archiveWork != nil {
+                ZStack{
+                    Color.black.opacity(0.12).ignoresSafeArea()
+                    VStack(spacing:18){
+                        ProgressView(archiveText)
+                        Button("取消",role:.cancel){archiveWork?.cancel()}
+                    }.padding(26).background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
+                }
+            }
+        }
+        .onAppear{updates.activate(true);model.connect()}
+        .onChange(of:phase){_,next in
+            if next != .active {model.inactive()}
+            let idle = next == .background && archiveWork==nil && model.quickEdit==nil &&
+                !review && !goodnotes && !importing && share==nil && paper.safeForUpdate()
+            updates.activate(!idle)
+        }
+        .sheet(isPresented:$support){SupportPanel(updates:updates)}
+        .sheet(isPresented:$smallGrid){GridOptions(model:model,paper:paper)}
         .sheet(isPresented:$formulas){FormulaBrowser(items:EquationBook.shared.entries)}
         .sheet(isPresented:$prefs) { Preferences(model:model){pick(.font)} }
         .sheet(isPresented:$review) {ReviewList(model:model)}
@@ -187,17 +224,54 @@ struct BoardHome:View {
         }message:{Text(model.errorMessage ?? "")}
     }
     private var importTypes:[UTType] {
-        kind == .pdf ? [.pdf]:[.font,UTType(filenameExtension:"ttf") ?? .font,UTType(filenameExtension:"otf") ?? .font]
+        switch kind {
+        case .pdf:return [.pdf]
+        case .archive:return [UTType(filenameExtension:"physicsink") ?? .data]
+        case .font:return [.font,UTType(filenameExtension:"ttf") ?? .font,UTType(filenameExtension:"otf") ?? .font]
+        }
     }
     private func handleImport(_ result:Result<URL,Error>){
         do {
             let url=try result.get()
-            if kind == .pdf {model.acceptPDF(url)} else {model.importFont(url)}
+            switch kind {
+            case .pdf:model.acceptPDF(url)
+            case .font:model.importFont(url)
+            case .archive:archive(url)
+            }
         } catch {
             if (error as NSError).code != NSUserCancelledError {model.errorMessage=error.localizedDescription}
         }
     }
     func pick(_ type:ImportWhat){kind=type;importing=true}
+    @MainActor private func archive(_ input:URL?){
+        guard archiveWork==nil else {return}
+        archiveText=input==nil ? "准备本地备份":"验证备份并追加副本"
+        archiveWork=Task { @MainActor in
+            defer {archiveWork=nil}
+            do {
+                if let input {
+                    let access=input.startAccessingSecurityScopedResource()
+                    defer {if access {input.stopAccessingSecurityScopedResource()}}
+                    let count=try await paper.restoreInBackground(from:input)
+                    paper.go(paper.count-count)
+                    model.status="已追加 \(count) 页，原笔记已保留"
+                } else {
+                    let folder=FileManager.default.temporaryDirectory.appendingPathComponent("export-"+UUID().uuidString)
+                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+                    do {
+                        let date=DateFormatter()
+                        date.locale=Locale(identifier:"en_US_POSIX")
+                        date.dateFormat="yyyyMMdd-HHmmss"
+                        let file=folder.appendingPathComponent("物理板书-"+date.string(from:Date())+".physicsink")
+                        try await paper.backupInBackground(to:file)
+                        try Task.checkCancellation()
+                        share=ExportFile(location:file)
+                    } catch {try? FileManager.default.removeItem(at:folder);throw error}
+                }
+            } catch is CancellationError {model.status="已取消，原笔记已保留"}
+            catch {model.errorMessage=error.localizedDescription}
+        }
+    }
     func export(){
         do {share=try ExportFile(data:paper.exportPDF(),name:"物理板书 · 第 \(paper.index+1) 页")}
         catch {model.errorMessage=error.localizedDescription}

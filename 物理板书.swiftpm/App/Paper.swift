@@ -453,6 +453,11 @@ struct InkSwatch:Identifiable,Hashable {
             needDrawingSave = false
         }
     }
+    func safeForUpdate() -> Bool {
+        guard !inStroke,!archiveInFlight else { return false }
+        do { try flush();return true }
+        catch { report(error);return false }
+    }
     func save() {
         do { try flush() }
         catch { report(error) }
@@ -664,7 +669,16 @@ struct InkSwatch:Identifiable,Hashable {
         guard !writing.strokes.isEmpty else {
             return Gray(max(1, Int((size.width * scale).rounded())), max(1, Int((size.height * scale).rounded())))
         }
-        let ink = inkImage(scale: scale,drawing:writing)
+        // Normalize pigment only in the temporary recognition image. Marker
+        // strokes have already been excluded by handwriting. Retain every
+        // point, transform, pressure sample and bitmap erasure mask.
+        let black=PKInk(.pen,color:.black)
+        let contrast=PKDrawing(strokes:writing.strokes.map { original in
+            var copy=original
+            copy.ink=black
+            return copy
+        })
+        let ink = inkImage(scale: scale,drawing:contrast)
         guard let cg = ink.cgImage else { throw InkError.problem("暂时无法取得笔迹。") }
         // Gray starts with an opaque white bitmap; only the original ink is composited.
         return try Gray(image: cg)

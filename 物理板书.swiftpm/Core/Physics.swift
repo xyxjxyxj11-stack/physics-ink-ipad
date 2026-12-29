@@ -111,9 +111,11 @@ enum Physics {
                 v=v.replacingRx(#"([vxyaUItTEFRpQV])_\{[oO]\}"#,"$1_{0}")
                 check.append("下标 o 或 0，暂按初始值 0 排版")
             }
-            if raw.contains("v") && !raw.contains("V") && v.contains("V") && (raw.contains("v²") || raw.contains("v2")) {
-                v=v.replacingOccurrences(of:"V^",with:"v^").replacingOccurrences(of:"V_",with:"v_")
-                if v != expr && !check.contains("核对 v 和 V") {check.append("核对 v 和 V")}
+            // A velocity clue at the start does not authorize a change to a
+            // voltage in a later substitution or another equation.
+            if !raw.contains("V"),v.hasPrefix("V^"),raw.hasPrefix("v²") || raw.hasPrefix("v2") {
+                v="v"+v.dropFirst()
+                check.append("核对 v 和 V")
             }
             if raw.contains("v") && !raw.contains("γ") && v.contains(#"\gamma"#) && v.contains("_") {
                 v=v.replacingOccurrences(of:#"\gamma"#,with:"v");check.append("核对 v 和 γ")

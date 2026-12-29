@@ -48,9 +48,17 @@ private struct Example {
             standalone.place("wave",dy:1,dx:0)
             result += [more,lower,standalone]
         }
-        for (name,length,dy,dx) in [("pair",2,1,1),("down",4,1,1),("up",4,-1,1),("steep",3,2,1),("shallow",3,1,2)] {
+        var adjacent=Example(name:"offset-lines")
+        adjacent.place(chinese ? "加速度":"Wave")
+        adjacent.place(chinese ? "物理":"Heat",row:3,col:3)
+        result.append(adjacent)
+        let slopes=[("pair",2,1,1),("down",4,1,1),("up",4,-1,1),("steep",3,2,1),("shallow",3,1,2),
+                    ("pair-steep",2,2,1),("pair-shallow",2,1,2),("pair-wide",2,2,2),
+                    ("pair-up",2,-2,1),("pair-wide-up",2,-2,2),("pair-low",2,-1,2),
+                    ("long-up",3,-3,2),("long-down",3,2,3),("long",3,3,3)]
+        for (name,length,dy,dx) in slopes {
             var d=Example(name:"diagonal-"+name)
-            d.place(String((chinese ? "动量守恒":"Wave").prefix(length)),row:dy<0 ? length:1,dy:dy,dx:dx)
+            d.place(String((chinese ? "动量守恒":"Wave").prefix(length)),row:dy<0 ? 1+abs(dy)*(length-1):1,dy:dy,dx:dx)
             result.append(d)
         }
         return result

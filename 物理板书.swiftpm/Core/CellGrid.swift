@@ -73,31 +73,39 @@ struct CellGrid:Sendable {
         let slot:CellSlot, box:Box
     }
     private func touchesEdge(_ g:Gray,_ b:Box)->Bool {
-        // A connected stroke through a grid line must never be cut into two letters.
-        for y in b.t..<b.b {
-            let j=y*g.width
-            if b.l>0 && g.pixels[j+b.l]<185 && g.pixels[j+b.l-1]<185 {return true}
-            if b.r<g.width && g.pixels[j+b.r-1]<185 && g.pixels[j+b.r]<185 {return true}
+        // A one-pixel diagonal can cross a corner without sharing a horizontal
+        // or vertical edge. Check all eight neighbours at grid boundaries.
+        func vertical(_ x:Int,_ outside:Int)->Bool {
+            guard outside>=0, outside<g.width else {return false}
+            for y in b.t..<b.b where g.pixels[y*g.width+x]<185 {
+                for j in max(0,y-1)...min(g.height-1,y+1) where g.pixels[j*g.width+outside]<185 {return true}
+            }
+            return false
         }
-        for x in b.l..<b.r {
-            if b.t>0 && g.pixels[b.t*g.width+x]<185 && g.pixels[(b.t-1)*g.width+x]<185 {return true}
-            if b.b<g.height && g.pixels[(b.b-1)*g.width+x]<185 && g.pixels[b.b*g.width+x]<185 {return true}
+        func horizontal(_ y:Int,_ outside:Int)->Bool {
+            guard outside>=0,outside<g.height else {return false}
+            for x in b.l..<b.r where g.pixels[y*g.width+x]<185 {
+                for i in max(0,x-1)...min(g.width-1,x+1) where g.pixels[outside*g.width+i]<185 {return true}
+            }
+            return false
         }
-        return false
+        return vertical(b.l,b.l-1) || vertical(b.r-1,b.r) ||
+               horizontal(b.t,b.t-1) || horizontal(b.b-1,b.b)
     }
-    /// Reject diagonal sequences of characters rather than turning them into
-    /// horizontal text. Existing cells are context only and remain immutable.
+    /// Decide direction from cell positions, never the slant of a Latin glyph,
+    /// a slash, a vector arrow, or the relative positions of a base and index.
     static func diagonal(_ p:CellAddress,in all:Set<CellAddress>)->Bool {
         func has(_ r:Int,_ c:Int)->Bool {
             all.contains(CellAddress(row:p.row+r,col:p.col+c))
         }
-        if has(0,1) || has(0,-1) || has(1,0) || has(-1,0) {return false}
-        for i in [-1,1] {
-            for j in [-1,1] {
-                if has(i,j) {return true}
-                if has(i*2,j*2) && (has(-i*2,-j*2) || has(i*4,j*4)) {return true}
-                if has(i*2,j) && (has(-i*2,-j) || has(i*4,j*2)) {return true}
-                if has(i,j*2) && (has(-i,-j*2) || has(i*2,j*4)) {return true}
+        // Adjacent text, spaced letters and aligned derivations have stronger
+        // horizontal/vertical evidence than a coincidental diagonal neighbour.
+        for d in [-1,1,-2,2,-3,3] where has(0,d) || has(d,0) {return false}
+        for r in -3...3 where r != 0 {
+            for c in -3...3 where c != 0 && has(r,c) {
+                if abs(r)<=2 && abs(c)<=2 {return true}
+                // Require a third collinear point for widely separated marks.
+                if has(-r,-c) || has(2*r,2*c) {return true}
             }
         }
         return false
@@ -121,7 +129,8 @@ struct CellGrid:Sendable {
                 occupied.insert(at)
             }
         }
-        let legal=found.filter{!Self.diagonal($0.at,in:occupied)}
+        // A script attached to an existing base always belongs to that cell.
+        let legal=found.filter{$0.fixed.contains(.base) || !Self.diagonal($0.at,in:occupied)}
         return (legal,rejected+found.count-legal.count)
     }
     /// Find a white gap between a main glyph and its small, high or low

@@ -83,15 +83,15 @@ actor PageEngine {
         if let b=pending {segmented.append(b)}
         return segmented
     }
-    private func formula(_ image:Gray, hint:String) throws -> Reading {
+    private func formula(_ image:Gray, hint:String,assist:Bool=true) throws -> Reading {
         guard let m=equations else {return .empty}
         var best=try m.read(image)
-        var score=Physics.rank(best,hint)+library.bonus(Physics.tidy(best.value))
+        var score=Physics.rank(best,hint)+(assist ? library.bonus(Physics.tidy(best.value)):0)
         if score<1.005 || best.lowest<0.52 {
             for gap in [0.045,0.02,0.085] {
                 try Task.checkCancellation()
                 let next=try m.read(image,margin:max(1,Int((Double(image.height)*gap/1.2).rounded())))
-                let q=Physics.rank(next,hint)+library.bonus(Physics.tidy(next.value))
+                let q=Physics.rank(next,hint)+(assist ? library.bonus(Physics.tidy(next.value)):0)
                 if q>score {score=q;best=next}
                 if score>1.042 {break}
             }
@@ -181,7 +181,7 @@ actor PageEngine {
         } else if im.height>130 && im.width>135 && !expression && c.score<0.65 && !PageLayout.fractionStroke(im,ink) {
             item.kind = .ink;item.note="可能是图形，保留原笔迹"
         } else {
-            let f=try formula(im,hint:raw)
+            let f=try formula(im,hint:raw,assist:assist)
             var proposed=Physics.tidy(f.value), note=""
             if let script=shortScript, !Physics.valid(proposed) || f.score<0.90 || proposed.hasPrefix(#"\_"#) {
                 proposed=script;note="根据高低位置排版，请核对角标"

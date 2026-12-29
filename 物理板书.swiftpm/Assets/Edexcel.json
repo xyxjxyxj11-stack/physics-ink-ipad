@@ -1546,7 +1546,7 @@
   "id": "EXT-33",
   "unit": "EXT",
   "topic": "场、粒子与振动",
-  "zh": "从静止加速的非相对论粒子",
+  "zh": "非相对论粒子从静止加速（电荷和电压取大小）",
   "en": "Particle energy",
   "tex": "qV=\\frac{1}{2}mv^{2}",
   "aliases": [
@@ -1655,13 +1655,44 @@
   "aliases": []
  },
  {
+  "id": "EXT-45",
+  "unit": "EXT",
+  "topic": "课堂补充",
+  "zh": "原子跃迁（光子能量取能级差的大小）",
+  "en": "Atomic transition photon energy",
+  "tex": "\\lvert E_{2}-E_{1}\\rvert=hf",
+  "aliases": [
+   "\\Delta E=hf"
+  ]
+ },
+ {
+  "id": "EXT-46",
+  "unit": "EXT",
+  "topic": "课堂补充",
+  "zh": "径向电场与电势梯度",
+  "en": "Radial electric field and potential gradient",
+  "tex": "E_{r}=-\\frac{\\mathrm{d}V}{\\mathrm{d}r}",
+  "aliases": []
+ },
+ {
+  "id": "EXT-47",
+  "unit": "EXT",
+  "topic": "课堂补充",
+  "zh": "视差测距（d 用秒差距，p 用角秒）",
+  "en": "Parallax distance in parsecs",
+  "tex": "d=\\frac{1}{p}",
+  "aliases": []
+ },
+ {
   "id": "IG-01",
   "unit": "IG",
   "topic": "International GCSE 补充",
   "zh": "百分效率",
   "en": "Efficiency percentage",
-  "tex": "\\eta=\\frac{E_{\\mathrm{useful}}}{E_{\\mathrm{in}}}\\times100\\%",
-  "aliases": []
+  "tex": "\\eta=\\frac{E_{\\mathrm{useful}}}{E_{\\mathrm{total\\,out}}}\\times100\\%",
+  "aliases": [
+   "\\eta=\\frac{E_{\\mathrm{useful}}}{E_{\\mathrm{in}}}\\times100\\%"
+  ]
  },
  {
   "id": "IG-02",
@@ -1753,7 +1784,9 @@
   "zh": "低速星系红移",
   "en": "Galaxy redshift",
   "tex": "\\frac{\\lambda-\\lambda_{0}}{\\lambda_{0}}=\\frac{\\Delta\\lambda}{\\lambda_{0}}\\approx\\frac{v}{c}",
-  "aliases": []
+  "aliases": [
+   "\\frac{\\lambda-\\lambda_{0}}{\\lambda_{0}}=\\frac{\\Delta\\lambda}{\\lambda_{0}}=\\frac{v}{c}"
+  ]
  },
  {
   "id": "UK-01",
@@ -1861,7 +1894,9 @@
   "zh": "电子电荷（含负号）",
   "en": "Electron charge",
   "tex": "q_{e}=-1.60\\times10^{-19}\\,\\mathrm{C}",
-  "aliases": []
+  "aliases": [
+   "e=-1.60\\times10^{-19}\\,\\mathrm{C}"
+  ]
  },
  {
   "id": "DATA-05",

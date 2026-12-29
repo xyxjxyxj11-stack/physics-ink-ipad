@@ -207,7 +207,7 @@ add('EXT','场、粒子与振动',r'''
 电容放电时间常量|RC time constant|\tau=RC
 线圈磁通量（夹角对法线）|Magnetic flux|\Phi=BA\cos\theta|\phi=BA\cos\theta
 磁通链|Flux linkage|N\Phi=NBA\cos\theta
-从静止加速的非相对论粒子|Particle energy|qV=\frac{1}{2}mv^{2}|eV=\frac{1}{2}mv^{2}
+非相对论粒子从静止加速（电荷和电压取大小）|Particle energy|qV=\frac{1}{2}mv^{2}|eV=\frac{1}{2}mv^{2}
 动能与动量|Nonrelativistic momentum|p=\sqrt{2mE_{k}}
 圆轨道速度|Circular orbital speed|v=\sqrt{\frac{GM}{r}}
 圆轨道周期|Kepler's third law|T^{2}=\frac{4\pi^{2}r^{3}}{GM}
@@ -220,9 +220,14 @@ add('EXT','场、粒子与振动',r'''
 半衰期与残留核数|Half life power form|N=N_{0}\left(\frac{1}{2}\right)^{t/t_{1/2}}
 哈勃时间|Hubble time|t_{H}=\frac{1}{H_{0}}
 ''')
+add('EXT','课堂补充',r'''
+原子跃迁（光子能量取能级差的大小）|Atomic transition photon energy|\lvert E_{2}-E_{1}\rvert=hf|\Delta E=hf
+径向电场与电势梯度|Radial electric field and potential gradient|E_{r}=-\frac{\mathrm{d}V}{\mathrm{d}r}
+视差测距（d 用秒差距，p 用角秒）|Parallax distance in parsecs|d=\frac{1}{p}
+''')
 # Additional IGCSE relations, duplicates live in U1/U2/EXT. Primary and secondary refer to ideal transformer.
 add('IG','International GCSE 补充',r'''
-百分效率|Efficiency percentage|\eta=\frac{E_{\mathrm{useful}}}{E_{\mathrm{in}}}\times100\%
+百分效率|Efficiency percentage|\eta=\frac{E_{\mathrm{useful}}}{E_{\mathrm{total\,out}}}\times100\%|\eta=\frac{E_{\mathrm{useful}}}{E_{\mathrm{in}}}\times100\%
 介质相对空气折射率|Refraction from air|n=\frac{\sin i}{\sin r}
 压强|Pressure|p=\frac{F}{A}
 液体静压差|Hydrostatic pressure difference|\Delta p=\rho gh|p=h\rho g
@@ -232,7 +237,7 @@ add('IG','International GCSE 补充',r'''
 吸收的热量|Heat transfer|\Delta Q=mc\Delta T
 理想变压器电压比|Transformer turns|\frac{V_{p}}{V_{s}}=\frac{N_{p}}{N_{s}}
 理想变压器功率|Ideal transformer power|V_{p}I_{p}=V_{s}I_{s}
-低速星系红移|Galaxy redshift|\frac{\lambda-\lambda_{0}}{\lambda_{0}}=\frac{\Delta\lambda}{\lambda_{0}}\approx\frac{v}{c}
+低速星系红移|Galaxy redshift|\frac{\lambda-\lambda_{0}}{\lambda_{0}}=\frac{\Delta\lambda}{\lambda_{0}}\approx\frac{v}{c}|\frac{\lambda-\lambda_{0}}{\lambda_{0}}=\frac{\Delta\lambda}{\lambda_{0}}=\frac{v}{c}
 ''')
 add('UK','A Level 9PH0 补充',r'''
 透镜光焦度|Lens power|P=\frac{1}{f}
@@ -248,7 +253,7 @@ add('DATA','IAL 考试用近似值',r'''
 地表自由落体加速度|Acceleration of free fall|g=9.81\,\mathrm{m}\,\mathrm{s}^{-2}
 玻尔兹曼常量|Boltzmann constant|k=1.38\times10^{-23}\,\mathrm{J\,K^{-1}}
 库仑常量|Coulomb constant|k=\frac{1}{4\pi\varepsilon_{0}}=8.99\times10^{9}\,\mathrm{N\,m^{2}\,C^{-2}}
-电子电荷（含负号）|Electron charge|q_{e}=-1.60\times10^{-19}\,\mathrm{C}
+电子电荷（含负号）|Electron charge|q_{e}=-1.60\times10^{-19}\,\mathrm{C}|e=-1.60\times10^{-19}\,\mathrm{C}
 电子质量|Electron mass|m_{e}=9.11\times10^{-31}\,\mathrm{kg}
 电子伏转换为焦耳|Electronvolt|1\,\mathrm{eV}=1.60\times10^{-19}\,\mathrm{J}
 引力常量|Gravitational constant|G=6.67\times10^{-11}\,\mathrm{N\,m^{2}\,kg^{-2}}

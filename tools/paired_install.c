@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <math.h>
 #include <plist/plist.h>
 #include <libimobiledevice/libimobiledevice.h>
 #include <libimobiledevice/installation_proxy.h>
@@ -51,7 +53,129 @@ done:
     return found;
 }
 
-static int report(idevice_t dev) {
+#define UPDATE_LIMIT 4096
+#define UPDATE_FILE "PhysicsInkUpdates.json"
+
+static int take(const char **p, const char *token) {
+    *p += strspn(*p, " \t\r\n");
+    size_t n = strlen(token);
+    if (strncmp(*p, token, n)) return 0;
+    *p += n;
+    return 1;
+}
+
+/* JSONEncoder may serialize an integral TimeInterval without a decimal point.
+ * Check JSON number syntax before conversion (strtod also accepts hex, inf...). */
+static int timestamp(const char **p, double *seconds) {
+    const char *s = *p;
+    const char *digits = "0123456789";
+    size_t n = *s == '0' ? 1 : strspn(s, digits);
+    if (!n) return 0;
+    s += n;
+    if (*s == '.') {
+        n = strspn(++s, digits);
+        if (!n) return 0;
+        s += n;
+    }
+    if (*s == 'e' || *s == 'E') {
+        ++s;
+        if (*s == '+' || *s == '-') ++s;
+        n = strspn(s, digits);
+        if (!n) return 0;
+        s += n;
+    }
+    char *end;
+    errno = 0;
+    *seconds = strtod(*p, &end);
+    if (errno || end != s || !isfinite(*seconds)) return 0;
+    *p = s;
+    return 1;
+}
+
+/* Only the six ASCII fields written by this app are valid. Parse the flat
+ * object directly so duplicate keys cannot be silently overwritten. */
+static int print_update(const char *p) {
+    static const char *const keys[] = {
+        "\"schema\"", "\"build\"", "\"automatic\"", "\"active\"", "\"request\"", "\"published\""
+    };
+    unsigned seen = 0;
+    long long build = 0;
+    int flags[2] = {0};
+    char request[37] = {0};
+    double published = 0;
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!take(&p, i ? "," : "{")) return 1;
+        unsigned k = 0;
+        while (k < 6 && !take(&p, keys[k])) ++k;
+        if (k == 6 || (seen & (1u << k)) || !take(&p, ":")) return 1;
+        seen |= 1u << k;
+        p += strspn(p, " \t\r\n");
+        if (k == 0) {
+            if (!take(&p, "1")) return 1;
+        } else if (k == 1) {
+            if (*p < '0' || *p > '9' || (*p == '0' && p[1] >= '0' && p[1] <= '9')) return 1;
+            char *end;
+            errno = 0;
+            build = strtoll(p, &end, 10);
+            if (errno) return 1;
+            p = end;
+        } else if (k == 2 || k == 3) {
+            if (take(&p, "true")) flags[k-2] = 1;
+            else if (!take(&p, "false")) return 1;
+        } else if (k == 4) {
+            if (!take(&p, "\"")) return 1;
+            if (*p != '"') {
+                for (unsigned j = 0; j < 36; ++j) {
+                    int dash = (j == 8 || j == 13 || j == 18 || j == 23);
+                    if (!*p || (dash ? *p != '-' : !strchr("0123456789abcdefABCDEF", *p))) return 1;
+                    request[j] = *p++;
+                }
+            }
+            if (*p++ != '"') return 1;
+        } else if (!timestamp(&p, &published)) return 1;
+    }
+    if (!take(&p, "}") || p[strspn(p, " \t\r\n")]) return 1;
+    return printf("{\"schema\":1,\"build\":%lld,\"automatic\":%s,\"active\":%s,"
+                  "\"request\":\"%s\",\"published\":%.17g}\n", build,
+                  flags[0] ? "true" : "false", flags[1] ? "true" : "false",
+                  request, published) < 0;
+}
+
+static int update_status(afc_client_t afc) {
+    static const char *const paths[] = { "Documents/" UPDATE_FILE, UPDATE_FILE };
+    uint64_t handle = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        char **info = NULL;
+        int e = afc_get_file_info(afc, paths[i], &info);
+        int regular = 0;
+        if (info) {
+            for (char **pair = info; pair[0] && pair[1]; pair += 2)
+                if (!strcmp(pair[0], "st_ifmt")) regular = !strcmp(pair[1], "S_IFREG");
+            afc_dictionary_free(info);
+        }
+        if (e == AFC_E_OBJECT_NOT_FOUND) continue;
+        if (e || !regular) return 1;
+        e = afc_file_open(afc, paths[i], AFC_FOPEN_RDONLY, &handle);
+        if (e == AFC_E_OBJECT_NOT_FOUND) continue;
+        if (e) return 1;
+        char buf[UPDATE_LIMIT + 1];
+        uint32_t count = 0;
+        while (count < sizeof buf) {
+            uint32_t n = 0, remaining = (uint32_t)sizeof(buf) - count;
+            e = afc_file_read(afc, handle, buf + count, remaining, &n);
+            if (n > remaining) e = AFC_E_READ_ERROR;
+            if (e || !n) break;
+            count += n;
+        }
+        if (afc_file_close(afc, handle) || (e && e != AFC_E_END_OF_DATA) ||
+            !count || count > UPDATE_LIMIT || memchr(buf, 0, count)) return 1;
+        buf[count] = 0;
+        return print_update(buf);
+    }
+    return 3;
+}
+
+static int report(idevice_t dev, int updates) {
     house_arrest_client_t house = NULL;
     afc_client_t afc = NULL;
     plist_t result = NULL;
@@ -65,6 +189,12 @@ static int report(idevice_t dev) {
         goto done;
     }
     CHECK(afc_client_new_from_house_arrest_client(house, &afc));
+    if (updates) {
+        rc = update_status(afc);
+        if (rc == 3) fputs(UPDATE_FILE " not found.\n", stderr);
+        else if (rc) fputs("Invalid or unreadable " UPDATE_FILE ".\n", stderr);
+        goto done;
+    }
     int e=afc_file_open(afc, "Documents/InkCheck.json", AFC_FOPEN_RDONLY, &handle);
     if (e==AFC_E_OBJECT_NOT_FOUND) e=afc_file_open(afc, "InkCheck.json", AFC_FOPEN_RDONLY, &handle);
     if (e) { fprintf(stderr,"InkCheck.json unavailable (%d).\n",e); goto done; }
@@ -192,7 +322,8 @@ int main(int argc, char **argv) {
     int rc = 1;
     if (!udid || !*udid || argc != 2) return 64;
     CHECK(idevice_new_with_options(&dev, udid, IDEVICE_LOOKUP_USBMUX));
-    if (!strcmp(argv[1], "--report")) { rc = report(dev); goto done; }
+    if (!strcmp(argv[1], "--report")) { rc = report(dev, 0); goto done; }
+    if (!strcmp(argv[1], "--update-status")) { rc = report(dev, 1); goto done; }
     CHECK(instproxy_client_start_service(dev, &ipc, LABEL));
     int installed = lookup(ipc, NULL);
     if (installed < 0) goto done;

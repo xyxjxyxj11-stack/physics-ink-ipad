@@ -90,7 +90,7 @@ struct EquationIndex:Sendable {
         for e in book.entries where e.unit != "DATA" {
             for tex in [e.tex]+e.aliases {
                 let key=EquationSpelling.key(tex)
-                guard key.contains("="), key.count>=4, seen.insert(key).inserted else {continue}
+                guard key.contains("=") || key.contains("≈"), key.count>=4, seen.insert(key).inserted else {continue}
                 candidates.append(Candidate(id:e.id,title:e.zh,tex:tex,key:key))
             }
         }
@@ -107,7 +107,7 @@ struct EquationIndex:Sendable {
         zip(a,b).filter{$0 != $1}
     }
     func bonus(_ tex:String)->Float {
-        if !tex.contains("=") || tex.count>160 {return 0}
+        if (!tex.contains("=") && !tex.contains("≈") && !tex.contains(#"\approx"#)) || tex.count>160 {return 0}
         let k=EquationSpelling.key(tex)
         guard let list=byCase[k.lowercased()] else {return 0}
         return list.contains(where:{$0.key==k}) ? 0.075:0.030
@@ -136,7 +136,10 @@ struct EquationIndex:Sendable {
         let matches=options.filter { candidate in
             let changes=Self.deltas(key,candidate.key)
             guard changes.count<=2,!changes.isEmpty else {return false}
-            let supported=candidate.key==hint || (hint.count>=4 && candidate.key.lowercased()==hint.lowercased())
+            // Plain OCR omits the grouping braces of a simple terminal
+            // radical. Never remove nested grouping or a fractional boundary.
+            let plain=candidate.key.replacingRx(#"√\{([a-zA-Z0-9]+)\}$"#,"√$1")
+            let supported=hint.count>=4 && (candidate.key.lowercased()==hint.lowercased() || plain.lowercased()==hint.lowercased())
             return changes.allSatisfy { a,b in
                 if a.lowercased()==b.lowercased() {return "vuxpwsctif".contains(a.lowercased())}
                 if a=="w" && b=="ω" && (hint.contains("ω") || key.contains("w^2")) {return true}
@@ -163,6 +166,11 @@ struct EquationIndex:Sendable {
         if let entry=reconcile(first,hint:hint) {
             return (entry.tex+suffix,"按「"+entry.title+"」核对变量和大小写")
         }
+        // T and tau can look alike. Use only an unambiguous period prefix
+        // supported by the independent OCR and preserve the entire radicand.
+        if first.hasPrefix("τ=2π√"),hint.hasPrefix("T=2π√"),head.hasPrefix(#"\tau="#) {
+            return ("T"+String(head.dropFirst(4))+suffix,"核对周期 T 与时间常量 τ")
+        }
         // If the equation reader broke a formula but the independent text recognizer
         // returned a complete relation verbatim, allow recovery for short equations.
         guard suffix.isEmpty, hint.count>=4,hint.count<60,let clean=verbatim(hint),
@@ -174,12 +182,12 @@ struct EquationIndex:Sendable {
     func suggestions(_ value:String,limit:Int=5)->[String] {
         let k=EquationSpelling.key(value).lowercased()
         guard k.count>=2,k.count<180 else {return []}
-        let left=k.split(separator:"=",maxSplits:1).first.map(String.init) ?? ""
+        let left=String(k.prefix(while:{$0 != "=" && $0 != "≈"}))
         var best=[String:Int]()
         for v in all {
             let other=v.key.lowercased()
             let common=zip(k,other).prefix(while:{$0==$1}).count
-            let sameLHS = !left.isEmpty && other.hasPrefix(left+"=")
+            let sameLHS = !left.isEmpty && (other.hasPrefix(left+"=") || other.hasPrefix(left+"≈"))
             let changes = Self.deltas(k,other).count+abs(k.count-other.count)
             guard sameLHS || (k.count>=4 && changes<=2) || common>=4 else {continue}
             let score=(sameLHS ? 45:0)+common*4-changes*2-abs(k.count-other.count)

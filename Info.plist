@@ -23,4 +23,10 @@
 <key>CFBundleTypeName</key><string>PDF 题纸</string><key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
 </dict></array>
+<key>UTExportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>com.lzy.physicsink.archive</string>
+<key>UTTypeDescription</key><string>物理板书备份</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>physicsink</string></array></dict>
+</dict></array>
 </dict></plist>

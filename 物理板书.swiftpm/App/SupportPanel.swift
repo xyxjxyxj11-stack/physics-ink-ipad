@@ -1,0 +1,221 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+@MainActor final class UpdateSettings:ObservableObject {
+    let release:ReleaseInfo
+    private let store:UserDefaults
+    private let root:URL
+    @Published private(set) var automatic:Bool
+    @Published private(set) var request:UUID?
+    @Published private(set) var warning:String?
+    private(set) var busy=true
+    private var lastRequest:Double=0
+    init(release:ReleaseInfo = .current,store:UserDefaults = .standard,root:URL = .documentsDirectory) {
+        self.release=release
+        self.store=store
+        self.root=root
+        automatic=store.object(forKey:"usbAutomatic") as? Bool ?? true
+        if store.integer(forKey:"requestedBuild")==release.build {
+            request=UUID(uuidString:store.string(forKey:"updateRequest") ?? "")
+            lastRequest=store.double(forKey:"requestedAt")
+        } else {
+            store.removeObject(forKey:"updateRequest")
+            store.removeObject(forKey:"requestedAt")
+        }
+    }
+    func activate(_ inUse:Bool) {
+        busy=inUse
+        publish()
+    }
+    func change(_ enabled:Bool){
+        automatic=enabled
+        store.set(enabled,forKey:"usbAutomatic")
+        if !enabled {clearRequest()}
+        publish()
+    }
+    func checkOnce() {
+        request=UUID();lastRequest=Date().timeIntervalSince1970
+        store.set(request?.uuidString,forKey:"updateRequest")
+        store.set(lastRequest,forKey:"requestedAt")
+        store.set(release.build,forKey:"requestedBuild")
+        publish()
+    }
+    func cancel() {clearRequest();publish()}
+    private func clearRequest() {
+        request=nil;lastRequest=0
+        store.removeObject(forKey:"updateRequest")
+        store.removeObject(forKey:"requestedAt")
+    }
+    private func publish() {
+        guard release.personal,release.build>0 else {return}
+        let now=Date()
+        if request != nil && !(0...86400).contains(now.timeIntervalSince1970-lastRequest) {clearRequest()}
+        do {
+            try UpdateNotice(build:release.build,automatic:automatic,active:busy,request:request,date:now).publish(in:root)
+            warning=nil
+        } catch {
+            warning="未能保存更新状态。请检查可用空间后重试。"
+        }
+    }
+}
+
+struct SupportPanel:View {
+    @ObservedObject var updates:UpdateSettings
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing:16) {
+                        Text("v₀").font(.custom("Baskerville-Italic",size:38)).foregroundStyle(.white)
+                            .frame(width:64,height:64).background(Color.pine,in:RoundedRectangle(cornerRadius:16))
+                        VStack(alignment:.leading,spacing:4){
+                            Text("物理板书").font(.headline)
+                            Text("版本 "+updates.release.display+(updates.release.personal ? " · 个人签名版":""))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical,4)
+                    NavigationLink {
+                        FeedbackView(release:updates.release)
+                    } label:{Label("意见反馈",systemImage:"bubble.left.and.text.bubble.right")}
+                }
+                if updates.release.personal {
+                    Section {
+                        Toggle("连接 Mac 后自动更新",isOn:Binding(get:{updates.automatic},set:updates.change))
+                        if updates.request != nil {
+                            Label("已请求检查，等待 Mac 处理",systemImage:"clock")
+                            Button("取消本次请求"){updates.cancel()}
+                        } else {
+                            Button("请求检查并安装新版",systemImage:"arrow.down.circle"){updates.checkOnce()}
+                        }
+                        if let warning=updates.warning {Text(warning).foregroundStyle(.red).font(.footnote)}
+                    } header:{Text("应用更新")}
+                    footer:{
+                        Text("打开 Mac 上的「物理板书更新器」，连接并解锁 iPad，回到主屏幕。更新器仅在应用退到后台后安装已发布的新版本。单次请求 24 小时内有效。写字时无需 Mac 或网络。")
+                    }
+                } else {
+                    Section("应用更新"){
+                        Text("请通过安装来源获取更新。App Store 版本的自动更新由系统设置管理。")
+                            .font(.subheadline)
+                    }
+                }
+                Section("使用帮助"){
+                    NavigationLink("怎么写角标和希腊字母"){WritingGuide()}
+                    NavigationLink("本机数据与隐私"){PrivacyDetails()}
+                    NavigationLink("离线资源与许可"){LicensesView()}
+                }
+            }.navigationTitle("更新与反馈").navigationBarTitleDisplayMode(.inline)
+                .toolbar {ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
+        }.tint(Color.pine)
+    }
+}
+private struct FeedbackView:View {
+    let release:ReleaseInfo
+    @Environment(\.openURL) private var openURL
+    @AppStorage("feedbackTopic") private var topic=FeedbackTopic.math
+    @AppStorage("feedbackDraft") private var text=""
+    @State private var state=""
+    @State private var confirm=false
+    private var message:FeedbackText {FeedbackText(topic:topic,text:text,version:release)}
+    var body:some View {
+        Form {
+            Section {
+                Picker("问题类型",selection:$topic){
+                    ForEach(FeedbackTopic.allCases){v in Text(v.rawValue).tag(v)}
+                }
+                TextField("例如，我写了 v₀，右下角的 0 变成了字母 O。",text:$text,axis:.vertical)
+                    .lineLimit(5...12).textInputAutocapitalization(.never)
+                    .onChange(of:text){_,value in
+                        state=""
+                        if value.count>1600 {text=String(value.prefix(1600))}
+                    }
+                HStack{
+                    Text("已保存在本机").foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(text.count) / 1600").foregroundStyle(.secondary).monospacedDigit()
+                }.font(.footnote)
+            } header:{Text("描述问题或建议")}
+            footer:{Text("仅包含你写下的文字、问题类型和应用版本。不会附上截图、笔记或设备标识。请省略学生姓名和其他个人信息。")}
+            Section {
+                if release.personal {
+                    Button("复制内容并打开 GitHub",systemImage:"arrow.up.right.square"){
+                        guard let url=message.issueURL,message.valid else {return}
+                        copy()
+                        openURL(url){ok in
+                            if !ok {state="已复制。暂时无法打开 GitHub，联网后可以再试。"}
+                        }
+                    }.disabled(!message.valid)
+                }
+                ShareLink(item:message.body,subject:Text(message.subject)){
+                    Label("通过其他应用分享",systemImage:"square.and.arrow.up")
+                }.disabled(!message.valid)
+                Button("复制反馈",systemImage:"doc.on.doc"){copy()}.disabled(!message.valid)
+                if !state.isEmpty {Text(state).font(.footnote).foregroundStyle(.secondary)}
+            } header:{Text("发送方式")}
+            footer:{
+                Text(release.personal ? "GitHub 需有私有仓库访问权限。打开后粘贴并确认提交。未联网时可以先保存草稿。":"通过系统分享菜单自行选择收件人，应用不会自动发送。")
+            }
+            if !text.isEmpty {
+                Button("清空草稿",role:.destructive){confirm=true}
+                    .confirmationDialog("要删除本机的反馈草稿吗？",isPresented:$confirm,titleVisibility:.visible){
+                        Button("清空草稿",role:.destructive){text="";state=""}
+                        Button("取消",role:.cancel){}
+                    }
+            }
+        }.navigationTitle("意见反馈").navigationBarTitleDisplayMode(.inline)
+    }
+    private func copy(){
+        UIPasteboard.general.setItems([[UTType.plainText.identifier:message.body]],
+            options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(300)])
+        state="已复制，五分钟内可粘贴。"
+    }
+}
+private struct WritingGuide:View {
+    var body:some View {
+        List {
+            Section("方格笔记"){
+                Text("一格一个字，从左到右或从上到下书写。斜排或穿过格线的部分会保留手写。格线只在书写时辅助定位。")
+                Text("主符号稍靠左。把 2 写在右上，把 0 写在右下，就能排出 v₀²。已经排好的格子也能补角标。")
+                Text("写 ν、ρ、ω 时可在方格菜单选「希腊」。写完切回「自动」。手指点排好的字可核对或替换。")
+            }
+            Section("上课时"){
+                Text("记号笔可以在字上标重点。去掉最后一笔时，对应符号才会消失。选择「原笔迹」可对照还没擦掉的笔画。")
+                Text("较长的分式和推导可以用无格页。在新空白页写第一笔前关闭「按格识别」。")
+            }
+        }.navigationTitle("书写提示")
+    }
+}
+private struct PrivacyDetails:View {
+    var body:some View {
+        List {
+            Section("笔记留在本机"){
+                Text("文字和公式由本机识别。原笔迹、导入的题纸、校对、排版和字体保存在应用内。应用没有广告、行为追踪或远程识别服务。")
+                Text("启用并排识别时，需通过系统选择共享范围。图像用于本机识别，不采集声音。用完请停止共享。")
+            }
+            Section("你决定何时分享"){
+                Text("反馈草稿可在意见反馈页清空。应用不会自动发送反馈。导出和分享的副本由你选择的位置或接收方管理。")
+                Text("个人签名版可通过已配对的 Mac 检查更新。更新器只读取版本、更新意愿和前后台状态，不读取笔记或反馈。访问 GitHub 时适用其隐私规则。")
+            }
+            Section("备份与删除"){
+                Text("在「更多」里可以把笔记备份到自选位置。备份包含本地笔迹和题纸，未单独加密。删除应用会删除本机应用数据，删除前请先检查备份。")
+            }
+        }.navigationTitle("本机数据与隐私")
+    }
+}
+private struct LicensesView:View {
+    var body:some View {
+        List {
+            Text("公式参考 Pearson Edexcel IAL Physics 2018 Issue 3 和 WPH15/01 公式表。题名及检索词独立整理。其他课程与课堂延伸另列。本应用与考试局无隶属关系。")
+            Text("文字识别采用 PP-OCRv6，公式识别采用 PP-FormulaNet Plus-S，均以 Core ML 运行。英文使用设备上的 Baskerville Italic。中文备用字体为志莽行。")
+            ForEach(["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt","Licenses/KaTeX-LICENSE.txt","Licenses/ZhiMangXing-OFL.txt"],id:\.self){ item in
+                NavigationLink {
+                    ScrollView {
+                        Text((try? String(contentsOf:Assets.root.appendingPathComponent(item),encoding:.utf8)) ?? "许可文件暂时不可用。")
+                            .font(.footnote).textSelection(.enabled).padding()
+                    }.navigationTitle("资源许可").navigationBarTitleDisplayMode(.inline)
+                } label:{Text(URL(fileURLWithPath:item).lastPathComponent)}
+            }
+        }.navigationTitle("离线资源与许可")
+    }
+}
