@@ -37,17 +37,22 @@ struct StrokeMap {
     init(drawing:PKDrawing,size:CGSize) {
         var data=[InkBinding.Source:[CGRect]]()
         var shades=[InkBinding.Source:String]()
+        var lastColor:UIColor?, lastHex:String?
         let light=UITraitCollection(userInterfaceStyle:.light)
         let scale=CGAffineTransform(scaleX:1/max(1,size.width),y:1/max(1,size.height))
-        for s in drawing.strokes {
+        for s in drawing.strokes where s.ink.inkType != .marker && s.ink.inkType != .monoline {
             let bound=s.renderBounds.applying(scale)
             guard !bound.isEmpty,!bound.isInfinite,!bound.isNull else {continue}
             let key=InkBinding.Source(s)
             data[key,default:[]].append(bound)
+            let color=s.ink.color
+            if let lastHex, color.isEqual(lastColor) {shades[key]=lastHex;continue}
             var red:CGFloat=0,green:CGFloat=0,blue:CGFloat=0,alpha:CGFloat=1
-            if s.ink.color.resolvedColor(with:light).getRed(&red,green:&green,blue:&blue,alpha:&alpha) {
+            if color.resolvedColor(with:light).getRed(&red,green:&green,blue:&blue,alpha:&alpha) {
                 func byte(_ v:CGFloat)->Int {Int((min(1,max(0,v))*255).rounded())}
-                shades[key]=String(format:"#%02X%02X%02X",byte(red),byte(green),byte(blue))
+                lastColor=color
+                lastHex=String(format:"#%02X%02X%02X",byte(red),byte(green),byte(blue))
+                shades[key]=lastHex
             }
         }
         areas=data
@@ -63,7 +68,7 @@ struct StrokeMap {
             if unique.count==1 {result.rows[r][i].inkColor=unique.first;continue}
             var weights=[String:CGFloat]()
             let rect=v.originalFrame
-            for key in sources(for:rect) {
+            for key in sources(for:rect,cell:v.cell != nil) {
                 guard let hex=colors[key],let sources=areas[key] else {continue}
                 for area in sources {
                     let a=rect.intersection(area)
@@ -77,13 +82,17 @@ struct StrokeMap {
     func touches(_ source:InkBinding.Source,_ rect:CGRect)->Bool {
         areas[source]?.contains(where:{$0.intersects(rect)})==true
     }
-    func sources(for rect:CGRect)->Set<InkBinding.Source> {
+    func sources(for rect:CGRect,cell:Bool=false)->Set<InkBinding.Source> {
         var paths=Set<InkBinding.Source>()
         var fallback=Set<InkBinding.Source>()
         for (k,values) in areas {
             for r in values where r.intersects(rect) {
                 let hit=rect.intersection(r)
-                if hit.width*hit.height>0.13*min(r.width*r.height,rect.width*rect.height) ||
+                // A wide stroke's antialiased bounds can graze a neighbouring
+                // script. Prefer owners centred in the glyph or substantially
+                // covered by it. Retain the line-mode fallback for tiny marks.
+                if hit.width*hit.height > (cell ? 0.48*r.width*r.height :
+                    0.13*min(r.width*r.height,rect.width*rect.height)) ||
                    rect.contains(CGPoint(x:r.midX,y:r.midY)) {
                     paths.insert(k)
                 } else {fallback.insert(k)}
@@ -188,7 +197,8 @@ struct LockedInk {
         collect(removed)
         // A resurrected fragment must not compete with a newer manual edit.
         for r in revived where !keep.contains(where: {
-            !$0.paths.isDisjoint(with:r.paths) && $0.fragment.frame.intersects(r.fragment.frame)
+            $0.fragment.id==r.fragment.id ||
+            (!$0.paths.isDisjoint(with:r.paths) && $0.fragment.frame.intersects(r.fragment.frame))
         }) {keep.append(r)}
         current=keep
         var fresh=page
@@ -245,12 +255,12 @@ struct LockedInk {
         for item in fragments {
             if let n=positions[item.id] {
                 let original=current[n].fragment
-                if item.value != original.value || item.kind != original.kind || item.note != original.note || item.inkColor != original.inkColor {
+                if item != original {
                     current[n].fragment=item;changed=true
                 }
                 continue
             }
-            let sources=strokes.sources(for:item.originalFrame)
+            let sources=strokes.sources(for:item.originalFrame,cell:item.cell != nil)
             guard !sources.isEmpty else {continue}
             current.append(InkBinding(fragment:item,paths:sources))
             positions[item.id]=current.count-1

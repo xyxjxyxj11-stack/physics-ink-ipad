@@ -147,7 +147,7 @@ enum GreekSymbols {
     // A focused second reading for characters that lose their case or
     // alphabet in an isolated cell. Use only fonts already on the device.
     private static let pairs:[(String,Shape)] = {
-        let symbols=Set("0OoΟοκΚΦφϕΠπuUvVsSνυxXyYzZ".map(String.init))
+        let symbols=Set("0OoΟοκΚΦφϕΠπuUvVsSνυxXyYzZIl1wWωpPρλΛ".map(String.init))
         var shapes=bank.filter{symbols.contains($0.0)}
         for name in ["Baskerville-Italic","HelveticaNeue","Palatino-Italic","Georgia-Italic","STIXGeneral-Italic"] {
             let font=CTFontCreateWithName(name as CFString,74,nil)
@@ -161,7 +161,8 @@ enum GreekSymbols {
     private static func pairCosts(_ g:Gray,_ box:Box,_ choices:String)->[String:Float] {
         // Enlarging a tiny letter would give artificial weight to a few
         // pixels. Leave these to the two sequence readers.
-        guard min(box.width,box.height)>=Shape.n,
+        let stem=choices=="Il1" && box.height>=Shape.n && box.width>=8
+        guard stem || min(box.width,box.height)>=Shape.n,
               let grid=try? g.crop(box).resized(Shape.n,Shape.n),
               let input=Shape(grid,ratio:Float(box.width)/Float(box.height)) else {return [:]}
         var best=[String:Float]()
@@ -173,10 +174,11 @@ enum GreekSymbols {
     }
     /// No decision if two outlines are nearly identical. Never identify a
     /// symbol outside the small group already suggested by the recognizers.
-    static func distinctShape(_ g:Gray,_ box:Box,_ choices:String)->String? {
+    static func distinctShape(_ g:Gray,_ box:Box,_ choices:String,
+                              limit:Float=0.16,lead:Float=0.04)->String? {
         let ranked=pairCosts(g,box,choices).sorted{$0.value<$1.value}
         guard ranked.count==choices.count,ranked.count>=2,
-              ranked[0].value<0.16,ranked[0].value+0.04<ranked[1].value else {return nil}
+              ranked[0].value<limit,ranked[0].value+lead<ranked[1].value else {return nil}
         return ranked[0].key
     }
     static func letterOval(_ g:Gray,_ box:Box)->Bool {
@@ -216,14 +218,19 @@ enum GreekSymbols {
         }
         let fm=ascii(f),to=ascii(t)
         if preferGreek {
+            if (t != "n" || ocr.score<0.90),
+               let symbol=barSymbol(g,box,formula:f,text:t) {return result(symbol,true)}
             let group:String?
             let symbols:Set<String>=[a ?? "",b ?? ""]
             if !symbols.isDisjoint(with:["π","Π"]) {group="πΠ"}
             else if !symbols.isDisjoint(with:["Φ","φ","ϕ"]) {group="Φφϕ"}
-            else if (fm=="K" && to=="K") || a=="κ" || b=="κ" {group="κΚ"}
-            else if (to=="O" && math.score<0.65) || (to=="0" && fm=="O") {group="οΟ0"}
+            else if to=="K" || a=="κ" || b=="κ" {group="κΚ"}
+            else if a=="λ" || a=="Λ" || b=="λ" || b=="Λ" || t=="入" {group="λΛ"}
+            else if to=="O" && (math.score<0.65 || ocr.score<0.65) || to=="0" && fm=="O" {group="οΟ0"}
             else {group=nil}
             if let group,let best=distinctShape(g,box,group),best != "0" {return result(best,true)}
+            if group=="Φφϕ",b=="φ",a==nil,
+               distinctShape(g,box,"Φφϕ",limit:0.33,lead:0.15)=="ϕ" {return result("ϕ",true)}
             if to=="0" && fm=="O" {return nil}
         }
         // Both decoders reading Latin (especially v/V, p/P or w/W) is not
@@ -288,6 +295,12 @@ enum GreekSymbols {
             return result(suggested,true)
         }
         if let nearest,nearest.value<0.58 && nearest.value+0.20<latin {
+            // A curly pi has a horizontal roof. Without it a supported
+            // double curve can be omega, provided neither model said pi.
+            if nearest.key=="ϖ",a==nil,b==nil,cost("ω")<0.55,cost("ω")+0.10<latin,
+               g.inkBox(Box(box.l+box.width*2/5,box.t,box.r-box.width*2/5,box.t+box.height/5),below:185)==nil {
+                return result("ω",true)
+            }
             let strongLatin=(to != nil && ocr.score>0.50) || (fm != nil && math.score>0.50)
             let distinctive="αβδεζηθλμξπρσφψωΓΔΘΛΞΠΣΦΨΩ".contains(nearest.key)
             if preferGreek || !strongLatin || distinctive && nearest.value+0.24<latin {
@@ -313,6 +326,42 @@ enum GreekSymbols {
         }
         if let id=primary,let symbol=lookalikes[id] ?? similar[id] {return result(symbol,true)}
         if let nearest,nearest.value<0.9 {return result(nearest.key,true)}
+        return nil
+    }
+
+    /// The Greek tool can use the overhang of a top bar and the shape of
+    /// both legs. A bare horizontal stroke, T or gamma lacks the second leg.
+    private static func barSymbol(_ g:Gray,_ box:Box,formula:String,text:String)->String? {
+        guard box.width>=16,box.height>=18 else {return nil}
+        if formula == #"\equiv"# || text=="三" || formula == #"\Pi"# {
+            var bars=0,blank=true,broad=0
+            for y in box.t..<box.b {
+                let stripe=g.inkBox(Box(box.l,y,box.r,y+1),below:185)
+                if stripe==nil {blank=true;continue}
+                if blank {bars+=1;blank=false}
+                if let stripe,stripe.width*2>=box.width {broad+=1}
+            }
+            if bars==3 && broad>=3 {return "Ξ"}
+        }
+        guard [#"\Pi"#,#"\Gamma"#,#"\sq"#].contains(formula),
+              text=="n" || text.contains("π") || text=="∏" else {return nil}
+        let side=max(1,box.width/3)
+        guard g.inkBox(Box(box.l,box.cy,box.l+side,box.b),below:185) != nil,
+              g.inkBox(Box(box.r-side,box.cy,box.r,box.b),below:185) != nil,
+              g.inkBox(Box(box.l+side,box.cy,box.r-side,box.b),below:185)==nil,
+              let top=g.inkBox(Box(box.l,box.t,box.r,box.t+box.height/5),below:185),
+              top.width*10>=box.width*9 else {return nil}
+        let strong=(top.t..<top.b).contains { y in
+            let count=(top.l..<top.r).filter { g.pixels[y*g.width+$0]<185 }.count
+            return count*4>=box.width*3
+        }
+        guard strong else {return nil}
+        if text=="n" && box.width*5>=box.height*4 && formula != #"\sq"# {return "π"}
+        if text.contains("π"),text.count>1 {return "π"}
+        if formula == #"\Pi"# && box.width*10>box.height*11,
+           let mid=g.inkBox(Box(box.l,box.cy,box.r,box.cy+1),below:185),
+           mid.width*4<=top.width*3 {return "π"}
+        if text=="n" {return "Π"}
         return nil
     }
 }

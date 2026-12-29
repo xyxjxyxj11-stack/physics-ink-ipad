@@ -164,14 +164,61 @@ actor PageEngine {
             }
             return (original.tex,"核对开头的 v、ν 或 w")
         }
-        guard original.note.isEmpty,value.contains("frac"),library.bonus(value)==0,
-              value.hasRx(#"^[A-Za-z]=\\(?:d|t)?frac\{[A-Za-z]\}\{[A-Za-z]\}$"#),
-              let crop=PageLayout.numerator(image),let words=lines,let math=equations else {return original}
-        try Task.checkCancellation()
-        let letter=try words.read(crop)
-        guard letter.score>0.90,letter.value.tight.count==1,
-              let result=try library.recoverNumerator(value,ocr:hint,word:letter,math:math.read(crop)) else {return original}
-        return (result,"单独识别了分子，请核对分子和变量大小写")
+        guard original.note.isEmpty,value.contains("frac"),library.bonus(value)==0 else {return original}
+        if value.hasRx(#"^[A-Za-z]=\\(?:d|t)?frac\{[A-Za-z]\}\{[A-Za-z]\}$"#),
+           let crop=PageLayout.numerator(image),let words=lines,let math=equations {
+            try Task.checkCancellation()
+            let letter=try words.read(crop)
+            if letter.score>0.90,letter.value.tight.count==1,
+               let result=try library.recoverNumerator(value,ocr:hint,word:letter,math:math.read(crop)) {
+                return (result,"单独识别了分子，请核对分子和变量大小写")
+            }
+        }
+        if let restored=try readRatio(value,hint:hint,image:image) {
+            return (restored,"按独立笔迹核对分式的字母和大小写")
+        }
+        return original
+    }
+    /// The library cannot supply the spelling of a custom ratio. Preserve
+    /// both expressions, replacing only single letters that two independent
+    /// readers agree on at the actual location. Never infer a sign or index.
+    private func readRatio(_ value:String,hint:String,image:Gray) throws -> String? {
+        guard value.hasRx(#"^[A-Za-z]=\\(?:d|t)?frac\{[^{}]{1,20}\}\{[^{}]{1,20}\}$"#),
+              hint.tight.hasRx(#"^[A-Za-z]="#),
+              let boxes=PageLayout.separatedRatio(image),let words=lines,let math=equations else {return nil}
+        let pieces=value.components(separatedBy:"{")
+        let original=[String(value.prefix(1)),String(pieces[1].dropLast()),String(pieces[2].dropLast())]
+        var result=original
+        for (i,position) in [boxes.left,boxes.top,boxes.bottom].enumerated() {
+            let token=original[i]
+            guard let box=position,token.count==1,let letter=token.first,letter.isASCII,letter.isLetter,
+                  box.height>=16,box.width*4<=box.height*7 else {continue}
+            if i==0 && hint.tight.hasPrefix(token+"=") {continue}
+            try Task.checkCancellation()
+            let crop=cut(image,box)
+            let text=try words.read(crop)
+            let candidate=text.value.tight
+            guard text.score>0.93,candidate.count==1,candidate != token,
+                  let ch=candidate.first,ch.isASCII,ch.isLetter else {continue}
+            if i==0 {
+                guard hint.tight.hasPrefix(candidate+"=") else {return nil}
+                if candidate.lowercased()==token.lowercased() {
+                    let letters=hint.tight.dropFirst(2).filter{$0.isLetter && $0.isASCII}
+                    let right=(original[1]+original[2]).lowercased()
+                    guard letters.allSatisfy({right.contains($0.lowercased())}) else {continue}
+                }
+            } else if candidate.lowercased()==token.lowercased() {
+                // Isolated samples lose the neighbouring x-height reference.
+                continue
+            }
+            let equation=try math.read(crop)
+            guard equation.score>0.82,GridReader.shortMath(equation.value)==candidate else {continue}
+            result[i]=candidate
+        }
+        guard result != original else {return nil}
+        let updated=result[0]+pieces[0].dropFirst()+"{"+result[1]+"}{"+result[2]+"}"
+        guard library.bonus(updated)==0 else {return nil}
+        return updated
     }
     private func vertical(_ im:Gray,box:Box) throws -> Fragment? {
         guard box.height*10>=box.width*15,box.width>11 else {return nil}

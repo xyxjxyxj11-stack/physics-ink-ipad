@@ -83,6 +83,9 @@ private struct CellWorksheet {
             try await GridControls.exercise(engine)
             try await GridControls.outsideFonts(engine)
         }
+        if CommandLine.arguments.contains("--pairs") {
+            try await GridControls.ambiguousSymbols(engine)
+        }
     }
 }
 
@@ -122,6 +125,39 @@ private extension CellWorksheet {
 }
 
 private enum GridControls {
+    /// Keep confusable characters at equal visual sizes. There is intentionally
+    /// no equation or neighbouring case evidence to disambiguate identical forms.
+    static func ambiguousSymbols(_ engine:PageEngine) async throws {
+        let faces=["AvenirNext-Regular","CourierNewPSMT","Verdana","ChalkboardSE-Regular",
+                   "BradleyHandITCTT-Bold","Georgia","AmericanTypewriter","HoeflerText-Regular"]
+        let tex=Dictionary(uniqueKeysWithValues:GreekSymbols.palette.map{($0.symbol,$0.tex)})
+        let greek=Set(tex.values)
+        for mode:CellMode in [.physics,.greek,.auto] {
+            var hits=0,total=0,foreign=0
+            for (i,name) in faces.enumerated() {
+                let font=GreekFixtures.font(name)
+                guard CTFontCopyPostScriptName(font) as String == name else {continue}
+                let letters=mode == .greek ? "νρωλΛ" : "νvVρpPωwWλΛIl1"
+                for symbol in letters {
+                    guard let path=GreekFixtures.path(symbol,font) else {continue}
+                    let original=try GreekFixtures.raster(path,cap:82)
+                    var sheet=CellWorksheet([91,111,79][i%3],2,2)
+                    try sheet.paste(original.crop(original.inkBox()!),0,0,.base)
+                    let result=try await engine.parseCells(sheet.page,grid:sheet.grid,mode:mode)
+                    let actual=result.rows.first?.first?.value ?? ""
+                    let want=tex[String(symbol)] ?? String(symbol)
+                    if symbol.isASCII && greek.contains(actual) {foreign+=1}
+                    if actual==want {hits+=1}
+                    total+=1
+                    print(["PAIR",name,mode.rawValue,want,actual,want==actual ? "ok":"miss"].joined(separator:"\t"))
+                }
+            }
+            print("REPORT pairs-"+mode.rawValue,hits,"/",total,"Latin/digit to Greek",foreign)
+            if !CommandLine.arguments.contains("--report") {
+                try verify(total>0 && foreign==0,"isolated Latin letter changed alphabet")
+            }
+        }
+    }
     /// Shape templates and high-level formula matching must not conceal
     /// failures on isolated symbols in fonts outside the reference set.
     static func outsideFonts(_ engine:PageEngine) async throws {

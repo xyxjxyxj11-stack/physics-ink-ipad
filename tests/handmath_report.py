@@ -3,7 +3,8 @@ from pathlib import Path
 from collections import Counter
 import csv,sys
 out=Path('tmp/handmath')
-if '--ial' in sys.argv:out=out/'ial'
+if '--custom' in sys.argv:out=out/'custom'
+elif '--ial' in sys.argv:out=out/'ial'
 def records(name):
     with (out/name).open() as source:return list(csv.DictReader(source,delimiter='\t'))
 rows=records('engine.tsv')

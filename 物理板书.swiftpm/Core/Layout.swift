@@ -88,6 +88,36 @@ enum PageLayout {
               abs(top.cx-bottom.cx)*4<=q.width else {return nil}
         return g.crop(top,margin:max(2,top.height/10))
     }
+    /// Isolate a simple ratio to the right of a single equals sign. A
+    /// descender can touch the bar. Never use that part as letter evidence.
+    static func separatedRatio(_ g:Gray)->(left:Box,top:Box?,bottom:Box?)? {
+        guard let box=g.inkBox(below:185) else {return nil}
+        let columns=parts(g,box,gap:0.036)
+        guard columns.count==3,equalsColumn(g,columns[1]).count==1 else {return nil}
+        let q=columns[2]
+        guard q.height>=36,q.width>=26 else {return nil}
+        let bands=runs(spans(g,q,horizontal:true),limit:1,bridge:0)
+        guard (2...3).contains(bands.count) else {return nil}
+        func bounds(_ range:Range<Int>)->Box? {
+            g.inkBox(Box(q.l,q.t+range.lowerBound,q.r,q.t+range.upperBound),below:185)
+        }
+        guard let top=bounds(bands[0]),let bottom=bounds(bands[bands.count-1]),
+              min(top.height,bottom.height)*5>=q.height else {return nil}
+        if bands.count==2 {
+            guard fractionStroke(g,q),abs(columns[1].cy-q.cy)*5<=q.height,
+                  abs(top.cx-bottom.cx)*4<=q.width else {return nil}
+            if top.width*5>=q.width*4,top.height*2>=q.height,
+               bottom.width*5<q.width*4 {return (columns[0],nil,bottom)}
+            if bottom.width*5>=q.width*4,bottom.height*2>=q.height,
+               top.width*5<q.width*4 {return (columns[0],top,nil)}
+            return nil
+        }
+        guard let bar=bounds(bands[1]),
+              bar.width*5>=q.width*4,bar.height*5<=bar.width,
+              abs(bar.cy-q.cy)*5<=q.height,abs(bar.cy-columns[1].cy)*4<=q.height,
+              abs(top.cx-bar.cx)*4<=q.width,abs(bottom.cx-bar.cx)*4<=q.width else {return nil}
+        return (columns[0],top,bottom)
+    }
     /// An equals sign has two short parallel strokes, separated by clear ink-free
     /// space. One x column may contain several such signs in a derivation.
     private static func equalsColumn(_ g:Gray,_ column:Box) -> [Box] {

@@ -34,5 +34,5 @@ with tempfile.TemporaryDirectory(prefix='InkUI-') as folder:
     res=subprocess.run([exe],env=env,timeout=180)
     if res.returncode:sys.exit(res.returncode)
     images=sorted(tmp.glob('*.png'))
-    if len(images)!=36:raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
+    if len(images)!=39:raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
     for image in images:shutil.copyfile(image,out/image.name)

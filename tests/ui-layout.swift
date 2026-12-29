@@ -94,6 +94,12 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         model.cellMode = .physics
         try await sample()
         let first=model.page.parts
+        guard let v=first.first(where:{$0.value=="v"}) else {throw InkError.problem("Expected v for popup")}
+        paper.onFingerTap?(CGPoint(x:v.frame.midX,y:v.frame.midY))
+        guard model.quickEdit?.id==v.id else {throw InkError.problem("No editing popup")}
+        try await capture("correction",1194,834)
+        try await capture("correction-narrow",320,720)
+        model.quickEdit=nil
         for (w,h) in [(1194,834),(1081,786),(991,720),(866,680),(834,1194),(701,748),
                       (581,785),(491,738),(416,712),(355,756),(320,720)] {
             try await capture("board-"+String(w),w,h)
@@ -173,6 +179,7 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             try bytes.write(to:dir.appendingPathComponent("choices-"+name+".png"))
             menu.willMove(toParent:nil);menu.view.removeFromSuperview();menu.removeFromParent()
         }
+        try await options(RecentTypefaces(model:model),"recent",width:350,height:593)
         for kind in [FormulaBand.Kind.integral,.decay] {
             try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),
                                             lengths:.constant([:])),kind.rawValue)

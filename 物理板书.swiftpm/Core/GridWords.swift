@@ -30,12 +30,22 @@ enum GridWords {
                 }
                 guard (4...24).contains(run.count) else {continue}
                 try Task.checkCancellation()
+                // Writing near the upper or lower guide is common. Measure
+                // displacement from this run's neighbours, not the middle of
+                // every square. The shift must be coherent, stay within the
+                // same cells and still pass the script and operator vetoes.
+                let offsets=run.map{$0.ink.cy-$0.box.cy}.sorted()
+                let center=offsets[offsets.count/2]
+                let height=run[0].box.height
+                let shifted=abs(center)*10<=height*3 &&
+                    offsets.allSatisfy { abs($0-center)*6<=height }
                 // An operator or an index vetoes the entire run. Do not break a
                 // formula at '=' and then mistake one side for English.
                 guard run.allSatisfy({ t in
                     !relations.contains(t.at.row) && t.fixed.isEmpty && t.ink.height*4>=t.box.height &&
                     abs(t.ink.cx-t.box.cx)*5<=t.box.width &&
-                    abs(t.ink.cy-t.box.cy)*5<=t.box.height &&
+                    (abs(t.ink.cy-t.box.cy)*5<=t.box.height ||
+                     (shifted && abs(t.ink.cy-t.box.cy)*3<=t.box.height)) &&
                     GridReader.operatorSign(page,t.ink)==nil &&
                     grid.samples(t,on:page,mode:.auto).map(\.slot)==[.whole]
                 }) else {continue}
@@ -56,18 +66,43 @@ enum GridWords {
         let height=run.map{$0.ink.height}.max()!
         let pad=max(2,height/5)
         let width=run.reduce(pad){$0+$1.ink.width+pad}
-        var line=Gray(width,height+2*pad),x=pad
-        // A tight baseline makes isolated I/l/1 and O/o/0 much less ambiguous.
-        for t in run {
-            let b=t.ink,y=height+pad-b.height
-            for row in 0..<b.height {
-                let src=(b.t+row)*page.width+b.l,dst=(y+row)*width+x
-                line.pixels[dst..<(dst+b.width)]=page.pixels[src..<(src+b.width)]
+        // The second pass can restore the tail of a descender that was
+        // aligned with the baseline. Only the temporary OCR strip is moved.
+        func read(_ tails:Set<Int>) throws -> Reading {
+            let drop=tails.isEmpty ? 0:max(2,height/4)
+            var line=Gray(width,height+2*pad+drop),x=pad
+            for (i,t) in run.enumerated() {
+                let b=t.ink,y=height+pad-b.height+(tails.contains(i) ? drop:0)
+                for row in 0..<b.height {
+                    let src=(b.t+row)*page.width+b.l,dst=(y+row)*width+x
+                    line.pixels[dst..<(dst+b.width)]=page.pixels[src..<(src+b.width)]
+                }
+                x+=b.width+pad
             }
-            x+=b.width+pad
+            return try reader.read(line)
         }
-        let reading=try reader.read(line)
-        let s=reading.value.tight
+        var reading=try read([])
+        var s=reading.value.tight
+        if s.count==run.count,reading.score>=0.80,
+           s.allSatisfy({$0.isASCII && ($0.isLetter || $0=="9")}),
+           reading.lowest<0.72 || s.dropFirst().contains(where:{!$0.isLowercase}) {
+            let chars=Array(s)
+            let tails=Set(run.indices.filter { i in
+                "gpqyj9".contains(chars[i].lowercased()) && run[i].ink.height*5>=height*4
+            })
+            if !tails.isEmpty && tails.count*2<run.count {
+                let second=try read(tails)
+                let candidate=second.value.tight
+                // Verify every letter. A 9 is a possible g only if the
+                // repeated reading actually recognizes the letter there.
+                if candidate.count==s.count,second.lowest>=0.72,
+                   candidate.dropFirst().allSatisfy({$0.isLowercase}),
+                   candidate.lowercased()==s.lowercased().replacingOccurrences(of:"9",with:"g") {
+                    reading=second
+                    s=candidate
+                }
+            }
+        }
         guard s.count==run.count,reading.score>=0.91,reading.lowest>=0.72,
               s.allSatisfy({$0.isASCII && $0.isLetter}) else {return nil}
         let lower=s.lowercased()

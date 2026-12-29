@@ -70,6 +70,8 @@ struct BoardHome:View {
     @State private var archiveWork:Task<Void,Never>?
     @State private var archiveText=""
     @State private var prefs=false
+    @State private var typefaces=false
+    @State private var detailed:Fragment?
     @State private var formulas=false
     @State private var review=false
     @State private var goodnotes=false
@@ -95,10 +97,16 @@ struct BoardHome:View {
                 VStack(spacing:12) {
                     Image(systemName:"pencil.and.scribble").font(.system(size:31,weight:.light))
                     Text(model.pencilOnly ? "用 Apple Pencil 直接写":"用手指或 Apple Pencil 直接写").font(.headline.weight(.medium))
-                    Text(paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后在原处排版，双指缩放").font(.subheadline)
+                    Text(model.drawingOnly ? "纯手写，重新打开识别也会保留图形":
+                            paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后在原处排版，双指缩放").font(.subheadline)
                 }.foregroundStyle(Color.ink.opacity(0.38)).allowsHitTesting(false)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        .overlay {
+            if let item=model.quickEdit,!model.raw,!model.lasso {
+                QuickCorrection(model:model,chosen:item){detailed=$0}.id(item.id)
+            }
+        }
     }
     @ViewBuilder private func indicator(width: CGFloat) -> some View {
         if let placement=paper.placement {
@@ -117,7 +125,8 @@ struct BoardHome:View {
             if model.checking {ProgressView().controlSize(.small)}
             else if width>455 {Image(systemName:model.raw ? "pencil.and.outline":"checkmark.circle").foregroundStyle(Color.pine)}
             if width>390 {
-                Text(model.raw ? "原笔迹":model.status).lineLimit(1).font(.footnote).foregroundStyle(.secondary)
+                Text(model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status)
+                    .lineLimit(1).font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -238,8 +247,16 @@ struct BoardHome:View {
                     }
                     indicator(width:proxy.size.width)
                     Spacer(minLength:0)
-                    if wide {
-                        Text(model.fontLabel+"  ·  "+model.englishFace.title).lineLimit(1).font(.footnote).foregroundStyle(.secondary)
+                    if proxy.size.width>=540 {
+                        Button {typefaces=true} label:{
+                            HStack(spacing:6) {
+                                if wide {Text(model.fontLabel+"  ·  "+model.englishFace.title).lineLimit(1).font(.footnote)}
+                                else if proxy.size.width>750 {Text(model.englishFace.title).lineLimit(1).font(.footnote)}
+                                else {Image(systemName:"textformat")}
+                                Image(systemName:"chevron.up").font(.caption2)
+                            }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                        }.accessibilityLabel("快速切换字体").accessibilityValue(model.englishFace.title)
+                            .popover(isPresented:$typefaces,arrowEdge:.bottom){RecentTypefaces(model:model)}
                         Spacer(minLength:0)
                     }
                     Button {paper.go(paper.index-1)}label:{Image(systemName:"chevron.left").frame(width:36,height:42)}.disabled(paper.index<=0).accessibilityLabel("上一页")
@@ -271,7 +288,7 @@ struct BoardHome:View {
         .onChange(of:paper.document?.id){_,_ in model.documentTab = .thumbnails}
         .onChange(of:phase){_,next in
             if next != .active {model.inactive()}
-            let idle = next == .background && archiveWork==nil && model.quickEdit==nil &&
+            let idle = next == .background && archiveWork==nil && model.quickEdit==nil && detailed==nil && !typefaces &&
                 !review && !goodnotes && !importing && share==nil && paper.safeForUpdate()
             updates.activate(!idle)
         }
@@ -282,10 +299,10 @@ struct BoardHome:View {
             if confirmed {fontRightsConfirmed=true;pick(.font)}
         } }
         .sheet(isPresented:$review) {ReviewList(model:model)}
-        .sheet(item:$model.quickEdit){ chosen in
+        .sheet(item:$detailed){ chosen in
             NavigationStack {
                 FragmentEditor(value:chosen,engine:model.engine,apply:model.correct)
-                    .toolbar {ToolbarItem(placement:.cancellationAction){Button("取消"){model.quickEdit=nil}}}
+                    .toolbar {ToolbarItem(placement:.cancellationAction){Button("取消"){detailed=nil}}}
             }
         }
         .sheet(item:$share) {ShareItem(file:$0)}

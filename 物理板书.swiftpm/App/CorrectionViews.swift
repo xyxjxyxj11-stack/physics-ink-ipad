@@ -11,10 +11,16 @@ struct Preferences:View {
             Form {
                 Section {
                     Toggle("仅用 Apple Pencil 书写",isOn:$model.pencilOnly)
-                    HStack {
-                        Text("停笔等待")
-                        Slider(value:$model.delay,in:0.45...2.5,step:0.05)
-                        Text("\(model.delay,specifier:"%.2f") 秒").monospacedDigit()
+                    Toggle("跟随书写速度排版",isOn:$model.adaptive)
+                    if model.adaptive {
+                        Text("自动等待约 0.2–0.4 秒。多笔字还没写完就排版时，可关闭此项并延长等待。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Text("停笔等待")
+                            Slider(value:$model.delay,in:0.20...2.5,step:0.05)
+                            Text("\(model.delay,specifier:"%.2f") 秒").monospacedDigit()
+                        }
                     }
                     Toggle("爱德思公式辅助校正",isOn:$model.assist)
                 } footer:{Text("随笔迹比对 IAL 公式与常用写法，帮助区分速度 v、电压 V 和下标。可能影响含义的改动会标记供核对。")}

@@ -499,6 +499,112 @@ private extension Gray {
         if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
     }
 
+    func writing() async throws {
+        var rhythm=WritingRhythm()
+        let math=rhythm.wait(mode:.physics,onGrid:true,mixed:false)
+        let han=rhythm.wait(mode:.chinese,onGrid:true,mixed:false)
+        expect((0.2...0.25).contains(math) && (0.35...0.40).contains(han) && math<han,
+               "short symbol delay and room to finish Chinese strokes")
+        rhythm.lifted(at:20);rhythm.lifted(at:20.15);rhythm.began(at:20.28)
+        expect(rhythm.wait(mode:.physics,onGrid:true,mixed:false)==0.40,"adaptation ignores duplicate callbacks and clamps long gaps")
+        rhythm.lifted(at:20.4);rhythm.began(at:22.5)
+        expect(rhythm.wait(mode:.physics,onGrid:true,mixed:false)==math,"new phrase resets wait")
+        session.adaptive=false;session.delay=0.76
+        expect(BoardSession().effectiveDelay==0.76,"fixed pause reopens")
+        session.adaptive=true
+        expect(BoardSession().adaptive,"automatic pause reopens")
+        paper.configureGrid(visible:false)
+        session.toggle(.chinese);session.toggle(.formula)
+        session.preferGreek(true)
+        expect(session.cellMode == .greek && !paper.gridVisible,"Greek mode respects hidden guides")
+        session.preferGreek(false)
+        expect(session.formulaEnabled && session.englishEnabled && !session.chineseEnabled && !paper.gridVisible,
+               "Greek mode restores last language combination")
+        let revived=BoardSession()
+        expect(revived.englishEnabled && revived.formulaEnabled && !revived.chineseEnabled,"mixed formula setting reopens")
+        session.toggle(.formula);session.toggle(.english)
+        expect(session.drawingOnly && paper.sketching && BoardSession().drawingOnly,
+               "closing all four choices activates persistent drawing")
+        session.toggle(.formula)
+        expect(session.cellMode == .physics && !session.drawingOnly && !paper.sketching,"one tap returns from sketch")
+        for i in [2,6,10,6] {session.chooseEnglish(NoteFace.all[i])}
+        let faces=[6,10,2].map{NoteFace.all[$0]}
+        expect(session.recentEnglish==faces && BoardSession().recentEnglish==faces,"three unique recent faces in use order")
+        session.toggle(.formula)
+        session.toggle(.integral)
+        try paper.place(at:CGPoint(x:132,y:130))
+        expect(!paper.gridVisible && paper.integralEnabled && !session.drawingOnly && session.sketchOnly,
+               "one integral in a sketch does not reset hidden grids")
+        let strokes=PenFixture.gridSample().strokes
+        func sketch(_ v:PKStroke)->PKStroke {
+            // A fresh PKStrokePath, like a new pencil gesture. Reusing
+            // the exact old path UUID would intentionally simulate Undo.
+            let path=PKStrokePath(controlPoints:Array(v.path),creationDate:v.path.creationDate.addingTimeInterval(30))
+            return PKStroke(ink:PKInk(.monoline,color:.black),path:path,randomSeed:v.randomSeed+200)
+        }
+        try await write(PKDrawing(strokes:[sketch(strokes[0])]))
+        expect(session.page.parts.map(\.value)==[#"\int"#],"integral-only recognizes the designated cell")
+        try await write(PKDrawing(strokes:paper.canvas.drawing.strokes+[sketch(strokes[3])]))
+        expect(session.page.parts.map(\.value)==[#"\int"#] && paper.handwriting.strokes.count==1,
+               "adjacent sketch outside integral remains handwritten")
+        session.toggle(.integral)
+        session.toggle(.formula)
+        session.changed(immediate:true);try await settled()
+        expect(!paper.gridVisible && session.page.parts.count==1 && paper.handwriting.strokes.count==1,
+               "restarting formula recognition ignores old sketches")
+        try await write(PKDrawing())
+        expect(paper.bands.isEmpty,"erasing a closed integral releases its square")
+        try await write(PKDrawing(strokes:[strokes[0],strokes[2]]))
+        report("rewritten after integral")
+        guard let base=session.page.parts.first(where:{$0.cell?.slot == .base}),
+              let square=session.page.parts.first(where:{$0.cell?.slot == .upper}) else {
+            throw InkError.problem("Missing paired script "+session.page.plain)
+        }
+        func options(_ item:Fragment)->[QuickChoice] {
+            QuickChoice.suggestions(for:item,among:session.page.parts,grid:paper.recognitionGrid)
+        }
+        paper.onFingerTap?(CGPoint(x:base.frame.midX,y:base.frame.midY))
+        expect(session.quickEdit?.id==base.id && options(base).map(\.label).contains("ν"),"tap v offers Greek nu")
+        session.quickEdit=nil
+        guard let nu=options(base).first(where:{$0.label=="ν"})?.fragment,
+              let down=options(square).first(where:{$0.label=="下标"})?.fragment else {throw InkError.problem("Missing candidates")}
+        expect(!options(square).contains(where:{$0.label=="主格"}) && options(square).first?.label=="下标",
+               "script shortcut first, no move onto occupied base")
+        session.correct(nu);try await settled()
+        session.correct(down);try await settled()
+        let pair=session.page.parts
+        expect(pair.map(\.value)==[#"\nu"#,"2"] && pair.map(\.id)==[base.id,square.id] &&
+               pair.last?.frame==down.frame && down.originalFrame==square.originalFrame &&
+               session.page.plain.contains("_{2}"),"two taps correct value and script position without moving ink")
+        paper.save()
+        let fresh=BoardSession()
+        fresh.connect();try await settled(fresh)
+        expect(unchanged(pair,in:fresh.page.parts) && fresh.page.parts.last?.cell==down.cell &&
+               fresh.page.plain==session.page.plain,"corrected positions survive a complete reopen")
+        fresh.interrupt()
+        try await write(PKDrawing(strokes:Array(strokes.prefix(3))))
+        let after=session.page.parts
+        expect(after.count==2 && after.last?.value=="2" && after.last?.frame==down.frame,"new stroke cannot overwrite a corrected slot")
+        var keep=nu;keep.kind = .ink;keep.note=""
+        session.correct(keep);try await settled()
+        expect(session.page.parts.first(where:{$0.id==keep.id})?.kind == .ink,"keep original handwriting in a single slot")
+        try await write(PKDrawing())
+        let old=strokes[0]
+        let freshV=PKStroke(ink:old.ink,path:PKStrokePath(controlPoints:Array(old.path),
+                    creationDate:old.path.creationDate.addingTimeInterval(60)),randomSeed:old.randomSeed)
+        try await write(PKDrawing(strokes:[freshV]))
+        expect(session.page.parts.first?.id != base.id && session.page.parts.first?.value=="v" &&
+               session.page.parts.first?.kind != .ink,"same shape rewritten after complete erase uses a fresh decision")
+        let a=session.page.parts.first
+        paper.onFingerTap?(CGPoint(x:base.frame.midX,y:base.frame.midY))
+        expect(a?.id==session.quickEdit?.id,"correction popup can reopen")
+        paper.onNavigate?()
+        expect(session.quickEdit==nil,"pan or zoom dismisses transient choices")
+        var collision=down
+        collision.cell=base.cell;collision.frame=base.frame
+        session.correct(collision)
+        expect(session.page.parts==[a].compactMap{$0} && !session.pending,"stale action cannot overwrite a rewritten cell")
+    }
     func switches() async throws {
         session.toggle(.chinese)
         expect(session.englishEnabled && !session.chineseEnabled && !session.formulaEnabled,
@@ -674,6 +780,12 @@ private extension Gray {
         session.connect()
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
+        if flags.contains("--writing") {
+            try await writing()
+            print("Writing checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+            return
+        }
         if flags.contains("--fonts") {
             try await fontCheck()
             print("Font checks",checks,"failures",failures.count)

@@ -107,6 +107,21 @@ struct Gray: Sendable {
         }
         return out
     }
+    /// Copy just the affected part of a PencilKit strip into an existing page.
+    /// The untouched pixels remain byte-for-byte identical for locked glyphs.
+    mutating func replace(_ box:Box,from strip:Gray,x:Int,y:Int) {
+        precondition(box.area>0 && bounds.shared(box)==box && x>=0 && y>=0 &&
+                     x+box.width<=strip.width && y+box.height<=strip.height)
+        let stride=width
+        strip.pixels.withUnsafeBufferPointer { source in
+            pixels.withUnsafeMutableBufferPointer { target in
+                for line in 0..<box.height {
+                    target.baseAddress!.advanced(by:(box.t+line)*stride+box.l)
+                        .update(from:source.baseAddress!.advanced(by:(y+line)*strip.width+x),count:box.width)
+                }
+            }
+        }
+    }
     func resized(_ w:Int,_ h:Int) throws -> Gray {
         guard let cg=image(),w>0,h>0 else { throw InkError.problem("图像尺寸无效。") }
         var out=Gray(w,h)

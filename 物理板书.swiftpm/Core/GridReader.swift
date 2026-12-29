@@ -109,12 +109,6 @@ struct GridReader {
            cap.width*5<b.width*3,feet.width*4>b.width*3 {
             return (.formula,#"\lambda"#,"核对 λ 和 Λ")
         }
-        if m == #"\Gamma"#,t=="n",
-           g.inkBox(Box(b.l,b.cy,b.l+b.width/3,b.b),below:185) != nil,
-           g.inkBox(Box(b.r-b.width/3,b.cy,b.r,b.b),below:185) != nil,
-           g.inkBox(Box(b.l+b.width/3,b.cy,b.r-b.width/3,b.b),below:185)==nil {
-            return (.formula,#"\Pi"#,"核对 Π 和 Γ")
-        }
         return nil
     }
     static func choose(_ g:Gray,ocr:Reading,math:Reading,mode:CellMode,script:Bool,tall:Bool=false)->Answer? {
@@ -140,13 +134,61 @@ struct GridReader {
             return (.formula,"I","核对电流 I 和汉字工")
         }
         if (mode == .physics || mode == .auto) && !script {
+            // Only use the outline as a tie-breaker for the family already
+            // suggested by the models. A script, a plain vertical stroke or
+            // a clear digit gets no spelling change here.
+            if ["1","l","I"].contains(t),t != m,m != "1",
+               !recognized(m,script:false) || ["I","l","]"].contains(m),
+               let stem=GreekSymbols.distinctShape(g,box,"Il1",lead:0.08),stem != "1" {
+                return (.formula,stem,"核对 I、l 或 1")
+            }
+            if (t=="ρ" || t=="p" && ocr.score<0.9),math.score<0.7 || !recognized(m,script:false) {
+                // A straight p projects its stem to the top left. A rounded
+                // shoulder slopes away from the stem in a handwritten rho.
+                let top=Box(box.l,box.t,box.l+max(1,box.width/12),box.t+box.height/8)
+                if g.inkBox(top,below:185)==nil,
+                   GreekSymbols.distinctShape(g,box,"ρpP",limit:t=="ρ" ? 0.4:0.3,lead:0.01)=="ρ" {
+                    return (.formula,#"\rho"#,"核对 ρ 和 p")
+                }
+            }
+            if ["λ","Λ"].contains(t),ocr.score>0.35,
+               GreekSymbols.distinctShape(g,box,"λΛ",lead:0.15)==t {
+                return (.formula,t=="Λ" ? #"\Lambda"#:#"\lambda"#,"核对 λ 和 Λ")
+            }
+            if !tall,(t=="O" && (m=="O" && ocr.score<0.7 || m == #"\bigcirc"# || m=="\\") ||
+                       t=="0" && m=="o"),
+               GreekSymbols.distinctShape(g,box,"Oo0",lead:0.06)=="o" {
+                return (.formula,"o","核对 o、O 或 0")
+            }
             if t=="0",m=="O",math.score>=0.80,box.width*5>=box.height*4,
                ovalIndex(g,box),GreekSymbols.letterOval(g,box) {
                 return (.formula,"O","核对字母 O 和数字 0")
             }
             if !tall,["U","S"].contains(t),m==t || m=="\\" || m=="\\mathcal{"+t+"}",
-               let lower=GreekSymbols.distinctShape(g,box,t+t.lowercased()),lower==t.lowercased() {
+               let lower=GreekSymbols.distinctShape(g,box,t+t.lowercased(),limit:t=="U" ? 0.16:0.18),
+               lower==t.lowercased() {
                 return (.formula,lower,"核对 "+lower+" 与 "+t)
+            }
+            if !tall,t=="W",["W","w","\\",#"\mathcal{W}"#].contains(m) {
+                let wide=box.width*2>=box.height*3
+                let threshold:Float=m=="w" ? 0.4:wide ? 0.25:0.14
+                if GreekSymbols.distinctShape(g,box,"wWω",limit:threshold,lead:wide ? 0.08:0.04)=="w" {
+                    return (.formula,"w","核对 w、W 或 ω")
+                }
+            }
+            if t=="V",m == #"\nabla"#,math.score<0.85,
+               g.inkBox(Box(box.l+box.width/3,box.t,box.r-box.width/3,box.t+box.height/5),below:185)==nil,
+               GreekSymbols.distinctShape(g,box,"νvV",lead:0.20)=="ν" {
+                return (.formula,#"\nu"#,"核对 ν、v 或 V")
+            }
+            if !tall,t=="V",m == #"\vee"# || m=="V",
+               let v=GreekSymbols.distinctShape(g,box,"vV",limit:0.12,lead:0.03),
+               v=="v" || m != "V" {
+                return (.formula,v,"核对速度 v、电压 V 或频率 ν")
+            }
+            if !tall,t=="v" && m == #"\mathcal{V}"# || t=="U" && m == #"\upsilon"# && math.score<0.7,
+               GreekSymbols.distinctShape(g,box,"vVνυ",lead:0.07)=="v" {
+                return (.formula,"v","核对 v、ν 或 υ")
             }
             if !tall,t=="V",m == #"\nu"#,ocr.score>=0.94,ocr.score>math.score+0.05,
                GreekSymbols.distinctShape(g,box,"vV")=="v" {

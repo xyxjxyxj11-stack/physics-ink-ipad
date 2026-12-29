@@ -24,7 +24,17 @@ private struct Example {
         var image=Gray(cols*step,rows*step)
         for (at,letter) in targets {
             guard let g=glyphs[letter] else { throw InkError.problem("Missing glyph "+letter) }
-            let x=at.col*step+(step-g.width)/2,y=at.row*step+(step-g.height)/2
+            var x=at.col*step+(step-g.width)/2,y=at.row*step+(step-g.height)/2
+            if name=="raised" || name=="lowered" {
+                let displacement = min(step*23/100,(step-g.height)/2 - 3)
+                y += (name=="raised" ? -1:1)*displacement
+            } else if name=="neighbours" {
+                x += (at.col.isMultiple(of:2) ? -1:1)*min(step/7,(step-g.width)/2 - 3)
+                y += ((at.row+at.col)%3-1)*step/13
+            } else if name=="baseline" {
+                y=at.row*step+step*3/4-g.height
+                if "gyp".contains(letter) {y+=step/7}
+            }
             for row in 0..<g.height {
                 for col in 0..<g.width {
                     image.pixels[(row+y)*image.width+x+col]=g.pixels[row*g.width+col]
@@ -47,6 +57,15 @@ private struct Example {
             var standalone=Example(name:"lowercase-column")
             standalone.place("wave",dy:1,dx:0)
             result += [more,lower,standalone]
+            if CommandLine.arguments.contains("--extra") {
+                for (name,first,second) in [("raised","Impulse","Current"),("lowered","Power","Field"),
+                                            ("neighbours","Initial","velocity"),("baseline","light","density")] {
+                    var extra=Example(name:name)
+                    extra.place(first)
+                    extra.place(second,row:2)
+                    result.append(extra)
+                }
+            }
         }
         var adjacent=Example(name:"offset-lines")
         adjacent.place(chinese ? "加速度":"Wave")

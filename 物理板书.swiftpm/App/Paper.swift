@@ -3,6 +3,10 @@ import UIKit
 import PencilKit
 import CoreGraphics
 
+private extension PKStroke {
+    var isWriting: Bool { ink.inkType != .marker && ink.inkType != .monoline }
+}
+
 struct InkSwatch:Identifiable,Hashable {
     let name:String
     let id:String
@@ -143,7 +147,7 @@ struct InkSwatch:Identifiable,Hashable {
     }
     func refreshHints(_ drawing: PKDrawing) {
         guard !labels.isEmpty else { return }
-        let bounds = drawing.strokes.compactMap { $0.ink.inkType == .marker ? nil : $0.renderBounds }
+        let bounds = drawing.strokes.compactMap { $0.isWriting ? $0.renderBounds : nil }
         for label in labels {
             let area = label.frame
             label.isHidden = bounds.contains { $0.intersects(area) }
@@ -161,6 +165,9 @@ struct InkSwatch:Identifiable,Hashable {
     let markerImage = UIImageView()
     let typeset = UIImageView()
     let printImage = UIImageView()
+    let sketch = UIImageView()
+    let sketchImage = UIImageView()
+    var viewportChanged: (() -> Void)?
     private var previousSize = CGSize.zero
     private var needsFit = true
     private var placing = false
@@ -189,6 +196,8 @@ struct InkSwatch:Identifiable,Hashable {
         highlight.addSubview(markerImage)
         surface.addSubview(typeset)
         typeset.addSubview(printImage)
+        surface.addSubview(sketch)
+        sketch.addSubview(sketchImage)
         surface.addSubview(canvas)
         canvas.overrideUserInterfaceStyle = .light
         canvas.isOpaque = false
@@ -258,6 +267,7 @@ struct InkSwatch:Identifiable,Hashable {
                 x: max(-contentInset.left, min(x, contentSize.width - bounds.width + contentInset.right)),
                 y: max(-contentInset.top, min(y, contentSize.height - bounds.height + contentInset.bottom)))
         }
+        viewportChanged?()
     }
     private func centerPage() {
         let x = max(0, (bounds.width - surface.frame.width) * 0.5)
@@ -266,7 +276,13 @@ struct InkSwatch:Identifiable,Hashable {
         if contentInset != inset { contentInset = inset }
     }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { surface }
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerPage() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerPage()
+        if !placing { viewportChanged?() }
+    }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if !placing { viewportChanged?() }
+    }
 }
 
 @MainActor struct PaperView: UIViewRepresentable {
@@ -324,6 +340,7 @@ struct PaperDocument: Sendable, Equatable {
     @Published var pencilOnly = true { didSet { configureInput() } }
     @Published var eraser = false { didSet { configureInput() } }
     @Published var marker = false { didSet { configureInput() } }
+    var sketching = false { didSet { if sketching != oldValue { configureInput() } } }
     @Published private(set) var lassoNotice: String?
     var lasso = false { didSet { if lasso != oldValue { lassoNotice=nil; configureInput() } } }
     @Published private(set) var writingTone=InkSwatch.selected(false)
@@ -335,13 +352,13 @@ struct PaperDocument: Sendable, Equatable {
         UserDefaults.standard.set(value.id,forKey:marker ? "markerTone":"writingTone")
         configureInput()
     }
-    // One PencilKit history includes both kinds of ink. Only the handwriting
+    // One PencilKit history includes all kinds of ink. Only the handwriting
     // layer reaches OCR and takes ownership of displayed characters.
     var handwriting:PKDrawing {
         let ink=canvas.drawing
         if ink == drawing { return writing }
-        if !ink.strokes.contains(where:{$0.ink.inkType == .marker}) {return ink}
-        return PKDrawing(strokes:ink.strokes.filter{$0.ink.inkType != .marker})
+        if ink.strokes.allSatisfy(\.isWriting) {return ink}
+        return PKDrawing(strokes:ink.strokes.filter(\.isWriting))
     }
     private var writing=PKDrawing()
     private var snapshotCache:(ink:PKDrawing,size:CGSize,pixels:Gray)?
@@ -363,6 +380,9 @@ struct PaperDocument: Sendable, Equatable {
         return true
     }
     private var highlights=PKDrawing()
+    private var sketches=PKDrawing()
+    private var integralStart: PKDrawing?
+    private var recordedStroke = false
     private var markerClip:CGPath?
     private(set) var size = CGSize(width: 1194, height: 834)
     var pageID: String { book.pages[index].id.uuidString }
@@ -370,6 +390,15 @@ struct PaperDocument: Sendable, Equatable {
     var onBegin: (() -> Void)?
     var onMove: (([PKStroke], CGPoint) -> Void)?
     var onFingerTap: ((CGPoint) -> Void)?
+    var onNavigate:(()->Void)?
+    @objc private func navigate(_ gesture:UIGestureRecognizer) {
+        if gesture.state == .began {onNavigate?()}
+    }
+    func editorAnchor(for slot:CGRect)->CGRect {
+        let box=slot.applying(CGAffineTransform(scaleX:size.width,y:size.height))
+        let local=canvas.convert(box,to:scroll)
+        return local.offsetBy(dx:-scroll.bounds.minX,dy:-scroll.bounds.minY)
+    }
     // The session reconciles locks after each edit. Existing typeset letters
     // must remain in place while another stroke passes over the same region.
     var freezeDisplay = true {
@@ -450,6 +479,10 @@ struct PaperDocument: Sendable, Equatable {
     private var overlay: CGPDFPage?
     private var personalOverlay=false
     private var overlayBytes: Data?
+    private var printCells=[CellAddress:[Fragment]]()
+    private var cellViews=[CellAddress:UIImageView]()
+    private var tileWindow=CGRect.null
+    private var invalidateType=false
     private var regions: [CGRect] = []
     private var revealed: Set<Int> = []
     private var raw = false
@@ -483,8 +516,11 @@ struct PaperDocument: Sendable, Equatable {
         select.cancelsTouchesInView=false
         select.delaysTouchesBegan=false
         scroll.surface.addGestureRecognizer(select)
+        scroll.panGestureRecognizer.addTarget(self,action:#selector(navigate(_:)))
+        scroll.pinchGestureRecognizer?.addTarget(self,action:#selector(navigate(_:)))
         configureInput()
         scroll.resized = { [weak self] in self?.adaptBlank() }
+        scroll.viewportChanged = { [weak self] in self?.refreshTiles() }
         do {
             let url = try file
             if fileManager.fileExists(atPath: url.path) {
@@ -511,14 +547,19 @@ struct PaperDocument: Sendable, Equatable {
         save()
     }
     private func configureInput() {
+        integralStart = nil
         canvas.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
         scroll.panGestureRecognizer.minimumNumberOfTouches = pencilOnly ? 1 : 2
         if lasso { canvas.tool = PKLassoTool() }
-        else if eraser { canvas.tool = PKEraserTool(.bitmap, width: 18) }
+        else if eraser {
+            // A brush for a small exponent should not span the gap to its base.
+            let width = usesGrid ? min(10, gridStep * 0.14) : 18
+            canvas.tool = PKEraserTool(.bitmap, width: width)
+        }
         else if marker {
             canvas.tool = PKInkingTool(.marker, color: markerTone.color.withAlphaComponent(0.65), width: 20)
         }
-        else { canvas.tool = PKInkingTool(.pen, color: writingTone.color, width: 2.5) }
+        else { canvas.tool = PKInkingTool(sketching ? .monoline : .pen, color: writingTone.color, width: 2.5) }
     }
     func fit() { scroll.fit() }
     func zoom(by multiplier:CGFloat){
@@ -536,6 +577,7 @@ struct PaperDocument: Sendable, Equatable {
         if settings.step != gridStep { gridStep = settings.step }
         if settings.enabled != usesGrid { usesGrid = settings.enabled }
         if settings.visible != gridVisible { gridVisible = settings.visible }
+        if eraser { configureInput() }
         drawGuides()
     }
     func configureGrid(step: CGFloat? = nil, visible: Bool? = nil, enabled: Bool? = nil) {
@@ -589,7 +631,7 @@ struct PaperDocument: Sendable, Equatable {
     private func occupied(_ band: FormulaBand, in strokes: [PKStroke]? = nil) -> Bool {
         let x = CGFloat(band.start.col) * gridStep, y = CGFloat(band.start.row) * gridStep
         let area = CGRect(x: x, y: y, width: CGFloat(band.roles.count) * gridStep, height: gridStep)
-        return (strokes ?? canvas.drawing.strokes).contains { $0.ink.inkType != .marker && $0.renderBounds.intersects(area) }
+        return (strokes ?? canvas.drawing.strokes).contains { $0.isWriting && $0.renderBounds.intersects(area) }
     }
     func insertBand(_ band: FormulaBand) throws {
         guard !inStroke, usesGrid || !hasInk else { throw InkError.problem("请在空白方格上放置。") }
@@ -599,9 +641,9 @@ struct PaperDocument: Sendable, Equatable {
         }
         guard FormulaBand.mapping(bands + [band], cols: grid.cols, rows: grid.rows) != nil,
               !occupied(band) else { throw InkError.problem("这段已写过或已有公式格，请选一段空白方格。") }
-        editBands(bands + [band])
+        editBands(bands + [band],visible:gridVisible)
     }
-    private func editBands(_ value: [FormulaBand],visible: Bool = true) {
+    private func editBands(_ value: [FormulaBand],visible: Bool) {
         remember()
         if !isPDF { book.pages[index].portrait = size.height > size.width }
         setLayout(value, settings: GridSettings(step: gridStep, visible: visible, enabled: true))
@@ -638,6 +680,24 @@ struct PaperDocument: Sendable, Equatable {
         try JSONEncoder().encode(book).write(to: file, options: .atomic)
         needIndexSave = false
     }
+    // PencilKit can deserialize a monoline as an ordinary fixed-width pen.
+    // Reserve an otherwise unused, round-trip-stable ink type on disk. Only
+    // the temporary copy changes; transforms, masks and paths stay intact.
+    nonisolated private static func recode(_ value:PKDrawing,from:PKInkingTool.InkType,to:PKInkingTool.InkType)->PKDrawing {
+        var strokes=value.strokes
+        var changed=false
+        for i in strokes.indices where strokes[i].ink.inkType == from {
+            strokes[i].ink=PKInk(to,color:strokes[i].ink.color)
+            changed=true
+        }
+        return changed ? PKDrawing(strokes:strokes):value
+    }
+    nonisolated static func encodeDrawing(_ value:PKDrawing)->Data {
+        recode(value,from:.monoline,to:.fountainPen).dataRepresentation()
+    }
+    nonisolated static func decodeDrawing(_ data:Data)throws->PKDrawing {
+        try recode(PKDrawing(data:data),from:.fountainPen,to:.monoline)
+    }
     private func flush() throws {
         // UIKit can send a last pressure update after pen-up. Read the actual
         // drawing again before a page switch, even if its delegate call is late.
@@ -646,7 +706,7 @@ struct PaperDocument: Sendable, Equatable {
         pendingSave = nil
         try writeIndex()
         if needDrawingSave {
-            try drawing.dataRepresentation().write(to: drawingURL(book.pages[index]), options: .atomic)
+            try Self.encodeDrawing(drawing).write(to: drawingURL(book.pages[index]), options: .atomic)
             needDrawingSave = false
         }
     }
@@ -667,6 +727,31 @@ struct PaperDocument: Sendable, Equatable {
             self?.save()
         }
     }
+    // PencilKit already displays the strokes away from the source-ink holes.
+    // A blank sketch page needs neither a second image nor a full-page mask.
+    private func decoration(_ ink:PKDrawing,_ layer:UIImageView,_ image:UIImageView,dirty:Bool=false) {
+        var area=CGRect.null
+        if markerClip != nil,!ink.strokes.isEmpty {
+            let inkArea=ink.bounds.insetBy(dx:-2,dy:-2)
+            for i in regions.indices where !revealed.contains(i) && inkArea.intersects(regions[i]) {
+                area=area.union(inkArea.intersection(regions[i]))
+            }
+        }
+        guard !area.isEmpty else {
+            layer.isHidden=true
+            layer.layer.mask=nil
+            image.image=nil
+            image.frame = .zero
+            return
+        }
+        area=area.insetBy(dx:-2,dy:-2).integral.intersection(rect)
+        if dirty || area != image.frame || image.image == nil {
+            image.frame=area
+            image.image=inkImage(scale:2,drawing:ink,area:area)
+        }
+        layer.isHidden=false
+        layer.layer.mask=markerClip.map(layerMask)
+    }
     private func states() {
         scroll.guides.refreshHints(drawing)
         if canUndo != !previous.isEmpty { canUndo = !previous.isEmpty }
@@ -675,23 +760,29 @@ struct PaperDocument: Sendable, Equatable {
         let marks=strokes.filter{$0.ink.inkType == .marker}
         if !marks.elementsEqual(highlights.strokes,by:Self.sameInk) {
             highlights=PKDrawing(strokes:marks)
-            let area=highlights.bounds.insetBy(dx:-2,dy:-2).integral.intersection(rect)
-            scroll.markerImage.frame=area.isEmpty ? .zero : area
-            scroll.markerImage.image=area.isEmpty ? nil:inkImage(scale:2,drawing:highlights,area:area)
+            decoration(highlights,scroll.highlight,scroll.markerImage,dirty:true)
+        }
+        let paths=strokes.filter{$0.ink.inkType == .monoline}
+        if !paths.elementsEqual(sketches.strokes,by:Self.sameInk) {
+            sketches=PKDrawing(strokes:paths)
+            decoration(sketches,scroll.sketch,scroll.sketchImage,dirty:true)
         }
         if drawing != writing {
-            let plain=marks.isEmpty ? strokes:strokes.filter{$0.ink.inkType != .marker}
+            let onlyWriting=marks.isEmpty && paths.isEmpty
+            let plain=onlyWriting ? strokes:strokes.filter(\.isWriting)
             if !plain.elementsEqual(writing.strokes,by:Self.sameInk) {
-                writing=marks.isEmpty ? drawing:PKDrawing(strokes:plain)
+                writing=onlyWriting ? drawing:PKDrawing(strokes:plain)
             }
         }
+        if writing.strokes.isEmpty {releaseSnapshot()}
         let ink = !strokes.isEmpty
         if hasInk != ink { hasInk = ink }
     }
     private func activate(_ newIndex: Int) throws {
         let leaf = book.pages[newIndex]
         let url = try drawingURL(leaf)
-        let value = fileManager.fileExists(atPath: url.path) ? try PKDrawing(data: Data(contentsOf: url)) : PKDrawing()
+        let value = fileManager.fileExists(atPath: url.path)
+            ? try Self.decodeDrawing(Data(contentsOf: url)) : PKDrawing()
         let noInk = value.strokes.isEmpty
         let portrait = leaf.portrait ?? (noInk ? scroll.bounds.height > scroll.bounds.width
             : value.bounds.maxY > 835 && value.bounds.maxX < 836)
@@ -733,6 +824,8 @@ struct PaperDocument: Sendable, Equatable {
         cancelPlacement()
         canvas.delegate = nil
         writing = PKDrawing()
+        integralStart = nil
+        recordedStroke = false
         releaseSnapshot()
         legacyPlacement = page != nil && book.pages[newIndex].fitBackground == false
         bgPage = page
@@ -830,6 +923,9 @@ struct PaperDocument: Sendable, Equatable {
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         inStroke = true
+        recordedStroke = false
+        integralStart = sketching && !marker && !lasso && !eraser && usesGrid &&
+            bands.contains { $0.kind == .integralSign && !$0.isRetainedSign } ? drawing : nil
         if lasso { lassoNotice = nil }
         if !eraser, !lasso, !isPDF, book.pages[index].portrait == nil {
             // Pin geometry now, even if PencilKit delivers the stroke's final
@@ -840,6 +936,7 @@ struct PaperDocument: Sendable, Equatable {
         onBegin?()
     }
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        finishIntegral()
         if takeDrawing() { scheduleSave() }
         inStroke = false
         lastPoint = nil
@@ -848,9 +945,32 @@ struct PaperDocument: Sendable, Equatable {
     }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         if lasso && inStroke { return }
+        if !inStroke {finishIntegral()}
         guard takeDrawing() else { return }
         scheduleSave()
         if !inStroke { onChange?() }
+    }
+    // A sketch remains a sketch even after a guide is placed on top. Only a
+    // single newly appended stroke from the active gesture can change tools.
+    private func finishIntegral() {
+        guard let before=integralStart, sketching, !marker, !lasso, !eraser, usesGrid else {return}
+        let current=canvas.drawing
+        if current==before {return} // PencilKit may deliver the stroke after pen-up.
+        integralStart=nil
+        var strokes=current.strokes
+        let prior=before.strokes
+        guard strokes.count==prior.count+1, var stroke=strokes.last,
+              stroke.ink.inkType == .monoline,stroke.mask==nil,
+              strokes.dropLast().elementsEqual(prior,by:Self.sameInk) else {return}
+        let scale=CGAffineTransform(scaleX:size.width,y:size.height)
+        let grid=recognitionGrid
+        guard bands.contains(where:{
+            $0.kind == .integralSign && !$0.isRetainedSign &&
+                grid.rect($0.start).applying(scale).contains(stroke.renderBounds)
+        }) else {return}
+        stroke.ink=PKInk(.pen,color:stroke.ink.color)
+        strokes[strokes.count-1]=stroke
+        canvas.drawing=PKDrawing(strokes:strokes)
     }
     private func takeDrawing() -> Bool {
         var value = canvas.drawing
@@ -872,7 +992,12 @@ struct PaperDocument: Sendable, Equatable {
             book.pages[index].portrait = size.height > size.width
             needIndexSave = true
         }
-        remember()
+        // One eraser sweep may produce dozens of intermediate mask updates.
+        // Undo restores the complete pre-gesture state in one step.
+        if !inStroke || !recordedStroke {
+            remember()
+            recordedStroke = inStroke
+        }
         if movedBands.contains(where: \.isRetainedSign) {
             let strokes=value.strokes
             movedBands.removeAll { $0.isRetainedSign && !occupied($0,in:strokes) }
@@ -897,6 +1022,7 @@ struct PaperDocument: Sendable, Equatable {
         next.removeAll()
     }
     private func replace(_ value: SheetState) {
+        integralStart=nil
         if bands != value.bands || usesGrid != value.enabled || gridStep != value.step {
             setLayout(value.bands, settings: GridSettings(step: value.step, visible: gridVisible, enabled: value.enabled))
         }
@@ -966,7 +1092,7 @@ struct PaperDocument: Sendable, Equatable {
     private func snap(_ value:PKDrawing,move:Move)->(ink:PKDrawing,bands:[FormulaBand],move:Move)? {
         let grid=recognitionGrid,offset=move.offset
         var strokes=value.strokes
-        guard move.indices.contains(where:{strokes[$0].ink.inkType != .marker}) else {return (value,bands,move)}
+        guard move.indices.contains(where:{strokes[$0].isWriting}) else {return (value,bands,move)}
         guard abs(offset.x)<size.width,abs(offset.y)<size.height else {lassoNotice="超出纸面，已留在原位";return nil}
         let dx=Int((offset.x/gridStep).rounded()),dy=Int((offset.y/gridStep).rounded())
         if dx==0 && dy==0 {lassoNotice="拖过半格可移到下一格";return nil}
@@ -977,7 +1103,7 @@ struct PaperDocument: Sendable, Equatable {
         for i in strokes.indices {
             let selected=move.indices.contains(i)
             if selected {strokes[i].transform=strokes[i].transform.concatenating(correction)}
-            guard strokes[i].ink.inkType != .marker else {continue}
+            guard strokes[i].isWriting else {continue}
             let bounds=strokes[i].renderBounds
             if selected && !valid.contains(bounds) {lassoNotice="超出方格，已留在原位";return nil}
             guard !bounds.isEmpty,bounds.intersects(valid) else {continue}
@@ -1037,22 +1163,83 @@ struct PaperDocument: Sendable, Equatable {
         }
         return image
     }
+    private func blackDrawing(_ strokes:[PKStroke])->PKDrawing {
+        let black=PKInk(.pen,color:.black)
+        return PKDrawing(strokes:strokes.map { stroke in
+            var copy=stroke
+            copy.ink=black
+            return copy
+        })
+    }
+    // Compare the complete stroke identity, transform, mask and drawing state.
+    // The middle range includes both old and new bounds, so erasing, moving,
+    // undoing and replacing strokes cannot leave a ghost at the old position.
+    private func changedArea(_ before:[PKStroke],_ after:[PKStroke])->CGRect {
+        var start=0,oldEnd=before.count,newEnd=after.count
+        while start<min(oldEnd,newEnd),Self.sameInk(before[start],after[start]) {start+=1}
+        while oldEnd>start,newEnd>start,Self.sameInk(before[oldEnd-1],after[newEnd-1]) {
+            oldEnd-=1;newEnd-=1
+        }
+        var dirty=CGRect.null
+        for stroke in before[start..<oldEnd] {dirty=dirty.union(stroke.renderBounds)}
+        for stroke in after[start..<newEnd] {dirty=dirty.union(stroke.renderBounds)}
+        return dirty.insetBy(dx:-5,dy:-5).intersection(rect)
+    }
+    // The long side maps to exactly 2304 pixels. PencilKit rounds the other
+    // dimension up when drawing an image. Retain its full extent to avoid
+    // shifting small script strokes by a fraction of a pixel on each edit.
+    private func patchSnapshot(_ ink:PKDrawing,scale:CGFloat)throws->Gray? {
+        let across=size.width>=size.height
+        guard max(size.width,size.height)==1194 else {return nil}
+        let w=Int(ceil(size.width*scale)),h=Int(ceil(size.height*scale))
+        let next=ink.strokes
+        // Opening a populated page has no reusable background. Rasterize
+        // that page once, without allocating a second, mostly empty buffer.
+        guard snapshotCache != nil || next.count<=5 else {return nil}
+        let old=snapshotCache?.ink.strokes ?? []
+        let dirty=changedArea(old,next)
+        guard !dirty.isEmpty else {return nil}
+        let pixels=dirty.applying(.init(scaleX:scale,y:scale)).integral
+        let box=Box(Int(pixels.minX),Int(pixels.minY),Int(pixels.maxX),Int(pixels.maxY)).shared(Box(0,0,w,h))
+        let begin=(across ? box.l:box.t)/48*48
+        let end=((across ? box.r:box.b)+47)/48*48
+        guard box.area>0,end>begin,end<=2304,end-begin<=1152 else {return nil}
+        let x=across ? begin:0,y=across ? 0:begin
+        let width=across ? end-begin:w,height=across ? h:end-begin
+        let area=CGRect(x:CGFloat(x)/scale,y:CGFloat(y)/scale,
+                        width:across ? CGFloat(width)/scale:size.width,
+                        height:across ? size.height:CGFloat(height)/scale)
+        // Include every stroke intersecting the replacement, including ink
+        // underneath a stroke which has just been removed by a bitmap eraser.
+        let affected=dirty.insetBy(dx:-2,dy:-2)
+        let visible=next.filter{$0.renderBounds.intersects(affected)}
+        let strip:Gray
+        if visible.isEmpty {strip=Gray(width,height)}
+        else {
+            let image=inkImage(scale:scale,drawing:blackDrawing(visible),area:area)
+            guard let cg=image.cgImage,cg.width==width,cg.height==height else {return nil}
+            strip=try Gray(blackInk:cg)
+        }
+        if snapshotCache==nil {snapshotCache=(ink,size,Gray(w,h))}
+        guard snapshotCache?.pixels.width==w,snapshotCache?.pixels.height==h else {return nil}
+        snapshotCache?.pixels.replace(box,from:strip,x:box.l-x,y:box.t-y)
+        snapshotCache?.ink=ink
+        return snapshotCache?.pixels
+    }
     func snapshot() throws -> Gray {
         let scale = 2304 / max(size.width, size.height)
         let writing=handwriting
         if let previous=snapshotCache,previous.ink==writing,previous.size==size {return previous.pixels}
+        if snapshotCache?.size != size {releaseSnapshot()}
         guard !writing.strokes.isEmpty else {
-            return Gray(max(1, Int((size.width * scale).rounded())), max(1, Int((size.height * scale).rounded())))
+            releaseSnapshot()
+            return Gray(max(1, Int(ceil(size.width*scale))),max(1, Int(ceil(size.height*scale))))
         }
+        if let updated=try patchSnapshot(writing,scale:scale) {return updated}
         // Normalize pigment only in the temporary recognition image. Marker
         // strokes have already been excluded by handwriting. Retain every
         // point, transform, pressure sample and bitmap erasure mask.
-        let black=PKInk(.pen,color:.black)
-        let contrast=PKDrawing(strokes:writing.strokes.map { original in
-            var copy=original
-            copy.ink=black
-            return copy
-        })
+        let contrast=blackDrawing(writing.strokes)
         let ink = inkImage(scale: scale,drawing:contrast)
         guard let cg = ink.cgImage else { throw InkError.problem("暂时无法取得笔迹。") }
         // Gray starts with an opaque white bitmap; only the original ink is composited.
@@ -1060,23 +1247,104 @@ struct PaperDocument: Sendable, Equatable {
         snapshotCache=(writing,size,page)
         return page
     }
+    // Keep the old frame on screen until the replacement PDF has been checked.
+    func invalidatePrintCache() {invalidateType=true}
+    private func cellRect(_ at:CellAddress)->CGRect {
+        CGRect(x:CGFloat(at.col)*gridStep,y:CGFloat(at.row)*gridStep,width:gridStep,height:gridStep)
+    }
+    private func clearTiles() {
+        for view in cellViews.values {view.removeFromSuperview()}
+        cellViews.removeAll()
+        printCells.removeAll()
+        tileWindow = .null
+    }
+    private func useTiles(_ items:[Fragment])->Bool {
+        guard usesGrid else {return false}
+        var grouped=[CellAddress:[Fragment]]()
+        let cols=Int(size.width/gridStep),rows=Int(size.height/gridStep)
+        let zoom=CGAffineTransform(scaleX:size.width,y:size.height)
+        for item in items {
+            guard let at=item.cell?.at,(0..<cols).contains(at.col),(0..<rows).contains(at.row),
+                  cellRect(at).contains(item.frame.applying(zoom)) else {return false}
+            grouped[at,default:[]].append(item)
+        }
+        // A cell is a complete compositing group (base plus either script).
+        // Retaining the native views avoids moving or flickering other cells.
+        for (at,view) in cellViews where invalidateType || grouped[at] != printCells[at] {
+            view.removeFromSuperview()
+            cellViews.removeValue(forKey:at)
+        }
+        printCells=grouped
+        tileWindow = .null
+        scroll.printImage.image=nil
+        return true
+    }
+    private func refreshTiles() {
+        guard !raw,!printCells.isEmpty,let overlay else {return}
+        // Include one neighbouring cell so slow pans do not reveal an empty
+        // edge. A detached canvas and a page fitted on screen need all cells.
+        var window=rect
+        if scroll.bounds.width>30 && scroll.bounds.height>30 {
+            let area=scroll.surface.convert(scroll.bounds,from:scroll)
+            let scale=CGAffineTransform(scaleX:1/gridStep,y:1/gridStep)
+            window=area.applying(scale).integral.insetBy(dx:-1,dy:-1)
+                .applying(.init(scaleX:gridStep,y:gridStep)).intersection(rect)
+        }
+        guard window != tileWindow else {return}
+        tileWindow=window
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer {CATransaction.commit()}
+        for (at,view) in cellViews where !view.frame.intersects(window) {
+            view.removeFromSuperview()
+            cellViews.removeValue(forKey:at)
+        }
+        let missing=printCells.keys.filter{cellViews[$0]==nil && cellRect($0).intersects(window)}
+        guard !missing.isEmpty else {return}
+        // Draw the PDF once for a newly exposed block. Keep independent small
+        // images so an off-screen cell never retains a full-page backing store.
+        let bounds=missing.reduce(CGRect.null){$0.union(cellRect($1))}
+        let batch=image(overlay,box:.mediaBox,area:bounds)
+        let format=UIGraphicsImageRendererFormat()
+        format.scale=2
+        format.opaque=false
+        let slice=UIGraphicsImageRenderer(size:CGSize(width:gridStep,height:gridStep),format:format)
+        for at in missing {
+            let box=cellRect(at)
+            let tile=UIImageView(frame:box)
+            if missing.count==1 {tile.image=batch}
+            else {
+                tile.image=slice.image { _ in
+                    batch.draw(at:CGPoint(x:bounds.minX-box.minX,y:bounds.minY-box.minY))
+                }
+            }
+            cellViews[at]=tile
+            scroll.typeset.addSubview(tile)
+        }
+    }
     func show(_ result: RenderResult?, raw: Bool) {
         self.raw = raw
         if let result, !result.items.isEmpty,
            let provider = CGDataProvider(data: result.pdf as CFData),
            let pdf = CGPDFDocument(provider), let page = pdf.page(at: 1),
            Self.matches(page, size: size) {
-            if result.pdf != overlayBytes {
+            let changed=result.pdf != overlayBytes
+            overlay = page
+            if changed, !useTiles(result.items) {
+                clearTiles()
                 let zoom = CGAffineTransform(scaleX: size.width, y: size.height)
                 let occupied = result.items.reduce(CGRect.null) { $0.union($1.frame) }.applying(zoom)
                 let crop = occupied.insetBy(dx:-4,dy:-4).integral.intersection(rect)
                 let bounds = crop.isEmpty ? rect:crop
                 scroll.printImage.frame = bounds
                 scroll.printImage.image = image(page, box: .mediaBox, area:bounds)
+            }
+            if changed {
                 overlayBytes = result.pdf
                 revealed.removeAll()
+                invalidateType=false
             }
-            overlay = page
+            refreshTiles()
             personalOverlay = result.personalTypeface
             let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
             let transform = CGAffineTransform(scaleX: size.width, y: size.height)
@@ -1087,12 +1355,13 @@ struct PaperDocument: Sendable, Equatable {
             }
         } else {
             overlay = nil; personalOverlay=false; overlayBytes = nil; scroll.printImage.image = nil
+            clearTiles()
             regions.removeAll(); revealed.removeAll()
         }
         updateMasks()
     }
     private func updateMasks() {
-        let visible = !raw && overlay != nil && scroll.printImage.image != nil
+        let visible = !raw && overlay != nil && (!printCells.isEmpty || scroll.printImage.image != nil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -1111,8 +1380,10 @@ struct PaperDocument: Sendable, Equatable {
         }
         // Inside a hidden source rectangle, re-paint just the translucent
         // marker behind the typeset glyph. All other pixels remain native.
-        scroll.highlight.isHidden = !visible || markerClip == nil
-        scroll.highlight.layer.mask = markerClip.map(layerMask)
+        decoration(highlights,scroll.highlight,scroll.markerImage)
+        // The native canvas shows drawings everywhere except under the
+        // handwriting mask. Restore those pixels above the printed symbols.
+        decoration(sketches,scroll.sketch,scroll.sketchImage)
         canvas.layer.mask = penPath.map(layerMask)
         scroll.typeset.layer.mask = printPath.map(layerMask)
     }
@@ -1189,6 +1460,12 @@ struct PaperDocument: Sendable, Equatable {
                 } else {
                     image(overlay,box:.mediaBox,scale:3).draw(in:rect)
                 }
+                c.restoreGState()
+            }
+            if let markerClip,!sketches.strokes.isEmpty {
+                c.saveGState()
+                c.addPath(markerClip); c.clip()
+                inkImage(scale:2.5,drawing:sketches).draw(in:rect)
                 c.restoreGState()
             }
             if hasInk {

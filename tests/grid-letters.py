@@ -27,7 +27,7 @@ catalog = [
     ('Chalkboard', supplemental / 'Chalkboard.ttc', 0, 'english'),
     ('BradleyHand', supplemental / 'Bradley Hand Bold.ttf', 0, 'english'),
 ]
-alphabet = {'chinese': '物理加速度动量守恒', 'english': 'InitialvelocityWaveHeatmassforceenergysoundwaveF=maVIRmghsincosxtalog2'}
+alphabet = {'chinese': '物理加速度动量守恒', 'english': 'InitialvelocityWaveHeatmassforceenergysoundwaveF=maVIRmghsincosxtalog2ImpulseCurrentKineticlightPowerFieldvoltagelengthdensity'}
 pdf = out / 'glyphs.pdf'
 doc = canvas.Canvas(str(pdf), pagesize=(160, 160), invariant=True)
 faces = []

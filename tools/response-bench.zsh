@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Runs only local Catalyst executables in independent, disposable homes.
-# Usage: tools/response-bench.zsh [--target both|ipad-b5|working] [--rounds 20]
+# Usage: tools/response-bench.zsh [--baseline ipad-b6|ipad-b5] [--target both|working] [--rounds 20]
 # --target working also compares against the last compatible local baseline.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +10,8 @@ import argparse, hashlib, json, math, os, plistlib, re, shutil, statistics, subp
 from pathlib import Path
 
 parser=argparse.ArgumentParser()
-parser.add_argument('--target',choices=('both','ipad-b5','working'),default='both')
+parser.add_argument('--baseline',choices=('ipad-b6','ipad-b5'))
+parser.add_argument('--target',choices=('both','ipad-b6','ipad-b5','working'),default='both')
 parser.add_argument('--rounds',type=int,default=20)
 args=parser.parse_args()
 if not 1<=args.rounds<=100:parser.error('choose 1 to 100 rounds')
@@ -22,7 +23,8 @@ if out.is_symlink() or out.parent.is_symlink():raise RuntimeError('Unexpected sy
 out.mkdir(exist_ok=True,parents=True)
 probe=Path('tests/response-bench.swift').read_bytes()
 runnerHash=hashlib.sha256(Path('tools/response-bench.zsh').read_bytes()).hexdigest()
-tag='ipad-b5'
+tag=args.baseline or (args.target if args.target.startswith('ipad-') else 'ipad-b6')
+if args.target.startswith('ipad-') and args.target!=tag:parser.error('Conflicting baseline and target')
 commit=sp.check_output(['git','rev-parse','--verify',tag+'^{commit}'],text=True).strip()
 appfiles=['Paper.swift','PenFixture.swift','LockedInk.swift','BoardSession.swift']
 support='try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)'
@@ -31,7 +33,8 @@ pause='try await Task.sleep(nanoseconds:UInt64(delay*1_000_000_000))'
 # function has zero calls and is never credited with an infinite speedup.
 timers={
  'Paper.swift':{'snapshot':'func snapshot','show':'func show','masks':'func updateMasks',
-                'pencilRaster':'func inkImage(','overlayImage':'func image('},
+                'pencilRaster':'func inkImage(','overlayImage':'func image(',
+                'updateTiles':'func refreshTiles(','patchInk':'func patchSnapshot('},
  'BoardSession.swift':{'present':'func present'},
  'LockedInk.swift':{'strokes':'init(drawing:PKDrawing','remaining':'func remaining','merge':'func merge','accept':'func accept','lockSave':'func save'},
  'CellGrid.swift':{'scan':'func scan'},
@@ -49,7 +52,7 @@ def instrument(name,body,root,clocked):
         raise RuntimeError('Unexpected storage access in '+name)
     if name=='BoardSession.swift':
         if body.count(pause)!=1:raise RuntimeError('Review debounce override before timing this version')
-        body=body.replace(pause,'/* Test only: exclude the intentional pen-up delay. */')
+        body=body.replace(pause,'_ = delay /* Test only: exclude the intentional pen-up delay. */')
         body+='\nextension BoardSession { func benchWait() async { await job?.value } }\n'
     if name=='Recognition.swift':
         # Adding defer to a single-expression wrapper requires an explicit return.
@@ -91,7 +94,7 @@ def predictions(data):
             reader=kind+'Reader'
             predictor=kind+'Prediction'
             if reader not in data['clocked']:continue
-            if predictor not in data['clocked'] and data['target']!=tag:continue
+            if predictor not in data['clocked'] and data['target']!='ipad-b5':continue
             count=calls.get(predictor if predictor in data['clocked'] else reader,0)
             r=result.setdefault(kind,dict(reads=0,predictions=0,roundsWithPrediction=0))
             r['reads']+=calls.get(reader,0)

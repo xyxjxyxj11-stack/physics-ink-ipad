@@ -7,7 +7,9 @@ import ast, json, random, subprocess, sys
 from reportlab.pdfgen import canvas
 root=Path(__file__).resolve().parents[1]
 dst=root/'tmp'/'handmath'
-if '--ial' in sys.argv: dst=dst/'ial'
+custom = '--custom' in sys.argv
+if custom: dst=dst/'custom'
+elif '--ial' in sys.argv: dst=dst/'ial'
 dst.mkdir(exist_ok=True,parents=True)
 fixture=ast.parse((root/'tests'/'pen_tests.py').read_text())
 paths=next(ast.literal_eval(a.value) for a in fixture.body if isinstance(a,ast.Assign) and getattr(a.targets[0],'id',None)=='paths')
@@ -77,7 +79,7 @@ cases=[
  ('pi',r'T=2\pi\sqrt{\frac{r}{g}}',text('T = 2π')+rootline(165,100,-35)+frac(204,'r','g',.84,0,49)),
  ('units',r'g=9.81ms^{-2}',text('g = 9.81 m s')+text('-2',293,-14,.58))
 ]
-if '--ial' in sys.argv:
+if '--ial' in sys.argv or custom:
     # Additional independently drawn textbook examples, with both upper and
     # lower-case quantities. The corpus does not rely on a formula library.
     paths.update({
@@ -118,6 +120,23 @@ if '--ial' in sys.argv:
         ('pressure',r'p=\frac{F}{A}',text('p =')+frac(85,'F','A',.86,0,53)),
         ('restmass',r'm=\frac{E}{c^{2}}',text('m =')+frac(107,'E','c',.84,0,55)+text('2',149,10,.52)),
     ])
+if custom:
+    # Equal-width bars, swapped variables and changed signs exercise the
+    # student's spelling. Do not pick a label from the equation catalogue.
+    ratios = ['x=p/R','y=m/n','s=P/t','t=V/a','x=I/R','v=p/Q',
+              'Q=F/A','p=V/I','F=p/A','x=W/t','b=d/T','u=V/P',
+              'R=x/y','g=s/t','a=x/y','m=p/V','A=F/p','N=p/t',
+              'E=Q/I','P=Q/V','Q=v/t','Q=V/t','k=F/d','C=P/V',
+              's=x-y/t','t=x+y/p','a=v+u/t','E=mg/h','x=2a/t',
+              'Q=V-I/R','P=F-v/t','P=F+V/t','I=V/p+R','m=E/x+y',
+              'T=a/2π','y=d/x-y','F=Δp/t','p=ΔE/Δt','a=Δx/Δt','x=λ/p']
+    cases=[]
+    for ratio in ratios:
+        lhs, rhs = ratio.split('=')
+        num, den = rhs.split('/')
+        marks = text(lhs+' =') + frac(95,num,den,.85,w=58 if len(num)==len(den)==1 else None)
+        expected = (lhs+'=\\frac{'+num+'}{'+den+'}').replace('Δ','\\Delta ').replace('λ','\\lambda ').replace('π','\\pi ')
+        cases.append(('custom'+str(len(cases)+1),expected,marks))
 styles={
  'normal':(0,.02,.68,1.1,2.1,108),
  'sloped':(3.4,.095,1.12,1.9,2.2,103),

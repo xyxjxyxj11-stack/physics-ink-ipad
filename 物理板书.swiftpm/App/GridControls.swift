@@ -43,6 +43,7 @@ struct GridButton: View {
     @ObservedObject var paper: Paper
     let title: Bool
     private var summary: String {
+        if model.sketchOnly {return paper.integralEnabled ? "积分":"手写"}
         if !paper.usesGrid { return "纸张" }
         if model.formulaEnabled { return model.cellMode == .greek ? "希腊" : "公式" }
         return model.cellMode == .auto ? "中英" : model.cellMode.label
@@ -135,7 +136,7 @@ struct GridOptions:View {
         switch model.cellMode {
         case .auto:return "一格一个字，横写或竖写。斜排和越线的内容保留原笔迹。"
         case .physics:return "一格一个主符号。指数写右上，下标写右下，可以稍后补。"
-        case .greek:return "优先识别希腊字母。写完后切回自动，避免把 v 当作 ν。"
+        case .greek:return "优先识别希腊字母。关闭后恢复之前的勾选。"
         case .chinese:return "一格一个汉字。适合写“一、二、十”等容易看成运算符的字。"
         case .english:return "逐格写英文字母。当前英文使用 "+model.englishFace.title+"。"
         }
@@ -152,7 +153,8 @@ struct GridOptions:View {
                     Toggle("优先识别希腊字母",isOn:Binding(get:{model.cellMode == .greek},set:{model.preferGreek($0)}))
                     HStack(spacing:14) {
                         ScriptSample()
-                        Text(modeInfo).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        Text(model.sketchOnly ? "关闭所有识别开关即可画图。重新打开后，图形仍是原笔迹。":modeInfo)
+                            .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     }
                     Toggle("显示浅色格线",isOn:Binding(get:{paper.gridVisible},set:{paper.configureGrid(visible:$0)}))
                     Text("隐藏后仍按格识别。格线不会导出。").font(.footnote).foregroundStyle(.secondary)

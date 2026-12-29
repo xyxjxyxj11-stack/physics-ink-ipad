@@ -44,7 +44,8 @@ private func adjusted(_ image:Gray,slope:Double,slant:Double=0) -> Gray {
 }
 @main struct HandBench {
     static func main() async throws {
-        let root=URL(fileURLWithPath:CommandLine.arguments.contains("--ial") ? "tmp/handmath/ial":"tmp/handmath")
+        let root=URL(fileURLWithPath:CommandLine.arguments.contains("--custom") ? "tmp/handmath/custom" :
+                     CommandLine.arguments.contains("--ial") ? "tmp/handmath/ial":"tmp/handmath")
         let base=URL(fileURLWithPath:"物理板书.swiftpm/Assets")
         let list=try JSONDecoder().decode([Fixture].self,from:Data(contentsOf:root.appendingPathComponent("cases.json")))
         let engine=PageEngine(assets:base)
