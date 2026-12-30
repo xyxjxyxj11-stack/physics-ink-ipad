@@ -112,6 +112,7 @@ private struct GridProof {
             }
             fflush(stdout)
         }
+        paper.configureGrid(enabled:true)
         try verify(paper.usesGrid && paper.gridStep==52 && !paper.hasInk,"empty isolated 52 point grid")
         let grid=CellGrid(size:paper.size,step:52)
         let site=CellAddress(row:2,col:2)

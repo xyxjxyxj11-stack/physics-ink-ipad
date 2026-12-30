@@ -54,7 +54,7 @@ struct GridButton: View {
     private var summary: String {
         if model.formulaSwitchOn && !model.formulaEnabled { return "公式" }
         if model.sketchOnly {return paper.integralEnabled ? "积分":"手写"}
-        if !paper.usesGrid { return paper.hasLocalBands ? "局部" : "纸张" }
+        if !paper.usesGrid { return paper.hasLocalBands ? "局部" : "自由写" }
         if model.formulaSwitchOn { return model.cellMode == .greek ? "希腊" : model.mixedScripts ? "混合" : "公式" }
         return model.cellMode == .auto ? "中英" : model.cellMode.label
     }
@@ -69,7 +69,7 @@ struct GridButton: View {
     var body: some View {
         Button { model.controlsExpanded.toggle() } label: {
             HStack(spacing: 5) {
-                Image(systemName: "square.grid.3x3").font(.system(size: 18, weight: .medium))
+                Image(systemName: paper.usesGrid ? "square.grid.3x3":"pencil.and.scribble").font(.system(size: 18, weight: .medium))
                 if title {
                     Text(summary).font(.subheadline.weight(.medium)).fixedSize()
                     Image(systemName: model.controlsExpanded ? "chevron.up" : "chevron.down").font(.caption2.bold())
@@ -82,6 +82,7 @@ struct GridButton: View {
             .contentShape(Rectangle())
         }.accessibilityLabel(model.controlsExpanded ? "收起识别开关" : "展开识别开关")
             .accessibilityValue(spokenSummary)
+            .accessibilityHint("展开中文、英文、公式和积分选项")
             .accessibilityShowsLargeContentViewer { Text("识别 · " + spokenSummary) }
     }
 }
@@ -116,6 +117,8 @@ struct RecognitionStrip: View {
         }.buttonStyle(.plain)
             .accessibilityLabel(action == .integral ? "积分号" : title)
             .accessibilityValue(value ? "已勾选" : "未勾选")
+            .accessibilityHint(action == .formula && !paper.usesGrid && !model.formulaEnabled ?
+                (value ? "取消放置局部公式格" : "常用公式可直接写。点按后在纸面放置局部公式格。") : "")
             .accessibilityAddTraits(value ? .isSelected : [])
     }
     @ViewBuilder private var buttons: some View {
@@ -137,12 +140,16 @@ struct RecognitionStrip: View {
             }
         Button { settings = true } label: {
             HStack(spacing: 5) {
-                Image(systemName: "slider.horizontal.3").font(.body.weight(.medium))
-                if width > 680 && !expanded { Text("方格").font(.subheadline.weight(.medium)) }
+                if width < 360 {
+                    Text("设置").font(.footnote.weight(.semibold))
+                } else {
+                    Image(systemName: "slider.horizontal.3").font(.body.weight(.medium))
+                    if width > 680 && !expanded { Text("设置").font(.subheadline.weight(.medium)) }
+                }
             }.padding(.horizontal, narrow ? 0 : 7).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }.accessibilityLabel("方格和希腊字母设置")
+        }.accessibilityLabel("书写方式与识别设置")
             .popover(isPresented: $settings, arrowEdge: .top) {
-                GridOptions(model: model, paper: paper).frame(idealWidth: 374, idealHeight: 474)
+                GridOptions(model: model, paper: paper).frame(idealWidth: 374, idealHeight: 568)
                     .presentationCompactAdaptation(.popover)
             }
     }
@@ -164,6 +171,138 @@ struct RecognitionStrip: View {
             }
         }.frame(maxWidth: .infinity, minHeight: 50).foregroundStyle(Color.pine)
             .background(Color.pine.opacity(0.025))
+    }
+}
+
+struct GridSizeButton: View {
+    @ObservedObject var paper: Paper
+    let compact: Bool
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            HStack(spacing: 4) {
+                Text("格子")
+                if !compact {
+                    Text("\(Int(paper.gridStep))").monospacedDigit()
+                    Image(systemName: "chevron.up").font(.caption2)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .frame(width: compact ? 40 : 86, height: 32)
+            .foregroundStyle(showing ? Color.white : Color.pine)
+            .background(showing ? Color.pine : Color.pine.opacity(0.075), in: RoundedRectangle(cornerRadius: 9))
+            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("调整格子大小")
+            .accessibilityIdentifier("grid.size")
+            .accessibilityLabel("格子大小").accessibilityValue("\(Int(paper.gridStep)) 点")
+            .accessibilityHint("调整新格子的大小")
+            .accessibilityShowsLargeContentViewer { Text("格子大小 · \(Int(paper.gridStep)) 点") }
+            .popover(isPresented: $showing, arrowEdge: .bottom) {
+                GridSizePopover(paper: paper).presentationCompactAdaptation(.popover)
+            }
+    }
+}
+
+struct GridSizePopover: View {
+    @ObservedObject var paper: Paper
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            controls.fixedSize(horizontal: false, vertical: true)
+            ScrollView { controls }.scrollBounceBehavior(.basedOnSize)
+        }.frame(idealWidth: 332)
+    }
+    private var controls: some View {
+        GridSizeControls(paper: paper, quick: true).padding(16)
+    }
+}
+
+/// A drag only previews the ruling. Discrete changes (including VoiceOver)
+/// commit immediately, and an interrupted drag leaves the saved size intact.
+struct GridSizeControls: View {
+    @ObservedObject var paper: Paper
+    var quick = false
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.scenePhase) private var phase
+    @State private var draft: CGFloat?
+    private var step: CGFloat { draft ?? paper.gridStep }
+    private var summary: String {
+        if paper.usesGrid {
+            return paper.gridVisible ? "只调空白处的新格，文字、公式和 PDF 保持原位。" : "格线已隐藏，大小只影响空白处的新格。"
+        }
+        let mode = paper.hasLocalBands ? "已有公式格保持原位。" : "当前为自由书写。"
+        return mode + (paper.gridVisible ? "只调新放的公式格。" : "只调新放的公式格，格线已隐藏。")
+    }
+    private func apply(_ value: CGFloat) {
+        if value != paper.gridStep { paper.configureGrid(step: value) }
+    }
+    private var sliderValue: Binding<CGFloat> {
+        Binding(get: { step }, set: { value in
+            guard draft != nil else { apply(value); return }
+            guard value != draft else { return }
+            draft = value
+            paper.previewGrid(step: value)
+        })
+    }
+    private func endPreview(commit: Bool) {
+        guard let value = draft else { return }
+        draft = nil
+        if commit { apply(value) }
+        paper.previewGrid(step: nil)
+    }
+    private func increment(_ delta: CGFloat) -> some View {
+        let larger = delta > 0
+        let unavailable = draft != nil || !(32...96).contains(step + delta)
+        return Button { apply(step + delta) } label: {
+            Image(systemName: larger ? "plus" : "minus")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.pine)
+                .frame(width: 34, height: 34).background(Color.pine.opacity(0.075), in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel(larger ? "放大格子" : "缩小格子")
+            .accessibilityValue("\(Int(step)) 点")
+            .accessibilityIdentifier(larger ? "grid.larger" : "grid.smaller")
+            .disabled(unavailable).opacity(unavailable ? 0.35 : 1)
+    }
+    var body: some View {
+        let heading = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
+        VStack(alignment: .leading, spacing: 5) {
+            heading {
+                Text("格子大小").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("\(Int(step)) 点").font(.headline.monospacedDigit()).foregroundStyle(Color.pine)
+                if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Button { apply(52) } label: {
+                    Text("恢复默认").font(.subheadline.weight(.medium)).foregroundStyle(Color.pine)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.accessibilityLabel("恢复默认 52 点").accessibilityIdentifier("grid.reset")
+                    .disabled(step == 52 || draft != nil).opacity(step == 52 || draft != nil ? 0.45 : 1)
+            }
+            HStack(spacing: 6) {
+                increment(-4)
+                Slider(value: sliderValue, in: 32...96, step: 4) { editing in
+                    if editing { draft = paper.gridStep }
+                    else { endPreview(commit: true) }
+                }
+                .frame(minHeight: 44)
+                .accessibilityLabel("格子大小").accessibilityValue("\(Int(step)) 点")
+                .accessibilityIdentifier("grid.slider")
+                increment(4)
+            }
+            Text(summary).font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            if quick && !paper.gridVisible {
+                Button { paper.configureGrid(visible: true) } label: {
+                    Text("显示格线").foregroundStyle(Color.pine).frame(minHeight: 44).contentShape(Rectangle())
+                }.disabled(draft != nil)
+            }
+        }.foregroundStyle(Color.ink).tint(Color.pine)
+            .onDisappear { endPreview(commit: false) }
+            .onChange(of: paper.index) { _, _ in endPreview(commit: false) }
+            .onChange(of: phase) { _, next in if next != .active { endPreview(commit: false) } }
     }
 }
 
@@ -189,13 +328,27 @@ struct GridOptions:View {
         ScrollView {
             VStack(alignment:.leading,spacing:15) {
                 HStack {
-                    Text("方格与识别").font(.headline)
+                    Text("书写与识别").font(.headline)
                     Spacer()
                     Button { dismiss() } label: {
                         Text("完成").fontWeight(.semibold).fixedSize().frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                     }
                 }
+                if !paper.usesGrid {
+                    Label("自由书写",systemImage:"pencil.and.scribble").font(.headline)
+                    Text("中英文、数字和常用公式可以直接写。停笔后按原位置和大小排版。需要角标提示时，点「公式」放一个局部辅助格。")
+                        .font(.subheadline).foregroundStyle(Color.ink.opacity(0.75))
+                }
+                if paper.canChangeGrid {
+                    Toggle("按格识别",isOn:Binding(get:{paper.usesGrid},set:{paper.configureGrid(enabled:$0)}))
+                        .accessibilityIdentifier("grid.enabled")
+                } else if !paper.usesGrid && !paper.hasLocalBands {
+                    Text("要切换整页书写方式，请在新建空白页时选择。")
+                        .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
+                }
                 if paper.usesGrid || paper.hasLocalBands {
+                    GridSizeControls(paper: paper)
+                    Divider()
                     Toggle("优先识别希腊字母",isOn:Binding(get:{model.cellMode == .greek},set:{model.preferGreek($0)}))
                 }
                 if paper.hasLocalBands {
@@ -212,44 +365,27 @@ struct GridOptions:View {
                     }
                     Toggle("显示浅色格线",isOn:Binding(get:{paper.gridVisible},set:{paper.configureGrid(visible:$0)}))
                     if paper.gridVisible {
-                        Toggle("中文田字格与英文辅助线",isOn:$model.guideLines)
-                        Text("单独开中文或英文时显示。开公式时只显示角标小框。辅助线不会导出。")
+                        Toggle("英文书写辅助线",isOn:$model.guideLines)
+                        Text("仅在单独开启英文识别时显示。辅助线不会导出。")
                             .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
                     } else {
                         Text("隐藏后仍按格识别。格线不会导出。").font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
                     }
-                    Divider()
-                    if paper.canChangeGrid {
-                        VStack(spacing: 2) {
-                            HStack {
-                                Text("方格大小")
-                                Spacer()
-                                Text("\(Int(paper.gridStep)) 点").monospacedDigit()
-                            }
-                            Slider(value:Binding(get:{Double(paper.gridStep)},set:{paper.configureGrid(step:CGFloat($0))}),in:32...96,step:4)
-                                .accessibilityLabel("方格大小")
-                                .accessibilityValue("\(Int(paper.gridStep)) 点")
-                        }
-                    }
                 }
+                Divider()
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         Text("整页缩放").fixedSize()
                         Spacer(minLength: 0)
                         zoomButtons.fixedSize()
                     }
-                    zoomButtons.frame(maxWidth: .infinity)
-                }
-                if !paper.canChangeGrid {
-                    Text("双指可以一起缩放纸张和笔迹。新建空白页时可以重新选择格距。")
-                        .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
-                } else {
-                    Toggle("按格识别",isOn:Binding(get:{paper.usesGrid},set:{paper.configureGrid(enabled:$0)}))
-                    if !paper.usesGrid {
-                        Text("适合在题纸上写多行推导。需要角标时，点「x² 模板」在局部放格。")
-                            .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
+                    VStack(alignment: .leading) {
+                        Text("整页缩放")
+                        zoomButtons.frame(maxWidth: .infinity)
                     }
                 }
+                Text("双指缩放整页时，纸张和笔迹会一起缩放。")
+                    .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
             }.padding(20).font(.body).foregroundStyle(Color.ink)
         }.tint(Color.pine)
     }

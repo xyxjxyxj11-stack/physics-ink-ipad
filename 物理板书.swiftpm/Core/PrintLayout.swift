@@ -102,14 +102,15 @@ struct PrintLayout {
     let items:[Fragment]
     let composites:[PrintSpan]
     private static func letter(_ v:Fragment)->Bool {
-        v.kind == .text && v.cell?.slot == .whole && v.role==nil && v.vertical != true &&
+        v.kind == .text && v.cell?.slot == .whole && v.role==nil && !v.inColumn &&
             v.text.utf8.count==1 && v.text.first?.isLetter==true
     }
     private static func connected(_ a:Fragment,_ b:Fragment,bands:[FormulaBand])->Bool {
         guard let left=a.cell?.at,let right=b.cell?.at,
-              left.row==right.row,(1...2).contains(right.col-left.col),a.inkColor==b.inkColor else {return false}
+              left.pitch==right.pitch,left.row==right.row,(1...2).contains(right.col-left.col),
+              a.inkColor==b.inkColor else {return false}
         let gap=right.col>left.col+1
-        if gap && bands.contains(where:{$0.contains(.init(row:left.row,col:left.col+1))}) {return false}
+        if gap && bands.contains(where:{$0.contains(left.offset(col:1))}) {return false}
         let height=min(a.frame.height,b.frame.height)
         return height>0 && abs(a.frame.midY-b.frame.midY)<height*0.15 &&
             b.frame.minX>a.frame.minX && b.frame.minX-a.frame.maxX<max(a.frame.width,b.frame.width)*(gap ? 1.9:0.6)
@@ -120,7 +121,7 @@ struct PrintLayout {
         var taken=Set<UUID>(),groups=[PrintSpan]()
         func collect(_ items:[Fragment],_ latex:String,_ frame:CGRect) {
             guard let first=items.first,!frame.isEmpty,!latex.isEmpty,latex.count<2049,
-                  items.allSatisfy({$0.kind != .ink && $0.vertical != true && !taken.contains($0.id) && !separate.contains($0.id) &&
+                  items.allSatisfy({$0.kind != .ink && !$0.inColumn && !taken.contains($0.id) && !separate.contains($0.id) &&
                       (first.role?.structure == .fraction || $0.inkColor==first.inkColor)}) else {return}
             let group=PrintSpan(items,value:latex,rect:frame)
             guard group.requiresLayout else {return}

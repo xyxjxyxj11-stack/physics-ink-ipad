@@ -397,6 +397,38 @@ enum PageLayout {
               abs(top.cx-box.cx)*6<=box.width,abs(bottom.cx-box.cx)*6<=box.width else {return nil}
         return (top,bottom)
     }
+    /// Only one isolated upright column, with one letter above two short
+    /// solid bars and one to four complete operand glyphs below them.
+    static func uprightRelation(_ g:Gray,_ box:Box)->[Box]? {
+        guard box.width>=12,box.height>2*box.width,box.height<=15*box.width else {return nil}
+        let rows=runs(spans(g,box,horizontal:true),limit:1,bridge:0)
+        guard (4...7).contains(rows.count) else {return nil}
+        var glyphs=rows.compactMap { r in
+            g.inkBox(Box(box.l,box.t+r.lowerBound,box.r,box.t+r.upperBound),below:185)
+        }
+        guard glyphs.count==rows.count else {return nil}
+        let a=glyphs[1],b=glyphs[2],sign=a.joined(b),w=sign.width
+        let h=glyphs.map(\.height).max() ?? 0
+        let gap=b.t-a.b
+        // Rounded tips can differ by a pixel. Verify both strokes on their
+        // shared span, and reject a shorter upper bar nested inside the lower (二).
+        let shared=Box(max(a.l,b.l),sign.t,min(a.r,b.r),sign.b)
+        let drift=max(1,w/20)
+        let core=shared.width>=16 ? shared.expanded(-1,0):shared
+        guard h>=14,w*2>=h,w*10<=11*h,sign.height*4<=3*w,
+              abs(a.l-b.l)<=drift,abs(a.r-b.r)<=drift,max(a.height,b.height)*4<=w,
+              abs(a.width-b.width)<=drift,!(a.l>b.l && a.r<b.r),
+              gap>=max(2,w/12),gap*3<=h,min(a.t-glyphs[0].b,glyphs[3].t-b.b)*2>=3*gap,
+              GridReader.parallelBars(g,core,wide:true) else {return nil}
+        glyphs.replaceSubrange(1...2,with:[sign])
+        for (i,mark) in glyphs.enumerated() where i != 1 {
+            guard mark.height*2>=h,mark.width>=max(3,h/12),mark.width*3<=5*mark.height,
+                  abs(mark.cx-sign.cx)*6<=h else {return nil}
+        }
+        let steps=zip(glyphs,glyphs.dropFirst()).map{$1.cy-$0.cy}
+        guard let lo=steps.min(),let hi=steps.max(),lo*10>=11*h,hi<=2*h,hi*4<=5*lo,w*5<=4*lo else {return nil}
+        return glyphs
+    }
     /// A wide projection strip can make parts of several upright letters
     /// look like a fraction rule. Require one separately visible, aligned
     /// glyph per letter before accepting Latin or mixed vertical text.

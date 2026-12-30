@@ -73,8 +73,13 @@ struct Preferences:View {
                 } header:{Text("个人字形")}
                 footer:{Text("同类易混字有至少三次一致的改字记录后，新笔迹才会参考你的写法，并标记供核对。仅在本机存少量笔形统计，不存原图或整词，不进备份。关闭后停止学习和使用记录。")}
                 Section("上课时使用"){
-                    Text("每格只写一个字或主符号。右上放指数，右下放下标。擦掉最后一笔才会删除对应的字或角标。")
-                    Text("点九宫格，勾选中文、英文、公式或 ∫。分屏很窄时，九宫格在左下角。只开 ∫ 时点纸面放一个积分号格。完整积分、微分、化学式和核衰变在“模板”中。提示不会导出。")
+                    if model.paper.usesGrid {
+                        Text("每格写一个字或主符号。右上放指数，右下放下标。")
+                    } else {
+                        Text("横写或竖写都可以。停笔后，文字和公式会尽量按原笔迹的大小和位置排好。看不清的部分会保留原笔迹。")
+                    }
+                    Text("局部擦除时，已排好的字留在原位。擦掉最后一笔才会删除对应的字或角标。")
+                    Text("点识别按钮，勾选中文、英文、公式或 ∫。分屏很窄时，按钮在左下角。只开 ∫ 时点纸面放一个积分号格。完整积分、微分、化学式和核衰变在“模板”中。提示不会导出。")
                     Text("用套索圈选原笔迹并拖动，点“完成”回到排版。")
                     Text("记号笔只作标注。书写和记号笔的颜色分别保存。")
                     Text("用 Apple Pencil 写完后，手指点一下排版结果就能改字、改角标或保留原笔迹。开启手指书写时，点「校对」，窄屏时从「更多」进入。")
@@ -83,6 +88,7 @@ struct Preferences:View {
                     Text("识别模型和排版字体随应用提供，笔记不会被上传。请定期导出重要笔记，卸载会删除本地数据。")
                 }.font(.subheadline).foregroundStyle(.secondary)
             }.navigationTitle("书写与字体").navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for:.navigationBar)
             .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
         }
     }

@@ -104,9 +104,25 @@ enum CharacterLayout {
             guard let tight=page.inkBox(cell,below:193) else {return [f]}
             var part=f;part.id=UUID()
             part.text=String(ch);part.vertical=nil
-            part.frame=cell.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
+            if vertical {
+                part.columnID=f.columnID ?? f.id
+                part.columnWord=f.id
+            }
+            // Segmentation boxes include the whitespace up to the next
+            // glyph. Only the original visible ink determines print size.
+            part.frame=tight.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
+            part.inkFrame=part.frame
             part.source=page.crop(tight,margin:max(2,min(tight.width,tight.height)/9)).png() ?? Data()
             result.append(part)
+        }
+        // A short, round mark in a column of numbers can be a lowercase o.
+        // Keep the text and geometry intact. Mark only that glyph for review.
+        if vertical,f.cell==nil,f.note.isEmpty,array.count>=3,array.contains("0"),
+           array.allSatisfy({$0.isASCII && $0.isNumber}),
+           let tallest=result.map({$0.frame.height}).max() {
+            for i in result.indices where array[i]=="0" && result[i].frame.height*5<=tallest*4+1e-7 {
+                result[i].note="这个圆比其他数字矮，请核对 0 和字母 o"
+            }
         }
         return result
     }

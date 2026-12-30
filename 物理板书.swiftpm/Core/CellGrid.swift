@@ -17,6 +17,45 @@ enum CellMode:String,CaseIterable,Sendable,Identifiable {
 
 struct CellAddress:Hashable,Codable,Sendable {
     let row:Int, col:Int
+    // The first lattice always uses nil. Existing locks, old files and
+    // corrected characters therefore keep their original identity.
+    let pitch:Int?
+    init(row:Int,col:Int,pitch:Int?=nil) {
+        self.row=row;self.col=col;self.pitch=pitch
+    }
+    var validPitch:Bool {pitch.map{(32...96).contains($0) && $0%4==0} ?? true}
+    func offset(row:Int=0,col:Int=0)->Self {
+        .init(row:self.row+row,col:self.col+col,pitch:pitch)
+    }
+    func pageRect(base:CGFloat)->CGRect {
+        let side=pitch.map{CGFloat($0)} ?? base
+        return CGRect(x:CGFloat(col)*side,y:CGFloat(row)*side,width:side,height:side)
+    }
+}
+
+/// Only cells holding old ink or templates are archived. Unwritten cells
+/// are derived from the current pitch; no screenshot or duplicate ink.
+struct GridFootprint:Codable,Equatable,Sendable {
+    let base:Int
+    let cells:[CellAddress]
+
+    func valid(size:CGSize,step:CGFloat)->Bool {
+        guard (32...96).contains(base),base%4==0,cells.count<=37*37 else {return false}
+        // All pitches are multiples of four. Occupied intervals in each
+        // 4-point strip catch even tiny overlaps between different pitches.
+        var strips=[Int:[Range<Int>]]()
+        for a in cells {
+            guard a.validPitch,a.pitch != base,(0..<37).contains(a.row),(0..<37).contains(a.col) else {return false}
+            let s=a.pitch ?? base
+            guard CGFloat(s) != step,CGFloat((a.col+1)*s)<=size.width,CGFloat((a.row+1)*s)<=size.height else {return false}
+            let w=s/4,interval=(a.col*w)..<((a.col+1)*w)
+            for j in a.row*w..<(a.row+1)*w {
+                if strips[j]?.contains(where:{$0.overlaps(interval)})==true {return false}
+                strips[j,default:[]].append(interval)
+            }
+        }
+        return true
+    }
 }
 enum CellSlot:String,Codable,Sendable {
     case whole, base, upper, lower
@@ -40,6 +79,11 @@ struct CellGrid:Sendable {
     let size:CGSize
     let step:CGFloat
     private var placement:[CellAddress:FormulaRole]
+    private let kept:Set<CellAddress>
+    private let blocked:Set<CellAddress>
+    private let retained:[CellAddress]
+    let originalStep:CGFloat
+    let activePitch:Int?
     var mixedScripts=false
     /// Context for a new adjacent numeral, never an instruction to reread
     /// or move handwriting already placed on this sheet.
@@ -64,12 +108,124 @@ struct CellGrid:Sendable {
     }
     var cols:Int {Int(size.width/step)}
     var rows:Int {Int(size.height/step)}
-    init(size:CGSize,step:CGFloat,bands:[FormulaBand]=[]) {
+    init(size:CGSize,step:CGFloat,bands:[FormulaBand]=[],kept footprint:GridFootprint?=nil) {
         self.size=size
-        self.step=max(10,step)
+        let side=max(10,step)
+        self.step=side
+        let base=footprint.map{CGFloat($0.base)} ?? side
+        originalStep=base
+        let active=base==side ? nil:Int(side)
+        activePitch=active
+        retained=footprint?.cells ?? []
+        kept=Set(retained)
+        var hidden=Set<CellAddress>()
+        for at in retained {
+            let r=at.pageRect(base:base)
+            for y in Int(r.minY/side)..<Int(ceil(r.maxY/side)) {
+                for x in Int(r.minX/side)..<Int(ceil(r.maxX/side)) {
+                    hidden.insert(.init(row:y,col:x,pitch:active))
+                }
+            }
+        }
+        blocked=hidden
         fractionBands=bands.filter{$0.rows>1}
         equationBands=bands.filter{$0.rows>1 || $0.kind == .fraction}
-        placement=FormulaBand.mapping(bands,cols:Int(size.width/self.step),rows:Int(size.height/self.step)) ?? [:]
+        placement=[:]
+        if !bands.isEmpty {placement=mapping(bands) ?? [:]}
+    }
+    func pitch(at:CellAddress)->CGFloat {at.pitch.map{CGFloat($0)} ?? originalStep}
+    func pageRect(_ at:CellAddress)->CGRect {at.pageRect(base:originalStep)}
+    func contains(_ at:CellAddress)->Bool {
+        if at.pitch != activePitch {return kept.contains(at)}
+        return at.row>=0 && at.col>=0 && at.row<rows && at.col<cols && !blocked.contains(at)
+    }
+    func mapping(_ bands:[FormulaBand])->[CellAddress:FormulaRole]? {
+        let minSide=retained.isEmpty ? step:min(32,step)
+        guard let fields=FormulaBand.mapping(bands,cols:Int(size.width/minSide),rows:Int(size.height/minSide)),
+              fields.keys.allSatisfy(contains) else {return nil}
+        return fields
+    }
+    var addresses:[CellAddress] {
+        var all=retained
+        all.reserveCapacity(rows*cols+all.count)
+        for y in 0..<rows { for x in 0..<cols {
+            let a=CellAddress(row:y,col:x,pitch:activePitch)
+            if !blocked.contains(a) {all.append(a)}
+        }}
+        return all
+    }
+    func address(at point:CGPoint)->CellAddress? {
+        guard point.x>=0,point.y>=0,point.x<size.width,point.y<size.height else {return nil}
+        let a=CellAddress(row:Int(point.y/step),col:Int(point.x/step),pitch:activePitch)
+        if contains(a) {return a}
+        return retained.first{pageRect($0).contains(point)}
+    }
+    /// Visit just the rows and columns spanned by each stroke at each
+    /// occupied pitch. A slider drag never has to scan a full page bitmap.
+    func occupied(_ boxes:[CGRect],templates:[FormulaBand])->Set<CellAddress> {
+        var used=Set(mapping(templates)?.keys.map{$0} ?? [])
+        for band in templates where band.kind == .fraction || band.rows>1 {
+            // E and = sit on the fraction axis, possibly between two rows.
+            for dy in ((band.rows-1)/2)...(band.rows/2) {
+                for dx in [-2,-1] {
+                    let at=band.start.offset(row:dy,col:dx)
+                    if contains(at) {used.insert(at)}
+                }
+            }
+        }
+        let pitches=Set(retained.map(\.pitch)).union([activePitch])
+        let page=CGRect(origin:.zero,size:size)
+        for box in boxes {
+            let b=box.intersection(page)
+            guard !b.isEmpty else {continue}
+            for pitch in pitches {
+                let side=pitch.map{CGFloat($0)} ?? originalStep
+                for y in Int(b.minY/side)..<Int(ceil(b.maxY/side)) {
+                    for x in Int(b.minX/side)..<Int(ceil(b.maxX/side)) {
+                        let at=CellAddress(row:y,col:x,pitch:pitch)
+                        if contains(at) {used.insert(at)}
+                    }
+                }
+            }
+        }
+        return used
+    }
+
+    func footprint(for occupied:Set<CellAddress>,step next:CGFloat)->GridFootprint? {
+        guard !occupied.isEmpty else {return nil}
+        let keep=occupied.filter{pitch(at:$0) != next}
+        guard !keep.isEmpty || next != originalStep else {return nil}
+        let sorted=keep.sorted{ a,b in
+            if a.pitch != b.pitch {return pitch(at:a)<pitch(at:b)}
+            return a.row==b.row ? a.col<b.col:a.row<b.row
+        }
+        return GridFootprint(base:Int(originalStep),cells:sorted)
+    }
+    /// A partial square at a seam must stay raw. Count outside ink without
+    /// copying the recognition raster, including the right and bottom edges.
+    private func outsideInk(_ g:Gray)->Bool {
+        let maxX=Int((CGFloat(cols)*step*CGFloat(g.width)/size.width).rounded())
+        let maxY=Int((CGFloat(rows)*step*CGFloat(g.height)/size.height).rounded())
+        var gaps=[Box(maxX,0,g.width,g.height),Box(0,maxY,maxX,g.height)]
+        gaps+=blocked.compactMap { a in
+            guard a.row<rows,a.col<cols else {return nil}
+            return box(a,in:g)
+        }
+        var uncovered=gaps.filter{$0.area>0 && g.inkBox($0,below:185) != nil}
+        for a in retained {
+            if uncovered.isEmpty {return false}
+            let q=box(a,in:g)
+            var next=[Box]()
+            for b in uncovered {
+                let clip=b.shared(q)
+                if clip.area<=0 {next.append(b);continue}
+                for part in [Box(b.l,b.t,b.r,clip.t), Box(b.l,clip.b,b.r,b.b),
+                             Box(b.l,clip.t,clip.l,clip.b), Box(clip.r,clip.t,b.r,clip.b)]
+                    where part.area>0 && g.inkBox(part,below:185) != nil {next.append(part)}
+            }
+            uncovered=next
+        }
+        return !uncovered.isEmpty
     }
     func role(_ at:CellAddress)->FormulaRole? {placement[at]}
     /// With language and formula switches both on, a centered full-size
@@ -96,6 +252,7 @@ struct CellGrid:Sendable {
         return copy
     }
     func frame(_ at:CellAddress,slot:CellSlot)->CGRect {
+        let step=pitch(at:at)
         let x=CGFloat(at.col),y=CGFloat(at.row)
         let unit:CGRect
         if let role=role(at),slot != .whole {
@@ -111,7 +268,8 @@ struct CellGrid:Sendable {
         return unit.applying(.init(scaleX:step/size.width,y:step/size.height))
     }
     func rect(_ at:CellAddress)->CGRect {
-        CGRect(x:CGFloat(at.col)*step/size.width,y:CGFloat(at.row)*step/size.height,
+        let step=pitch(at:at)
+        return CGRect(x:CGFloat(at.col)*step/size.width,y:CGFloat(at.row)*step/size.height,
                width:step/size.width,height:step/size.height)
     }
     func box(_ at:CellAddress,in page:Gray)->Box {
@@ -154,7 +312,7 @@ struct CellGrid:Sendable {
     /// a slash, a vector arrow, or the relative positions of a base and index.
     static func diagonal(_ p:CellAddress,in all:Set<CellAddress>)->Bool {
         func has(_ r:Int,_ c:Int)->Bool {
-            all.contains(CellAddress(row:p.row+r,col:p.col+c))
+            all.contains(p.offset(row:r,col:c))
         }
         // Adjacent text, spaced letters and aligned derivations have stronger
         // horizontal/vertical evidence than a coincidental diagonal neighbour.
@@ -183,10 +341,10 @@ struct CellGrid:Sendable {
     /// for the crop only. Keep the output baseline on the grid and reject
     /// unrelated ink in either of the two physical squares.
     private func shiftedLabel(_ g:Gray,upper:CellAddress,locked:Set<CellAddress>)->[EquationField]? {
-        let lower=CellAddress(row:upper.row+1,col:upper.col)
-        let first=CellAddress(row:upper.row,col:upper.col-1)
-        let last=CellAddress(row:lower.row,col:first.col)
-        guard role(lower)==nil,role(first)==nil,role(last)==nil,
+        let lower=upper.offset(row:1)
+        let first=upper.offset(col:-1)
+        let last=lower.offset(col:-1)
+        guard contains(lower),contains(first),contains(last),role(lower)==nil,role(first)==nil,role(last)==nil,
               !locked.contains(first),!locked.contains(last) else {return nil}
         let top=box(first,in:g),axis=top.b,h=top.height
         let left=top.joined(box(last,in:g))
@@ -244,8 +402,9 @@ struct CellGrid:Sendable {
         for band in equationBands where band.start.col>=2 {
             let row=band.start.row+(band.rows-1)/2,col=band.start.col-1
             let stacked=band.rows>1
-            let upper=CellAddress(row:row,col:col)
-            guard row>=0,col<cols,row+(stacked ? 1:0)<rows,role(upper)==nil else {continue}
+            let upper=CellAddress(row:row,col:col,pitch:band.start.pitch)
+            guard contains(upper),contains(upper.offset(col:-1)),role(upper)==nil,
+                  !stacked || (contains(upper.offset(row:1)) && contains(upper.offset(row:1,col:-1))) else {continue}
             let q=box(upper,in:g)
             guard q.height>8,q.width>8 else {continue}
             if stacked,let shifted=shiftedLabel(g,upper:upper,locked:locked) {
@@ -256,13 +415,13 @@ struct CellGrid:Sendable {
             let center=Box(q.l,axis-q.height/2,q.r,axis+(q.height+1)/2)
             var slots=[(upper,q,false)]
             if stacked {
-                let lower=CellAddress(row:row+1,col:col)
+                let lower=upper.offset(row:1)
                 if role(lower)==nil {
                     slots.append((lower,box(lower,in:g),false))
                     slots.append((upper,center,true))
                 }
             }
-            let first=CellAddress(row:row,col:col-1)
+            let first=upper.offset(col:-1)
             let prior=box(first,in:g)
             let anchors=freeLetters.map{CGPoint(x:$0.x*CGFloat(g.width),y:$0.y*CGFloat(g.height))}
                 .filter{$0.x>=CGFloat(prior.l) && $0.x<CGFloat(prior.r)}
@@ -295,7 +454,7 @@ struct CellGrid:Sendable {
             let complete=matches.filter{!$0.pending}
             if !complete.isEmpty {matches=complete}
             guard matches.count==1,let sign=matches.first else {continue}
-            let at=CellAddress(row:sign.at.row,col:col-1)
+            let at=sign.at.offset(col:-1)
             let variable=sign.centered ? mid:box(at,in:g)
             guard role(at)==nil || role(at) == .math else {continue}
             let ink=g.inkBox(variable,below:185)
@@ -304,9 +463,9 @@ struct CellGrid:Sendable {
             if sign.centered {
                 // Don't hide an unrelated symbol in the other half of
                 // either physical square or reinterpret a crossing stroke.
-                let bottom=CellAddress(row:row+1,col:col-1)
+                let bottom=upper.offset(row:1,col:-1)
                 guard role(bottom)==nil,role(at)==nil,!locked.contains(bottom),
-                      !locked.contains(.init(row:row+1,col:col)),
+                      !locked.contains(upper.offset(row:1)),
                       [mid,center].allSatisfy({ region in
                           g.inkBox(Box(region.l,q.t,region.r,region.t),below:185)==nil &&
                           g.inkBox(Box(region.l,region.b,region.r,min(g.height,axis+q.height)),below:185)==nil
@@ -315,8 +474,8 @@ struct CellGrid:Sendable {
             // A pause between bars must not lock the first as a minus.
             // Never send an existing sign back to the recognizer.
             if !locked.contains(sign.at) {result.append(sign)}
-            let previous=CellAddress(row:at.row,col:at.col-1)
-            let besideText = !sign.centered && previous.col>=0 && role(previous)==nil &&
+            let previous=at.offset(col:-1)
+            let besideText = !sign.centered && contains(previous) && role(previous)==nil &&
                 (locked.contains(previous) || g.inkBox(box(previous,in:g),below:185) != nil)
             if !besideText,role(at)==nil,!locked.contains(at),let ink,
                !touchesEdge(g,variable),abs(ink.cy-variable.cy)*3<variable.height {
@@ -332,8 +491,8 @@ struct CellGrid:Sendable {
         var reserved=Set<CellAddress>()
         for field in fields {
             reserved.insert(field.at)
-            if field.centered {reserved.insert(CellAddress(row:field.at.row+1,col:field.at.col))}
-            if field.pairedAbove {reserved.insert(CellAddress(row:field.at.row-1,col:field.at.col))}
+            if field.centered {reserved.insert(field.at.offset(row:1))}
+            if field.pairedAbove {reserved.insert(field.at.offset(row:-1))}
             if let ink=g.inkBox(field.box,below:185) {
                 // A half-written equality remains visible as original ink.
                 // It is omitted from text, so warn before a partial copy.
@@ -341,24 +500,19 @@ struct CellGrid:Sendable {
                 found.append(Tile(at:field.at,box:field.box,ink:ink,fixed:[]))
             }
         }
-        let extent=box(CellAddress(row:rows-1,col:cols-1),in:g)
-        if g.inkBox(Box(extent.r,0,g.width,g.height),below:185) != nil ||
-           g.inkBox(Box(0,extent.b,extent.r,g.height),below:185) != nil {rejected+=1}
-        for row in 0..<rows {
-            for col in 0..<cols {
-                let at=CellAddress(row:row,col:col)
-                if reserved.contains(at) {continue}
-                let region=box(at,in:g)
-                // A faint nuclear index has the same threshold at its border
-                // as inside the cell. Never read part of a crossing stroke.
-                let cutoff:UInt8 = role(at) == .numbers ? 235:185
-                guard let ink=g.inkBox(region,below:cutoff) else {continue}
-                let locked=Set((prior[at] ?? []).map(\.slot))
-                guard !locked.contains(.whole), !touchesEdge(g,region,below:cutoff),
-                      max(ink.width,ink.height)>=max(4,region.width/12) else {rejected+=1;continue}
-                found.append(Tile(at:at,box:region,ink:ink,fixed:locked))
-                if role(at)==nil {occupied.insert(at)}
-            }
+        if outsideInk(g) {rejected+=1}
+        for at in addresses {
+            if reserved.contains(at) {continue}
+            let region=box(at,in:g)
+            // A faint nuclear index has the same threshold at its border
+            // as inside the cell. Never read part of a crossing stroke.
+            let cutoff:UInt8 = role(at) == .numbers ? 235:185
+            guard let ink=g.inkBox(region,below:cutoff) else {continue}
+            let locked=Set((prior[at] ?? []).map(\.slot))
+            guard !locked.contains(.whole), !touchesEdge(g,region,below:cutoff),
+                  max(ink.width,ink.height)>=max(4,region.width/12) else {rejected+=1;continue}
+            found.append(Tile(at:at,box:region,ink:ink,fixed:locked))
+            if role(at)==nil {occupied.insert(at)}
         }
         // An edit in a partially occupied cell belongs to that existing cell.
         let legal=found.filter{reserved.contains($0.at) || role($0.at) != nil || !$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
@@ -435,6 +589,11 @@ struct CellGrid:Sendable {
             if let split=cuts.first(where:{page.inkBox(Box($0,q.t,$0+1,q.b),below:185)==nil}) {
                 add(.base,Box(q.l,q.t,split,q.b))
                 indices(split)
+            } else if role == .math,tile.fixed.isEmpty,
+                      abs(tile.ink.cy-q.cy)*5<=q.height,abs(tile.ink.cx-q.cx)*6<=q.width,
+                      GridReader.parallelBars(page,tile.ink) {
+                // Both bars of a centered equality can cross the script guide.
+                add(.base,q)
             } else if role == .integral && tile.ink.height*100>=q.height*60 &&
                         tile.ink.cx<q.l+q.width*62/100 && tile.ink.width*100<=q.width*65 {
                 // A wide hook may run under a future bound. This is the
@@ -494,8 +653,24 @@ struct CellGrid:Sendable {
 
 extension InkPage {
     static func gridded(_ values:[Fragment],skipped:Int,truncated:Bool=false)->Self {
-        let groups=Dictionary(grouping:values){$0.cell?.at.row ?? Int($0.frame.midY*10_000)}
-        let rows=groups.keys.sorted().map{ k in
+        let groups=Dictionary(grouping:values){ v -> CellAddress in
+            if let a=v.cell?.at {return .init(row:a.row,col:0,pitch:a.pitch)}
+            return .init(row:Int(v.frame.midY*10_000),col:-1)
+        }
+        // Two pitches may have exactly the same row and column numbers.
+        // They are different lines, ordered by their actual paper positions.
+        let mixed=Set(groups.keys.map(\.pitch)).count>1
+        let bounds=mixed ? groups.mapValues{row in row.reduce(CGRect.null){$0.union($1.frame)}}:[:]
+        let keys=groups.keys.sorted{ a,b in
+            if mixed {
+                let left=bounds[a] ?? .zero,right=bounds[b] ?? .zero
+                if left.midY != right.midY {return left.midY<right.midY}
+                if left.minX != right.minX {return left.minX<right.minX}
+                if a.pitch != b.pitch {return (a.pitch ?? 0)<(b.pitch ?? 0)}
+            }
+            return a.row<b.row
+        }
+        let rows=keys.map{ k in
             (groups[k] ?? []).sorted{ a,b in
                 if let u=a.cell,let v=b.cell {
                     if u.at.col != v.at.col {return u.at.col<v.at.col}
@@ -525,14 +700,16 @@ extension InkPage {
             }
             let last=prev?.cell,here=v.cell
             let together:Bool
-            if let last,let here {together=here.at.row==last.at.row && here.at.col<=last.at.col+1}
+            if let last,let here {together=here.at.pitch==last.at.pitch && here.at.row==last.at.row && here.at.col<=last.at.col+1}
             else {together=false}
-            if v.kind == .formula,let here {
-                if !together {finishFormula()}
+            let upright=here==nil && v.columnID != nil && v.columnWord != nil
+            if v.kind == .formula,here != nil || upright {
+                let sameColumn=upright && prev?.columnID==v.columnID && prev?.columnWord==v.columnWord
+                if !together && !sameColumn {finishFormula()}
                 // A lone numerator or limit target is an operand, not a
                 // floating exponent. Keep it legible while awaiting its mate.
-                let script=v.role?.structure==nil || (v.role == .summation && last?.at==here.at)
-                if group==nil && here.slot.isScript && script {
+                let script=v.role?.structure==nil || (v.role == .summation && last?.at==here?.at)
+                if let here,group==nil && here.slot.isScript && script {
                     if prev?.cell?.at != here.at {formula+="{}"}
                     formula+=(here.slot == .lower ? "_{":"^{")+v.latex+"}"
                 } else {
@@ -543,7 +720,8 @@ extension InkPage {
             } else {
                 finishFormula()
                 let contiguous=prev?.kind == .text && v.kind == .text &&
-                    (together || (prev?.text.hasHan==true && v.text.hasHan && here==nil))
+                    (together || (v.columnWord != nil && v.columnWord==prev?.columnWord) ||
+                     (prev?.text.hasHan==true && v.text.hasHan && here==nil))
                 append(v.copied,spaced:!contiguous)
             }
             prev=group?.items.last ?? v

@@ -15,6 +15,7 @@ final class EditPreferences {
             guard let folder=ProcessInfo.processInfo.environment["EDIT_PROBE_ROOT"],
                   try Assets.userFolder().path==folder+"/PhysicsInk" else {throw InkError.problem("Not isolated")}
             let board=BoardSession()
+            board.paper.configureGrid(enabled:true)
             board.cellMode = .physics
             board.connect()
             try board.paper.checkOwnership()

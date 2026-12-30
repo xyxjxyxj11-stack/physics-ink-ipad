@@ -6,16 +6,11 @@ extension PageEngine {
     func parseMixed(_ fresh:Gray,grid:CellGrid,mode:CellMode,fixed:Set<CellMark>,assist:Bool) async throws -> InkPage {
         try Task.checkCancellation()
         var guides=[Box]()
-        if grid.rows>0 && grid.cols>0 {
-            for row in 0..<grid.rows {
-                try Task.checkCancellation()
-                for col in 0..<grid.cols {
-                    let at=CellAddress(row:row,col:col)
-                    guard grid.role(at) != nil else {continue}
-                    let box=grid.box(at,in:fresh)
-                    if box.area>0 {guides.append(box)}
-                }
-            }
+        for at in grid.addresses {
+            try Task.checkCancellation()
+            guard grid.role(at) != nil else {continue}
+            let box=grid.box(at,in:fresh)
+            if box.area>0 {guides.append(box)}
         }
         guard !guides.isEmpty else {return try parse(fresh,assist:assist)}
         for field in grid.equationFields(fresh,fixed:fixed) {guides.append(field.box)}
@@ -80,8 +75,8 @@ extension PageEngine {
                 }
                 count+=row.count
                 let span=row.reduce(CGRect.null){$0.union($1.frame)}
-                if !row.contains(where:{$0.vertical==true}),let i=lines.firstIndex(where:{ other in
-                    guard !other.contains(where:{$0.vertical==true}) else {return false}
+                if !row.contains(where:{$0.inColumn}),let i=lines.firstIndex(where:{ other in
+                    guard !other.contains(where:{$0.inColumn}) else {return false}
                     let p=other.reduce(CGRect.null){$0.union($1.frame)}
                     return (p.maxX<=span.minX || span.maxX<=p.minX) &&
                         min(p.maxY,span.maxY)-max(p.minY,span.minY)>0.55*min(p.height,span.height)
@@ -175,7 +170,7 @@ extension InkPage {
         let guided=lines.indices
         for row in free {
             let bounds=row.reduce(CGRect.null){$0.union($1.frame)}
-            let vertical=row.contains{$0.vertical==true} || (row.count>1 &&
+            let vertical=row.contains{$0.inColumn} || (row.count>1 &&
                 row.allSatisfy{$0.frame.minX<=bounds.midX && $0.frame.maxX>=bounds.midX})
             let candidates=guided.filter{!vertical && lines[$0].accepts(bounds)}
             if let index=candidates.min(by:{abs(lines[$0].y-bounds.midY)<abs(lines[$1].y-bounds.midY)}) {

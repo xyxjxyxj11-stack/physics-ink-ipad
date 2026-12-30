@@ -121,16 +121,20 @@ struct BoardHome:View {
             model.browsingPDF=false
         }.id(document.id)
     }
-    private var sheetSurface:some View {
+    private func sheetSurface(showTitle:Bool)->some View {
         ZStack {
             Color.mist
             PaperView(paper:paper)
             if !paper.hasInk && !paper.isPDF && paper.count==1 && paper.bands.isEmpty && paper.formulas.isEmpty && paper.placement==nil {
                 VStack(spacing:12) {
-                    Image(systemName:"pencil.and.scribble").font(.system(size:31,weight:.light))
+                    if showTitle && !paper.usesGrid {
+                        CalligraphyTitle(width:178).foregroundStyle(Color.pine).padding(.bottom,5)
+                    } else {
+                        Image(systemName:"pencil.and.scribble").font(.system(size:31,weight:.light))
+                    }
                     Text(model.pencilOnly ? "用 Apple Pencil 直接写":"用手指或 Apple Pencil 直接写").font(.headline.weight(.medium))
                     Text(model.drawingOnly ? "纯手写，重新打开识别也会保留图形":
-                            paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后在原处排版，双指缩放").font(.subheadline)
+                            paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后按笔迹大小原位排版").font(.subheadline)
                 }.foregroundStyle(Color.ink.opacity(0.68)).allowsHitTesting(false)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -160,8 +164,13 @@ struct BoardHome:View {
             if model.checking {ProgressView().controlSize(.small)}
             else if width>455 {Image(systemName:model.raw ? "pencil.and.outline":"checkmark.circle").foregroundStyle(Color.pine)}
             if width>390 {
-                Text(model.editingOriginal ? "擦原笔迹，换笔恢复排版":model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status)
-                    .lineLimit(1).font(.footnote).foregroundStyle(.secondary)
+                let status=model.editingOriginal ? "擦原笔迹，换笔恢复排版":model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status
+                ViewThatFits(in:.horizontal) {
+                    Text(status).fixedSize(horizontal:true,vertical:false)
+                    Text(model.pending ? "识别中":model.showingOriginal ? "原笔迹":paper.hasInk ? "有笔迹":"可书写")
+                        .fixedSize(horizontal:true,vertical:false)
+                    Color.clear.frame(width:1,height:1)
+                }.lineLimit(1).font(.footnote).foregroundStyle(.secondary).accessibilityLabel(status)
             }
         }
     }
@@ -174,8 +183,8 @@ struct BoardHome:View {
                 HStack(spacing:proxy.size.width<=394 ? 0:4) {
                     if wide {
                         HStack(spacing:9){
-                            Text("v₀").font(.custom(Assets.latinPostScript,size:28)).foregroundStyle(Color.pine)
-                            Text("书圣模拟器").font(.headline.weight(.semibold))
+                            GammaBadge(side:32)
+                            CalligraphyTitle(width:108).foregroundStyle(Color.pine)
                         }.padding(.trailing,12)
                     }
                     InkTools(model:model,paper:paper,panel:$sizePanel,width:proxy.size.width)
@@ -230,9 +239,7 @@ struct BoardHome:View {
                         if proxy.size.width<440 {
                             Button("撤销",systemImage:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo)
                         }
-                        if proxy.size.width<440 {
-                            Button("方格与识别",systemImage:"square.grid.3x3"){smallGrid=true}
-                        }
+                        Button("书写与识别",systemImage:"slider.horizontal.3"){smallGrid=true}
                         Button("插入物理公式",systemImage:"function"){formulas=true}
                         if !paper.formulas.isEmpty {
                             Menu("本页公式",systemImage:"list.bullet.rectangle") {
@@ -286,7 +293,7 @@ struct BoardHome:View {
                         sidebar(doc,compact:false).frame(width:min(320,proxy.size.width*0.35))
                         Divider()
                     }
-                    sheetSurface
+                    sheetSurface(showTitle:!wide)
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(alignment:.leading) {
                     if model.browsingPDF,compact,let doc=paper.document {
@@ -310,7 +317,8 @@ struct BoardHome:View {
     }
     private func footer(width:CGFloat)->some View {
         let tight=width<420
-        return HStack(spacing:width<540 ? 0:4) {
+        let compactGrid=width<620 || (paper.document != nil && width<740)
+        return HStack(spacing:width<580 ? 0:4) {
             if width<360 {GridButton(model:model,paper:paper,title:false)}
             if paper.document != nil {
                 Button {model.browsingPDF.toggle()} label:{
@@ -319,13 +327,21 @@ struct BoardHome:View {
                         if width>680 {Text("PDF 浏览").font(.subheadline.weight(.medium)).lineLimit(1)}
                     }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44)
                 }.accessibilityLabel(model.browsingPDF ? "收起 PDF 浏览":"浏览和搜索 PDF")
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .fixedSize()
+            }
+            // At 320 pt a PDF needs both sidebar and recognition buttons.
+            // “更多 → 书写与识别” still opens the same controls there.
+            if (paper.usesGrid || paper.hasLocalBands) && (width>=360 || paper.document == nil) {
+                GridSizeButton(paper:paper,compact:compactGrid).fixedSize()
             }
             if width>=620 && paper.placement==nil && !model.lasso {
-                indicator(width:width)
+                indicator(width:width).dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
             Spacer(minLength:0)
             TypefaceButtons(model:model,width:width,selection:$fontPanel)
                 .frame(maxWidth:width<540 ? (width<360 ? 136:166):width<=1080 ? 214:428)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .layoutPriority(1)
             Spacer(minLength:0)
             if !tight {pageButton(back:true)}
@@ -358,19 +374,21 @@ struct BoardHome:View {
                         Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold))
                     }
                     Image(systemName:"doc.text")
-                }.font(.subheadline.monospacedDigit()).frame(minWidth:44,maxWidth:width<360 ? 44:width<540 ? 68:104,minHeight:44)
+                }.font(.subheadline.monospacedDigit()).frame(minWidth:44,maxWidth:width<360 ? 44:width<580 ? 68:104,minHeight:44)
             }.accessibilityLabel("第 \(paper.index+1) 页，共 \(paper.count) 页，跳转页面")
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
             if !tight {pageButton(back:false)}
             Button {paper.addPage()}label:{Image(systemName:"plus").font(.headline).frame(width:44,height:44)}
                 .accessibilityLabel("新建空白页")
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }.padding(.horizontal,width>=900 ? 20:4).frame(height:46)
-            .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
     private func pageButton(back:Bool)->some View {
         Button {paper.go(paper.index+(back ? -1:1))} label:{
             Image(systemName:back ? "chevron.left":"chevron.right").frame(width:44,height:44)
         }.disabled(back ? paper.index<=0:paper.index+1>=paper.count)
             .accessibilityLabel(back ? "上一页":"下一页")
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
     private var pageLinks:some View {
         PageJumpLinks(count:paper.count,go:paper.go)

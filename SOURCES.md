@@ -17,6 +17,12 @@
 
 [空白题纸](物理板书.swiftpm/Assets/Practice.pdf)由本项目的 [生成脚本](tools/practice.py) 绘制，示例是独立编写的常见记号练习。PDF 只嵌入志莽行、马善政楷书、IBM Plex Mono、Atkinson Hyperlegible、Libre Baskerville 正体和斜体的字形子集。五组手写框由应用绘制，题纸不包含用户手稿。
 
+## 应用图标与题字
+
+[小写 γ 图标](物理板书.swiftpm/Assets/Title/GammaMark.png)由本项目的 [Core Graphics 脚本](tools/AppIcon.swift)绘制，采用原创贝塞尔曲线。桌面、书写栏和反馈页复用同一图形。
+
+[书圣模拟器题字](物理板书.swiftpm/Assets/Title/Title-junyi.png)用 [hanzi 的俊逸行楷](https://github.com/mingzhangyang/hanzi/blob/72186d35462d2c5ee29105945b4643b293f11870/public/lib/style.js)离线生成。此书风取意于王羲之、王献之和赵孟頫。应用仅使用固定的五字图形。详见[字形来源和许可](物理板书.swiftpm/Assets/Title/NOTICE.md)。
+
 ## 字体与输出
 
 下面表格中的四款中文和十二款英文采用 [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/)。允许随软件分发，需保留字体版权及许可，字体本身不可作为单独商品出售。文档内使用和软件捆绑的具体范围参见 [OFL 官方问答](https://openfontlicense.org/ofl-faq/)。这项许可适用于字体文件，应用代码和识别模型另按各自许可处理。
@@ -25,7 +31,7 @@
 | --- | --- |
 | 默认中文 | [志莽行](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/zhimangxing) |
 | 其他中文 | [龙藏体](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/longcang) · [马善政楷书](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/mashanzheng) · [流江毛笔草体](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/liujianmaocao) |
-| 默认英文、图标字形 | [Libre Baskerville Italic](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/librebaskerville) |
+| 默认英文 | [Libre Baskerville Italic](https://github.com/google/fonts/tree/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/librebaskerville) |
 | 古典斜体 | EB Garamond、Cormorant Garamond、Playfair Display |
 | 正体与等宽 | Libre Baskerville、Lora、Atkinson Hyperlegible、IBM Plex Mono |
 | 手写与花体 | Kalam、Caveat、Dancing Script、Allura |

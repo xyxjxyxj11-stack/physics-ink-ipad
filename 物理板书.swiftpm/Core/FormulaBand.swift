@@ -89,7 +89,8 @@ struct FormulaBand: Codable, Equatable, Sendable {
         }
     }
     func contains(_ a: CellAddress) -> Bool {
-        start.row >= 0 && a.row >= start.row && a.row - start.row < rows &&
+        a.pitch == start.pitch &&
+            start.row >= 0 && a.row >= start.row && a.row - start.row < rows &&
             start.col >= 0 && a.col >= start.col && a.col - start.col < roles.count
     }
 
@@ -105,7 +106,7 @@ struct FormulaBand: Codable, Equatable, Sendable {
                   roles.count <= cols - a.col, band.rows <= rows - a.row else { return nil }
             for offset in 0..<band.rows {
                 for (n, role) in roles.enumerated() {
-                    let cell = CellAddress(row:a.row + offset, col:a.col + n)
+                    let cell = a.offset(row:offset, col:n)
                     guard map.updateValue(role, forKey: cell) == nil else {return nil}
                 }
             }

@@ -4,10 +4,12 @@ import ImageIO
 import PencilKit
 import CryptoKit
 
-/// A .physicsink v1 file is the 8-byte marker, a 4-byte big-endian JSON length,
+/// A .physicsink file is the 8-byte marker, a 4-byte big-endian JSON length,
 /// a versioned canonical Codable manifest, the declared payloads in sequence,
 /// and a SHA-256 checksum of all preceding bytes. No paths come from the file.
 /// The checksum detects damage. All decoded records are still untrusted inputs.
+/// v2 marks pages or corrections that require pitch-aware cell addresses.
+/// Ordinary pages retain the v1 encoding, including in a partial export.
 enum NotebookArchive {
     private static let marker = Data("PHYINK\r\n".utf8)
     private static let trailerSize = 32
@@ -48,12 +50,29 @@ enum NotebookArchive {
         var filename: String { kind.filename(owner) }
     }
     struct Manifest: Codable {
-        let version: Int
+        var version: Int
         let pages: [Paper.Leaf]
         let selected: Int
         let assets: [Entry]
     }
     private struct Overrides: Decodable { let values: [Fragment] }
+
+    private struct GridFormat {
+        var mixedPages = [UUID: (grid: Paper.GridSettings, size: CGSize)]()
+        var pitchedCorrection = false
+        init(_ pages: [Paper.Leaf]) {
+            for page in pages {
+                guard let grid = page.grid, grid.kept != nil else { continue }
+                mixedPages[page.id] = (grid, maximumSize(page))
+            }
+        }
+        func cells(for owner: UUID) -> CellGrid? {
+            guard let page = mixedPages[owner] else { return nil }
+            return CellGrid(size: page.size, step: page.grid.step, kept: page.grid.kept)
+        }
+        var version: Int { mixedPages.isEmpty && !pitchedCorrection ? 1 : 2 }
+    }
+
     private static var invalid: InkError { .problem("备份不完整或格式无效。请使用原始 .physicsink 文件。") }
     static var tooLarge: InkError {
         .problem("每份备份最多 2,048 页，通常上限为 256 MiB。单卷原 PDF 最大 512 MiB，系统会为笔迹和目录等另留至少 64 MiB 的容量。请分卷或缩小页码范围。每页笔迹最多 32 MiB，校对或排版记录各最多 16 MiB。")
@@ -87,8 +106,23 @@ enum NotebookArchive {
         }
     }
 
+    private static func maximumSize(_ page: Paper.Leaf) -> CGSize {
+        if page.source != nil { return CGSize(width: 1194, height: 1194) }
+        return page.portrait == true ? CGSize(width: 834, height: 1194) : CGSize(width: 1194, height: 834)
+    }
+
+    private static func checkLayout(_ page: Paper.Leaf, in size: CGSize) throws {
+        if let grid = page.grid {
+            guard grid.valid(size: size, bands: page.bands ?? []) else { throw invalid }
+        } else if page.bands?.isEmpty == false { throw invalid }
+        if let formulas = page.formulas, !formulas.isEmpty {
+            guard page.source != nil || page.portrait != nil,
+                  PlacedFormula.valid(formulas, in: size) else { throw invalid }
+        }
+    }
+
     private static func verify(_ manifest: Manifest, bytes: Int) throws -> Int {
-        guard manifest.version == 1 else {
+        guard manifest.version == 1 || manifest.version == 2 else {
             throw InkError.problem("此备份来自不同版本的书圣模拟器，当前版本无法读取。")
         }
         guard bytes <= maxManifest, manifest.pages.count <= maxPages,
@@ -113,22 +147,10 @@ enum NotebookArchive {
                     pdfSizes[source] = count
                 }
             } else if page.number != 0 || page.pdfBytes != nil { throw invalid }
-            if let grid = page.grid {
-                guard (32...96).contains(grid.step), grid.step.truncatingRemainder(dividingBy: 4) == 0 else { throw invalid }
-            }
-            if let formulas=page.formulas,!formulas.isEmpty {
-                let w:CGFloat = page.source==nil && page.portrait==true ? 834:1194
-                let h:CGFloat = page.source==nil && page.portrait != true ? 834:1194
-                guard (page.source != nil || page.portrait != nil),PlacedFormula.valid(formulas,in:.init(width:w,height:h)) else {throw invalid}
-            }
-            if let bands = page.bands, !bands.isEmpty {
-                // A freehand page may contain explicit local formula guides.
-                // They still require a pitch and validated, disjoint cells.
-                guard let grid = page.grid else { throw invalid }
-                let w: CGFloat = page.source == nil && page.portrait == true ? 834 : 1194
-                let h: CGFloat = page.source == nil && page.portrait != true ? 834 : 1194
-                guard FormulaBand.mapping(bands, cols: Int(w/grid.step), rows: Int(h/grid.step)) != nil else { throw invalid }
-            }
+            guard page.grid?.kept == nil || manifest.version == 2 else { throw invalid }
+            // Bound PDF geometry before opening any payload. Its exact
+            // cropped and rotated canvas is checked again after the checksum.
+            try checkLayout(page, in: maximumSize(page))
         }
         var total = marker.count + 4 + bytes + trailerSize
         // A single referenced PDF gets at least 64 MiB of headroom for
@@ -266,6 +288,16 @@ enum NotebookArchive {
         guard state.pages.count <= maxPages else { throw tooLarge }
         let originals = pdfInfo(sourcePages ?? state.pages)
         var manifestPages = state.pages
+        // Record the sheet's actual mode. Local upgrade metadata is never
+        // exported: the v1 reader checks the manifest's bytes canonically.
+        for i in manifestPages.indices {
+            guard var grid=manifestPages[i].grid else {continue}
+            if grid.explicitMode != true,manifestPages[i].source==nil,grid.kept==nil {
+                grid.enabled=false
+            }
+            grid.explicitMode=nil
+            manifestPages[i].grid=grid
+        }
         var covers = [UUID:Int]()
         for (i,page) in state.pages.enumerated() where page.number == 1 {
             if let source = page.source { covers[source] = i }
@@ -318,9 +350,40 @@ enum NotebookArchive {
             try record(.corrections, page.id)
             try record(.fixed, page.id)
         }
-        let manifest = Manifest(version: 1, pages: manifestPages, selected: state.selected, assets: entries)
-        let body = try encode(manifest)
+        var format = GridFormat(manifestPages)
+        var manifest = Manifest(version: format.version, pages: manifestPages, selected: state.selected, assets: entries)
+        var body = try encode(manifest)
         let total = try verify(manifest, bytes: body.count)
+        func check(_ entry: Entry, at url: URL) throws {
+            do { try autoreleasepool { try validate(url, as: entry, pages: state.pages, format: &format) } }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                let label: String
+                switch entry.kind {
+                case .pdf: label = "PDF 底图"
+                case .drawing: label = "笔迹"
+                case .fixed: label = "排版记录"
+                case .corrections: label = "校对记录"
+                }
+                guard let index = state.pages.firstIndex(where: { $0.id == entry.owner || $0.source == entry.owner })
+                else { throw error }
+                throw InkError.problem("第 \(pageOffset + index + 1) 页的\(label)无法通过检查，原件已保留。请核对后再备份。")
+            }
+        }
+        // Explicit corrections can outlive erased cells. Older readers ignore
+        // unknown fields in these payloads. Inspect them once, before writing
+        // a v1 header, so even a historical pitch cannot be silently dropped.
+        let checkHistory = format.version == 1
+        if checkHistory {
+            for entry in entries where entry.kind == .corrections {
+                try Task.checkCancellation()
+                try check(entry, at: state.directory.appendingPathComponent(entry.filename))
+            }
+            if format.version != manifest.version {
+                manifest.version = format.version
+                body = try encode(manifest) // Both version numbers occupy one byte.
+            }
+        }
         let temporary = destination.deletingLastPathComponent().appendingPathComponent(".ink-export-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: temporary) }
         try writeNew(temporary) { output in
@@ -333,20 +396,7 @@ enum NotebookArchive {
             for entry in entries {
                 try Task.checkCancellation()
                 let url = state.directory.appendingPathComponent(entry.filename)
-                do { try autoreleasepool { try validate(url, as: entry, pages: state.pages) } }
-                catch is CancellationError { throw CancellationError() }
-                catch {
-                    let label: String
-                    switch entry.kind {
-                    case .pdf: label = "PDF 底图"
-                    case .drawing: label = "笔迹"
-                    case .fixed: label = "排版记录"
-                    case .corrections: label = "校对记录"
-                    }
-                    guard let index = state.pages.firstIndex(where: { $0.id == entry.owner || $0.source == entry.owner })
-                    else { throw error }
-                    throw InkError.problem("第 \(pageOffset + index + 1) 页的\(label)无法通过检查，原件已保留。请核对后再备份。")
-                }
+                if !checkHistory || entry.kind != .corrections { try check(entry, at: url) }
                 let file = try FileHandle(forReadingFrom: url)
                 defer { try? file.close() }
                 try transfer(file, to: output, count: entry.bytes, hash: &hash, pdfDigest: originals[entry.owner]?.pdfDigest)
@@ -392,6 +442,9 @@ enum NotebookArchive {
         var firstRows = [UUID:Int]()
         var pages = book.pages.enumerated().map { index, original in
             var copy = original
+            // A restore deliberately preserves the layout of each saved
+            // sheet, independent of the user's choice for new paper.
+            copy.grid?.explicitMode=true
             copy.id = fresh(original.id)
             copy.source = original.source.map(fresh)
             if let source = original.source {
@@ -425,17 +478,23 @@ enum NotebookArchive {
         if let more = try file.read(upToCount: 1), !more.isEmpty { throw invalid }
         // No PDF, PencilKit or image parser sees payload data until the outer
         // container has passed its size, reference and checksum checks.
-        for entry in book.assets {
-            try Task.checkCancellation()
-            try autoreleasepool {
-                let url = folder.appendingPathComponent(entry.kind.filename(fresh(entry.owner)))
-                try validate(url, as: entry, pages: book.pages)
+        var format = GridFormat(book.pages)
+        // Check background sizes first even if the file lists its fixed
+        // records before the shared PDF.
+        for pdf in [true, false] {
+            for entry in book.assets where (entry.kind == .pdf) == pdf {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let url = folder.appendingPathComponent(entry.kind.filename(fresh(entry.owner)))
+                    try validate(url, as: entry, pages: book.pages, format: &format)
+                }
             }
         }
+        guard book.version == format.version else { throw invalid }
         return pages
     }
 
-    private static func validate(_ url: URL, as entry: Entry, pages: [Paper.Leaf]) throws {
+    private static func validate(_ url: URL, as entry: Entry, pages: [Paper.Leaf], format: inout GridFormat) throws {
         switch entry.kind {
         case .pdf:
             guard let doc = CGPDFDocument(url as CFURL), doc.isUnlocked, doc.numberOfPages > 0 else { throw invalid }
@@ -444,14 +503,13 @@ enum NotebookArchive {
                 guard leaf.number <= doc.numberOfPages, let page = doc.page(at: leaf.number) else { throw invalid }
                 let box = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
                 guard (1...100_000).contains(box.width), (1...100_000).contains(box.height) else { throw invalid }
-                let ratio = page.rotationAngle % 180 == 0 ? box.width / box.height : box.height / box.width
-                guard (0.15...6).contains(ratio) else { throw invalid }
-                let size=CGSize(width:1194*min(1,ratio),height:1194*min(1,1/ratio))
-                guard PlacedFormula.valid(leaf.formulas ?? [],in:size) else {throw invalid}
-                if let bands=leaf.bands, !bands.isEmpty {
-                    guard let grid=leaf.grid, FormulaBand.mapping(bands,cols:Int(1194 * min(1,ratio)/grid.step),
-                        rows:Int(1194 * min(1,1/ratio)/grid.step)) != nil else {throw invalid}
-                }
+                let bounds = page.rotationAngle % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+                guard (0.15...6).contains(bounds.width / bounds.height) else { throw invalid }
+                // Use Paper.activate's exact arithmetic at full-cell boundaries.
+                let scale = 1194 / max(bounds.width, bounds.height)
+                let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+                try checkLayout(leaf, in: size)
+                format.mixedPages[leaf.id]?.size = size
             }
         case .drawing:
             let drawing = try Paper.decodeDrawing(Data(contentsOf: url, options: .mappedIfSafe))
@@ -472,16 +530,21 @@ enum NotebookArchive {
             let list = try JSONDecoder().decode(Overrides.self, from: data)
             guard list.values.count <= 1_024 else { throw tooLarge }
             guard Set(list.values.map(\.id)).count == list.values.count else { throw invalid }
-            for fragment in list.values { try validate(fragment) }
+            for fragment in list.values {
+                try validate(fragment)
+                if fragment.cell?.at.pitch != nil { format.pitchedCorrection = true }
+            }
         case .fixed:
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let list = try JSONDecoder().decode([InkBinding].self, from: data)
             guard list.count <= 4_096 else { throw tooLarge }
             var seen = Set<UUID>()
+            let grid = format.cells(for: entry.owner)
             for binding in list {
                 guard seen.insert(binding.fragment.id).inserted, !binding.paths.isEmpty,
                       binding.paths.count <= 50_000 else { throw invalid }
                 try validate(binding.fragment)
+                if let at = binding.fragment.cell?.at, at.pitch != nil, grid?.contains(at) != true { throw invalid }
             }
         }
     }
@@ -496,7 +559,12 @@ enum NotebookArchive {
                   color.dropFirst().allSatisfy({$0.isASCII && $0.isHexDigit}) else { throw invalid }
         }
         if let mark = f.cell {
-            guard (0...128).contains(mark.at.row), (0...128).contains(mark.at.col) else { throw invalid }
+            guard mark.at.validPitch, (0...128).contains(mark.at.row), (0...128).contains(mark.at.col) else { throw invalid }
+            // A historical correction may predate the page's current layout,
+            // but its explicit cell must fit on some supported canvas.
+            if let pitch = mark.at.pitch {
+                guard mark.at.row < 1194 / pitch, mark.at.col < 1194 / pitch else { throw invalid }
+            }
         }
         guard f.text.utf8.count <= 16_384, f.latex.utf8.count <= 8_192,
               f.note.utf8.count <= 4_096, f.source.count <= 8 * mb else { throw tooLarge }

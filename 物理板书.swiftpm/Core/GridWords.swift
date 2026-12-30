@@ -15,13 +15,13 @@ enum GridWords {
         var related=Set<CellAddress>()
         for sign in signs where related.insert(sign.at).inserted {
             for direction in [-1,1] {
-                var col=sign.at.col+direction
+                var at=sign.at.offset(col:direction)
                 // Allow a space either side of the sign itself. Once the
                 // adjacent operand ends, another gap starts a separate run.
-                if !occupied.contains(.init(row:sign.at.row,col:col)) {col+=direction}
-                while occupied.contains(.init(row:sign.at.row,col:col)) {
-                    related.insert(.init(row:sign.at.row,col:col))
-                    col+=direction
+                if !occupied.contains(at) {at=at.offset(col:direction)}
+                while occupied.contains(at) {
+                    related.insert(at)
+                    at=at.offset(col:direction)
                 }
             }
         }
@@ -29,7 +29,8 @@ enum GridWords {
     }
 
     static func hints(_ page:Gray, tiles:[CellGrid.Tile], reader:LineReader,
-                      mode:CellMode,related:Set<CellAddress>?=nil,prose:Bool=false) throws -> [CellAddress:String] {
+                      mode:CellMode,related:Set<CellAddress>?=nil,prose:Bool=false,grid:CellGrid?=nil,
+                      allowPunctuation:Bool=true) throws -> [CellAddress:String] {
         // Short runs are ambiguous with physics terms and products (sin, mgh).
         // Leave them to the single-cell path, including unfinished words.
         guard mode == .auto || mode == .english,tiles.count>=4 else {return [:]}
@@ -37,12 +38,12 @@ enum GridWords {
         // Equations in adjacent rows can accidentally spell a vertical word.
         // Use the same relation context as the main grid reader.
         let relations:Set<CellAddress> = mode == .auto ? (related ?? relationCells(page,tiles:tiles)):[]
-        let grid=CellGrid(size:CGSize(width:page.width,height:page.height),
-                          step:CGFloat(tiles[0].box.width))
+        let grid=grid ?? CellGrid(size:CGSize(width:page.width,height:page.height),
+                                  step:CGFloat(tiles[0].box.width))
         var result=[CellAddress:String](),conflicts=Set<CellAddress>()
         for (dr,dc) in [(0,1),(1,0)] {
             func next(_ a:CellAddress,_ delta:Int)->CellAddress {
-                CellAddress(row:a.row+dr*delta,col:a.col+dc*delta)
+                a.offset(row:dr*delta,col:dc*delta)
             }
             for tile in tiles where occupied[next(tile.at,-1)]==nil {
                 var run=[Tile](),at=tile.at
@@ -61,18 +62,26 @@ enum GridWords {
                 let height=run[0].box.height
                 let shifted=abs(center)*10<=height*3 &&
                     offsets.allSatisfy { abs($0-center)*6<=height }
-                // An operator or an index vetoes the entire run. Do not break a
-                // formula at '=' and then mistake one side for English.
+                // Small marks can qualify only inside a verified word.
+                // Relations, script lanes and locks veto the entire run.
+                let punctuation=prose && allowPunctuation ? GridEnglish(page,run:run):nil
                 guard run.allSatisfy({ t in
-                    !relations.contains(t.at) && t.fixed.isEmpty && t.ink.height*4>=t.box.height &&
+                    !relations.contains(t.at) && t.fixed.isEmpty &&
+                    (punctuation?.contains(t.at)==true || (t.ink.height*4>=t.box.height &&
                     abs(t.ink.cx-t.box.cx)*5<=t.box.width &&
                     (abs(t.ink.cy-t.box.cy)*5<=t.box.height ||
                      (shifted && abs(t.ink.cy-t.box.cy)*3<=t.box.height)) &&
-                    GridReader.operatorSign(page,t.ink)==nil &&
+                    GridReader.operatorSign(page,t.ink)==nil)) &&
                     grid.samples(t,on:page,mode:.auto).map(\.slot)==[.whole]
                 }) else {continue}
                 let afterSpace=occupied[next(tile.at,-2)] != nil
-                var reading=try word(page,run,reader,mode,afterSpace:afterSpace,prose:prose)
+                var reading:[String]?
+                if let punctuation {
+                    reading=try punctuation.read(page,run:run,reader:reader) { part,inner in
+                        try word(page,part,reader,mode,afterSpace:afterSpace || inner,prose:prose)
+                    }
+                    if reading==nil {continue}
+                } else {reading=try word(page,run,reader,mode,afterSpace:afterSpace,prose:prose)}
                 // Punctuation belongs to its own cell. If joining it to
                 // a word defeated the letter model, retry just the word.
                 if reading==nil,run.count>=5,let end=run.last?.ink {
@@ -97,10 +106,11 @@ enum GridWords {
     /// can end one word and start another. These crops are identical to the
     /// single-cell reads below and share the reader's in-memory cache.
     static func bilingual(_ page:Gray,grid:CellGrid,tiles:[CellGrid.Tile],reader:LineReader,mode:CellMode,
-                          relations:Set<Int>,related:Set<CellAddress>?=nil) throws -> (words:[CellAddress:String],han:Set<CellAddress>) {
+                          related:Set<CellAddress>) throws -> (words:[CellAddress:String],han:Set<CellAddress>) {
         let prose=mode == .english || (mode == .auto && !grid.mixedScripts)
-        let direct=try hints(page,tiles:tiles,reader:reader,mode:mode,related:related,prose:prose)
-        guard mode == .auto,tiles.count>=4,tiles.count>4 || !relations.isEmpty,
+        let direct=try hints(page,tiles:tiles,reader:reader,mode:mode,related:related,prose:prose,grid:grid,
+                             allowPunctuation:!grid.mixedScripts)
+        guard mode == .auto,tiles.count>=4,tiles.count>4 || !related.isEmpty,
               direct.count<tiles.count else {return (direct,[])}
         var strong=Set<CellAddress>()
         for tile in tiles where tile.fixed.isEmpty && direct[tile.at]==nil {
@@ -118,12 +128,10 @@ enum GridWords {
         // A lone variable that resembles a character must never escape an
         // equation. Only protect adjacent, independently recognized Han cells.
         let confirmed=strong.filter { a in
-            !(related?.contains(a) ?? relations.contains(a.row)) ||
-                strong.contains(.init(row:a.row,col:a.col-1)) ||
-                strong.contains(.init(row:a.row,col:a.col+1))
+            !related.contains(a) || strong.contains(a.offset(col:-1)) || strong.contains(a.offset(col:1))
         }
         guard !confirmed.isEmpty,tiles.count-confirmed.count>=4 else {return (direct,confirmed)}
-        let words=try hints(page,tiles:tiles.filter{!confirmed.contains($0.at)},reader:reader,mode:mode,prose:prose)
+        let words=try hints(page,tiles:tiles.filter{!confirmed.contains($0.at)},reader:reader,mode:mode,prose:prose,grid:grid)
         return (words,confirmed)
     }
 
@@ -134,7 +142,7 @@ enum GridWords {
         let b=tile.ink,q=tile.box
         guard b.height*5<=q.height,b.width*7<=q.width,(b.t-q.t)*5>=3*q.height,
               abs(b.cx-q.cx)*6<=q.width,
-              tiles.contains(where:{abs($0.at.row-tile.at.row)+abs($0.at.col-tile.at.col)==1 &&
+              tiles.contains(where:{$0.at.pitch==tile.at.pitch && abs($0.at.row-tile.at.row)+abs($0.at.col-tile.at.col)==1 &&
                   $0.fixed.isEmpty && $0.ink.height*3>=$0.box.height}) else {return nil}
         let ocr=try reader.read(page.crop(b,margin:max(3,b.height/9)))
         if ["●","•","."].contains(ocr.value),ocr.score>=0.45,
@@ -159,10 +167,10 @@ enum GridWords {
             guard !han.isEmpty else {return false}
             // A title in the previous row cannot turn the +/- in x+y or
             // x-y into a numeral. Include already locked neighbours.
-            let horizontal=[CellAddress(row:at.row,col:at.col-1),CellAddress(row:at.row,col:at.col+1)]
+            let horizontal=[at.offset(col:-1),at.offset(col:1)]
                 .filter(occupied.contains)
             if !horizontal.isEmpty {return horizontal.allSatisfy(han.contains)}
-            let vertical=[CellAddress(row:at.row-1,col:at.col),CellAddress(row:at.row+1,col:at.col)]
+            let vertical=[at.offset(row:-1),at.offset(row:1)]
                 .filter(occupied.contains)
             return !vertical.isEmpty && vertical.allSatisfy(han.contains)
         }
@@ -202,8 +210,8 @@ enum GridWords {
                 items[i].frame=grid.frame(at,slot:.whole)
                 math.remove(at)
             } else if (f.latex=="+" || f.latex=="-"),ocr.score>=0.95,ink.width>=0.55*box.width,
-               !occupied.contains(.init(row:at.row,col:at.col-1)),
-               !occupied.contains(.init(row:at.row,col:at.col+1)) {
+               !occupied.contains(at.offset(col:-1)),
+               !occupied.contains(at.offset(col:1)) {
                 // Avoid locking the first high stroke of 十 as a minus.
                 // Kept ink remains available on the next pen lift.
                 let high=(ink.midY-box.minY)/box.height
@@ -230,7 +238,7 @@ enum GridWords {
         // Keep the operands of an operator or scripted base together,
         // even in a row without an equals sign. A gap or Han cell ends it.
         for first in candidates.keys {
-            func move(_ n:Int)->CellAddress {.init(row:first.row,col:first.col+n)}
+            func move(_ n:Int)->CellAddress {first.offset(col:n)}
             guard candidates[move(-1)]==nil,!math.contains(move(-1)) else {continue}
             var run=[Int]()
             while let index=candidates[move(run.count)] {run.append(index)}
@@ -278,12 +286,11 @@ enum GridWords {
         }
         guard map.count>=4 else {return}
         for (dr,dc) in [(0,1),(1,0)] {
-            func shift(_ a:CellAddress,_ dy:Int,_ dx:Int)->CellAddress {.init(row:a.row+dy,col:a.col+dx)}
-            for first in map.keys where map[shift(first,-dr,-dc)]==nil {
+            for first in map.keys where map[first.offset(row:-dr,col:-dc)]==nil {
                 var at=first,run=[CellAddress]()
-                while map[at] != nil {run.append(at);at=shift(at,dr,dc)}
+                while map[at] != nil {run.append(at);at=at.offset(row:dr,col:dc)}
                 guard (4...12).contains(run.count),run.contains(where:{alternates[$0] != nil}),
-                      !run.contains(where:{map[shift($0,dc,dr)] != nil || map[shift($0,-dc,-dr)] != nil})
+                      !run.contains(where:{map[$0.offset(row:dc,col:dr)] != nil || map[$0.offset(row:-dc,col:-dr)] != nil})
                 else {continue}
                 let ids=run.compactMap{map[$0]},original=ids.map{items[$0].text}
                 let originalText=original.joined()

@@ -308,7 +308,7 @@ enum ScienceStyle {
             blocked = false
         }
         func available(_ f: Fragment) -> Bool {
-            (f.role == nil || f.role == .math) && f.vertical != true && f.kind != .ink
+            (f.role == nil || f.role == .math) && !f.inColumn && f.kind != .ink
                 && !f.showCheck && !f.value.isEmpty && f.value.utf8.count <= 1024
                 && !f.frame.isEmpty && !f.frame.isInfinite && !f.frame.isNull
                 && f.frame.minX.isFinite && f.frame.minY.isFinite && f.frame.maxX.isFinite && f.frame.maxY.isFinite
@@ -328,7 +328,7 @@ enum ScienceStyle {
             repeat { index += 1 } while index < row.count && row[index].cell?.at == mark.at
             let items = Array(row[start..<index])
             guard mark.at.row >= 0, mark.at.col >= 0 else { flush(); continue }
-            if let old = previous, old.row != mark.at.row || old.col != mark.at.col - 1 { flush() }
+            if let old = previous, old != mark.at.offset(col: -1) { flush() }
             if blocked && ["=", "+", "-", ","].contains(first.value) { flush() }
             previous = mark.at
             // Do not silently turn the suffix of 9[uncertain decimal]81 into

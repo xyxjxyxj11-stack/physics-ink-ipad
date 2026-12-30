@@ -235,6 +235,8 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
                 else {throw InkError.problem(model.errorMessage ?? model.status)}
         }
         try await capture("blank",1194,834)
+        guard !paper.usesGrid else {throw InkError.problem("New page should accept unruled handwriting")}
+        paper.configureGrid(enabled:true)
         model.cellMode = .physics
         try await sample()
         let first=model.page.parts

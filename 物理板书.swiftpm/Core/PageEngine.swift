@@ -132,6 +132,10 @@ actor PageEngine {
                 if missing(extra)<missing(best) && Physics.rank(extra,hint)>score-0.12 {best=extra}
             }
         }
+        if best.value.contains(#"\sum"#) || hint.contains("→"),
+           let extra=try FreeOperators.reread(best,hint:hint,image:image,math:m) {
+            return extra
+        }
         return best
     }
     private func assistedEquation(_ value:String,hint:String,image:Gray,
@@ -277,6 +281,7 @@ actor PageEngine {
             chosen=Fragment(kind:.text,text:value,latex:"",note:read.score<0.98 ? "核对竖排文字":"",
                 source:im.png() ?? Data(),vertical:true)
         }
+        if let reader=lines,let word=try FreeText.column(im,box,reader:reader,prior:chosen?.text) {return word}
         if chosen==nil, uncertain {
             return Fragment(kind:.ink,text:"",latex:"",note:"竖排字未辨清，保留原笔迹",
                             source:im.png() ?? Data(),vertical:true)
@@ -286,7 +291,8 @@ actor PageEngine {
     /// Latin and bilingual columns need both independent glyph geometry
     /// and column OCR. A stack of numbers alone is ambiguous with math.
     private func resolvedBands(_ page:Gray,rows:[Box],assist:Bool) throws -> [Box] {
-        let candidates=PageLayout.uprightCandidates(page,rows)
+        let ordinary=PageLayout.uprightCandidates(page,rows)
+        let candidates=ordinary.isEmpty ? FreeText.staggered(page,rows):ordinary
         guard !candidates.isEmpty, candidates != rows else {return rows}
         var verified=[(Key,Fragment)]()
         for part in candidates {
@@ -298,7 +304,8 @@ actor PageEngine {
                     f.text.contains(where:{$0.isASCII && $0.isLetter}) else {continue}
             verified.append((key,f))
         }
-        guard !verified.isEmpty else {return rows}
+        guard !verified.isEmpty,!ordinary.isEmpty ||
+                (verified.count==candidates.count && verified.allSatisfy({$0.1.kind == .text})) else {return rows}
         if results.count+verified.count>64 {results.removeAll(keepingCapacity:true)}
         for (k,f) in verified {results[k]=f}
         return candidates
@@ -310,6 +317,18 @@ actor PageEngine {
             if results.count>=64 {results.removeAll(keepingCapacity:true)}
             results[key]=column
             return column
+        }
+        if let ink=im.inkBox(below:185),let math=equations,
+           FreeStacks.radical(im,ink) {
+            let reading=try math.read(im)
+            let tex=Physics.tidy(reading.value)
+            if reading.score>=0.91,tex.hasPrefix(#"\sqrt{"#),tex.hasSuffix("}"),
+               !tex.contains("{}"),Physics.valid(tex),!Physics.leakedStyle(tex) {
+                let root=Fragment(kind:.formula,text:"",latex:tex,note:"核对根号范围和角标",source:im.png() ?? Data())
+                if results.count>=64 {results.removeAll(keepingCapacity:true)}
+                results[key]=root
+                return root
+            }
         }
         guard let ink=im.inkBox(below:185), ink.width>=9, ink.height>=9,ink.height<=ink.width*3,
               !PageLayout.isDiagram(im,ink) else {
@@ -352,10 +371,15 @@ actor PageEngine {
                 proposed=alternate
                 note="按笔画排为 v，核对大小写和角标"
             }
-            let (base,adjusted)=Physics.refine(proposed,evidence:raw,assist:assist)
+            var keepLetter=false
+            if assist,proposed.contains("_{O}"),let equations {
+                keepLetter=try FreeOperators.wideLetterIndex(proposed,reading:f,image:im,box:ink,math:equations)
+            }
+            let (base,adjusted)=Physics.refine(proposed,evidence:raw,assist:assist && !keepLetter)
             if !adjusted.isEmpty {note=adjusted}
+            if keepLetter {note="按独立读数保留字母 O，请核对下标 O 和 0"}
             let clear=f.score>=0.98 && f.lowest>=0.8 && c.score>=0.9
-            let match=assist ? try assistedEquation(base,hint:raw,image:im,evidence:clear):(tex:base,note:"")
+            let match=assist && !keepLetter ? try assistedEquation(base,hint:raw,image:im,evidence:clear):(tex:base,note:"")
             let latex=match.tex
             if !match.note.isEmpty {note=match.note}
             item.latex=latex
@@ -367,7 +391,13 @@ actor PageEngine {
                 if f.score<0.90 || f.lowest<0.37 || latex.contains(#"\begin"#) {
                     if note.isEmpty {note="核对公式与角标"}
                 }
-                if raw.hasRx(#"[⁻−-][¹²³123]"#),!latex.contains("^{-") {note="负指数可能有误"}
+                if raw.hasRx(#"[⁻−-][¹²³123]"#),!latex.contains("^{-"),!latex.contains("_{-") {
+                    note="请核对负号和角标位置"
+                }
+                if latex.hasPrefix(#"\sum"#) {note="核对求和上下限和变量"}
+                if latex.contains("{}_{"),latex.contains(#"\to"#) || latex.contains(#"\rightarrow"#) {
+                    note="核对核素与角标"
+                }
                 if note.isEmpty && latex.hasRx(#"^[A-Za-z](?:[_\^]\{[A-Za-z0-9]{1,3}\}){1,2}$"#) {
                     note="核对变量的大小写和角标"
                 }
@@ -378,6 +408,13 @@ actor PageEngine {
             } else {
                 item.kind = .ink;item.note="识别不确定，已保留笔迹"
             }
+        }
+        if assist,item.kind == .formula,let words=lines,let math=equations {
+            try FreeEquations.refine(&item,image:im,box:ink,line:c,words:words,math:math)
+            try FreeStacks.refineNested(&item,image:im,box:ink,words:words,math:math)
+        }
+        if assist,let lines {
+            try FreeNumbers.refine(&item,image:im,ink:ink,line:c,reader:lines)
         }
         if item.kind == .text && item.text.count>=2 && ink.height*10>ink.width*14 {
             if item.text.hasHan && !item.text.hasMath {item.vertical=true}
@@ -423,18 +460,56 @@ actor PageEngine {
             if PageLayout.diagonalLine(page,united) {return InkPage(rows:[[diagonalInk(united)]])}
         }
         try load()
-        let bands=try resolvedBands(page,rows:normal,assist:assist)
+        if assist,let lines,let equations,
+           let column=try FreeEquations.upright(page,rows:normal,words:lines,math:equations) {
+            return InkPage(rows:[column])
+        }
+        if assist,let lines,let digits=try FreeNumberColumn.read(page,rows:normal,reader:lines) {
+            return InkPage(rows:[[digits]])
+        }
+        // Reconsider only adjacent cuts, before classifying upright text.
+        // A failed reading leaves every original row available unchanged.
+        var stacks=[Box:Fragment](),retained=[Box](),i=0
+        if let math=equations,normal.count<=72 {
+            while i<normal.count {
+                try Task.checkCancellation()
+                let row=normal[i]
+                var last=i
+                var area=row,accepted=row
+                for j in i..<min(normal.count,i+3) {
+                    let box=normal[j]
+                    if j>i {
+                        guard box.t-area.b<=max(area.height,box.height),
+                              min(area.r,box.r)>max(area.l,box.l) else {break}
+                        area=area.joined(box)
+                    } else if row.height<=row.width*3 {continue}
+                    guard let shape=FreeStacks.shape(page,area),
+                          let result=try FreeStacks.read(cut(page,area),shape:shape,math:math) else {continue}
+                    stacks[area]=result
+                    accepted=area
+                    last=j
+                    break
+                }
+                retained.append(accepted)
+                i=last+1
+            }
+        }
+        let bands=stacks.isEmpty ? try resolvedBands(page,rows:normal,assist:assist):retained
         var rows=[[Fragment]](), count=0
         for box in bands {
             try Task.checkCancellation()
             guard count<84,rows.count<36 else {return InkPage(rows:rows,truncated:true)}
+            if var stack=stacks[box] {
+                stack.frame=box.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
+                rows.append([stack]);count+=1;continue
+            }
             if PageLayout.diagonalLine(page,box) {
                 rows.append([diagonalInk(box)]);count+=1;continue
             }
             var current=[Fragment]()
-            let columns=PageLayout.columns(page,box)
+            let columns=try FreeInline.join(page,columns:PageLayout.columns(page,box)){try text(cut(page,$0))}
             let parts=try columns.flatMap{try regions(page,$0)}
-            for part in parts {
+            for part in FreeScale.split(page,parts:parts) {
                 try Task.checkCancellation()
                 var f=try autoreleasepool {try recognize(cut(page,part),assist:assist)}
                 if assist, f.kind == .formula, f.latex.hasPrefix("V_"),
@@ -445,7 +520,8 @@ actor PageEngine {
                 }
                 f.frame=CGRect(x:CGFloat(part.l)/CGFloat(page.width),y:CGFloat(part.t)/CGFloat(page.height),
                                width:CGFloat(part.width)/CGFloat(page.width),height:CGFloat(part.height)/CGFloat(page.height))
-                current.append(f); count+=1
+                let words=FreeText.words(f,on:page,in:part)
+                current+=words;count+=words.count
             }
             if !current.isEmpty {rows.append(current)}
         }

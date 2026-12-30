@@ -20,9 +20,9 @@ enum StructuredNotation {
             guard let at=row[first].cell?.at,let kind=row[first].role?.structure else {continue}
             var last=at
             while i<row.count {
-                guard let position=row[i].cell?.at,position.row==at.row else {break}
+                guard let position=row[i].cell?.at else {break}
                 if position != last {
-                    guard position.col>last.col, position.col-1==last.col,
+                    guard position.col>last.col, position.offset(col:-1)==last,
                           let role=row[i].role,role != kind,role.structure==kind else {break}
                     last=position
                 }
@@ -142,7 +142,7 @@ struct FractionStack: Sendable {
             for y in 0..<band.rows {
                 var lane=[Fragment]()
                 for x in 0..<band.count {
-                    let a=CellAddress(row:band.start.row+y,col:band.start.col+x)
+                    let a=band.start.offset(row:y,col:x)
                     if let group=fields[a] {lane+=group.sorted{($0.cell?.order ?? 0)<($1.cell?.order ?? 0)}}
                 }
                 lanes.append(lane)
@@ -171,7 +171,7 @@ struct FractionStack: Sendable {
         for lane in lanes {
             var row=CGRect.null,last:Int?
             for v in lane {
-                guard v.kind == .formula,v.role == .math,v.vertical != true,
+                guard v.kind == .formula,v.role == .math,!v.inColumn,
                       let mark=v.cell,mark.slot != .whole,seen.insert(mark).inserted,
                       ids.insert(v.id).inserted,Physics.valid(v.latex),!v.latex.tight.isEmpty else {return nil}
                 let col=mark.at.col
@@ -249,10 +249,10 @@ struct FractionExpression {
         // inner fractions. Neither gets the label for the outer quotient.
         guard c>0,w>0,h>0,abs(body.frame.minX-edge)<w*0.04 else {return}
         let adjacent=all.filter { f in
-            guard f.kind != .ink,f.vertical != true,f.role==nil || f.role == .math,
+            guard f.kind != .ink,!f.inColumn,f.role==nil || f.role == .math,
                   !excluding.contains(f.id),!f.frame.isEmpty else {return false}
             if let m=f.cell {
-                return (c-2..<c).contains(m.at.col) &&
+                return m.at.pitch==band.start.pitch && (c-2..<c).contains(m.at.col) &&
                     abs((CGFloat(m.at.row)+0.5)*h-axis)<0.51*h &&
                     !bands.contains{$0.contains(m.at) && $0.kind != .math}
             }
@@ -267,13 +267,12 @@ struct FractionExpression {
         }
         guard signs.count==1,let sign=signs.first else {return}
         var prefix=[Fragment](),x:CGFloat
-        if let m=sign.cell,adjacent.contains(where:{ $0.cell?.at == CellAddress(row:m.at.row,col:c-2) }) {
-            let at=CellAddress(row:m.at.row,col:c-2)
+        if let at=sign.cell?.at.offset(col:-1),adjacent.contains(where:{ $0.cell?.at == at }) {
             let parts=adjacent.filter{$0.cell?.at==at}.sorted{($0.cell?.order ?? 0)<($1.cell?.order ?? 0)}
             guard c>=2,let base=parts.first,base.cell?.slot.isScript==false,Self.variable(base.value),
                   Set(parts.compactMap(\.cell)).count==parts.count,
                   parts.dropFirst().allSatisfy({$0.cell?.slot.isScript==true && $0.kind == .formula && Physics.valid($0.latex)}),
-                  !all.contains(where:{$0.cell?.at==CellAddress(row:at.row,col:at.col-1) &&
+                  !all.contains(where:{$0.cell?.at==at.offset(col:-1) &&
                       $0.role==nil && Self.variable($0.value)}) else {return}
             prefix=parts+[sign]
             x=CGFloat(c-2)*w
@@ -341,13 +340,14 @@ extension InkPage {
                 return rows.contains { row in
                     row.contains { value in
                         guard let m=value.cell,!members.contains(value.id) else {return false}
-                        return m.at.row==mark.at.row && m.at.col==left-1 && value.latex=="="
+                        return m.at.pitch==mark.at.pitch && m.at.row==mark.at.row &&
+                            m.at.col==left-1 && value.latex=="="
                     }
                 }
             } ?? stack.items[0]
             var copy=anchor
             copy.latex=stack.latex
-            if let m=anchor.cell {copy.cell=CellMark(at:.init(row:m.at.row,col:left),slot:.base)}
+            if let m=anchor.cell {copy.cell=CellMark(at:m.at.offset(col:left-m.at.col),slot:.base)}
             replace[anchor.id]=copy
             used.formUnion(members)
         }

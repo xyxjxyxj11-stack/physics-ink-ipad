@@ -26,9 +26,11 @@ struct EnglishChoices: View {
     }
     private var pickers: some View {
         Group {
-            Picker("英文排版", selection: Binding(get: { model.naturalEnglish }, set: { model.setNaturalEnglish($0) })) {
-                Text("一格一字").tag(false)
-                Text("自然词距").tag(true)
+            if model.paper.usesGrid {
+                Picker("英文排版", selection: Binding(get: { model.naturalEnglish }, set: { model.setNaturalEnglish($0) })) {
+                    Text("一格一字").tag(false)
+                    Text("自然词距").tag(true)
+                }
             }
             Picker("字形", selection: $group) {
                 ForEach(NoteFace.groups.indices, id: \.self) { index in
@@ -38,7 +40,7 @@ struct EnglishChoices: View {
         }
     }
     private var spacingNote: some View {
-        Text("空一格分词。增删字母会重排整个单词。要固定每个字母的位置，请选「一格一字」。")
+        Text(model.paper.usesGrid ? "空一格分词。增删字母会重排整个单词。要固定每个字母的位置，请选「一格一字」。":"照常写英文。换字体会保留原笔迹的位置和大小。")
             .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -67,7 +69,7 @@ struct EnglishChoices: View {
                         }
                         PersonalFontChoices(model: model, faces: model.renderer.englishFaces, selected: personal)
                         if !model.naturalEnglish {
-                            Text("一格一个字母，原位对齐。自然词距适合连笔花体。")
+                            Text(model.paper.usesGrid ? "一格一个字母，原位对齐。自然词距适合连笔花体。":"英文按原笔迹大小排版。更换英文字体不会改动中文。")
                                 .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
                                 .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                         }

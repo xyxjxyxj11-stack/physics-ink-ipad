@@ -36,7 +36,11 @@ struct Corrections:Codable {
         var dest=source
         for f in source.parts {
             guard var v=values.last(where:{Self.matches($0,f)}) else {continue}
-            v.id=f.id; v.frame=f.frame; dest.replace(v)
+            // A correction owns the content. The current recognition pass
+            // owns its geometry, including freshly assigned column keys.
+            v.id=f.id; v.frame=f.frame; v.inkFrame=f.inkFrame
+            v.vertical=f.vertical; v.columnID=f.columnID; v.columnWord=f.columnWord
+            dest.replace(v)
         }
         return dest
     }
@@ -121,7 +125,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         }
     }
     private func updateRuling() {
-        paper.ruling=guideLines && !sketchOnly && !formulaEnabled && (cellMode == .chinese || cellMode == .english) ? cellMode:nil
+        paper.ruling=guideLines && !sketchOnly && !formulaEnabled && cellMode == .english ? .english:nil
     }
     @Published private(set) var sketchOnly=false
     @Published private(set) var mixedScripts=false
@@ -175,18 +179,15 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             return
         }
         if item == .formula && !paper.usesGrid && !formulaEnabled {
-            // Keep an unruled sheet unruled. On a PDF or a written page
-            // a single tap reserves one local base and both indices.
-            if paper.isPDF || !paper.canChangeGrid {
-                if case .add(let band)=paper.placement,band.kind == .math {
-                    paper.cancelPlacement()
-                } else {
-                    prepareTemplate()
-                    paper.beginPlacement(.add(FormulaBand(start:.init(row:0,col:0),kind:.math)))
-                }
-                return
+            // Free handwriting already recognises equations. The formula
+            // control only offers an optional local guide, never a whole grid.
+            if case .add(let band)=paper.placement,band.kind == .math {
+                paper.cancelPlacement()
+            } else {
+                prepareTemplate()
+                paper.beginPlacement(.add(FormulaBand(start:.init(row:0,col:0),kind:.math)))
             }
-            paper.configureGrid(enabled:true)
+            return
         }
         var cn=chineseEnabled,en=englishEnabled,math=formulaEnabled
         switch item {
@@ -530,7 +531,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                     if grid.hasQuotient {
                         for binding in fixed.current {
                             let f=binding.fragment
-                            guard f.kind != .ink,f.vertical != true else {continue}
+                            guard f.kind != .ink,!f.inColumn else {continue}
                             if let m=f.cell,!m.slot.isScript,f.value=="=" {
                                 grid.lockedSigns[m.at]=f.originalFrame.midY
                             } else if f.cell?.slot.isScript != true,FractionExpression.variable(f.value) {

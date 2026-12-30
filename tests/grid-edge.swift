@@ -339,9 +339,73 @@ private struct EdgePage {
         equation.stroke(Box(115,143,185,145))
         check(GridReader.operatorSign(equation.paper,equation.paper.inkBox()!)=="=",
               "unequal pressure on two bars still produces equals")
+        // A complete relation can have a centered sign between two left-aligned
+        // operands, even after only the unused paper has changed pitch.
+        let mathBand=FormulaBand(start:.init(row:1,col:1),kind:.math,count:4)
+        var centered=EdgePage(step:68,bands:[mathBand])
+        try centered.write("F",slot:.base)
+        try centered.write("=",col:2,slot:.whole)
+        try centered.write("ma",col:3,slot:.base)
+        let retained=GridFootprint(base:68,cells:(1...4).map{.init(row:1,col:$0)})
+        let mixed=CellGrid(size:centered.grid.size,step:52,bands:[mathBand],kept:retained)
+        let site=CellAddress(row:1,col:2)
+        for layout in [centered.grid,mixed] {
+            let result=try await engine.parseCells(centered.paper,grid:layout,mode:.physics)
+            check(result.plain=="$F=ma$" && result.rows.joined().contains{$0.cell==CellMark(at:site,slot:.base)},
+                  "centered equals crossing the script guide at pitch \(layout.step)")
+            let held=CellMark(at:site,slot:.upper)
+            let guarded=layout.scan(centered.paper,fixed:[held]).tiles.filter{$0.at==site}
+            check(guarded.allSatisfy{layout.samples($0,on:centered.paper,mode:.physics).isEmpty},
+                  "the centered equals fallback respects an occupied script")
+        }
+        var sloped=EdgePage()
+        for x in 0..<42 {
+            let y=130+x/4
+            sloped.stroke(Box(115+x,y,116+x,y+3))
+            sloped.stroke(Box(115+x,y+8,116+x,y+11))
+        }
+        check(GridReader.operatorSign(sloped.paper,sloped.paper.inkBox()!)=="=",
+              "parallel strokes can overlap in horizontal projection")
+        sloped.stroke(Box(115,130,117,141))
+        check(GridReader.operatorSign(sloped.paper,sloped.paper.inkBox()!)==nil,
+              "a connecting vertical stroke vetoes the parallel bars")
         var signs=EdgePage()
         signs.stroke(Box(115,148,185,152))
         check(GridReader.operatorSign(signs.paper,signs.paper.inkBox()!)=="-","solid minus")
+        // A wide gap must not cause the reader to infer an equality in prose.
+        var spread=EdgePage(step:68)
+        spread.stroke(Box(147,89,171,92))
+        spread.stroke(Box(147,113,171,116))
+        for preference in [CellMode.auto,.chinese] {
+            let alone=try await engine.parseCells(spread.paper,grid:spread.grid,mode:preference)
+            check(!alone.rows.joined().contains{$0.latex=="="},"isolated wide bars stay ambiguous in \(preference)")
+        }
+        try spread.write("F",slot:.base)
+        try spread.write("ma",col:3,slot:.base)
+        for preference in [CellMode.auto,.physics] {
+            let relation=try await engine.parseCells(spread.paper,grid:spread.grid,mode:preference)
+            check(relation.plain=="$F=ma$","two equal bars between formula operands in \(preference)")
+        }
+        for decoy in ["二","三","faint join","faint edge","vertical"] {
+            var foil=EdgePage(step:68)
+            foil.stroke(Box(decoy=="二" ? 150:147,89,decoy=="二" ? 168:171,92))
+            foil.stroke(Box(147,113,171,116))
+            if decoy=="三" {foil.stroke(Box(147,101,171,104))}
+            if decoy=="faint edge" {foil.stroke(Box(147,89,148,116),206)}
+            if decoy=="vertical" {foil.stroke(Box(147,89,149,116))}
+            if decoy=="faint join" {foil.stroke(Box(158,89,160,116),206)}
+            check(!GridReader.parallelBars(foil.paper,foil.paper.inkBox(below:185)!,wide:true),
+                  "wide equal sign rejects "+decoy)
+        }
+        for label in ["第二章","二十","三角","×8B0"] {
+            let prose=label.hasHan
+            var foil=EdgePage(step:68)
+            try foil.write(label,fontName:prose ? "PingFangSC-Regular":"ArialMT")
+            let reading=try await engine.parseCells(foil.paper,grid:foil.grid,mode:prose ? .auto:.physics)
+            check(prose ? reading.plain==label :
+                reading.rows.joined().count==label.count && !reading.rows.joined().contains{$0.latex=="="},
+                "wide equality leaves "+label+" unchanged")
+        }
         signs.stroke(Box(148,115,152,185))
         check(GridReader.operatorSign(signs.paper,signs.paper.inkBox()!)=="+","solid plus")
         let chosen=Fragment(kind:.formula,text:"",latex:"0",note:"",source:Data([1]),

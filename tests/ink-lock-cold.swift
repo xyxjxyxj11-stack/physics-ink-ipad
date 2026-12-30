@@ -48,6 +48,7 @@ final class EditPreferences {
             b.paper.save()
         }
         let board=BoardSession()
+        board.paper.configureGrid(enabled:true)
         board.cellMode = .physics
         board.connect()
         let stroke=PenFixture.gridSample().strokes[0]

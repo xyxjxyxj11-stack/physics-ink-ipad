@@ -101,9 +101,14 @@ extension Paper {
         p.undo()
         try check(!p.usesGrid && !p.hasLocalBands && p.drawing==raw && guides.isHidden,"undo removes only the local guide")
         p.redo()
+        let previous=p.recognitionGrid.rect(band.start)
         p.configureGrid(step:80,visible:false,enabled:true)
+        try check(p.gridStep==80 && !p.usesGrid && !p.gridVisible && guides.isHidden &&
+                  p.recognitionGrid.rect(band.start)==previous && p.recognitionGrid.pitch(at:band.start)==52 &&
+                  p.recognitionGrid.role(band.start) == .math,"changing future pitch and hiding preserves existing local geometry")
+        p.undo()
         try check(p.gridStep==52 && !p.usesGrid && !p.gridVisible && guides.isHidden &&
-                  p.recognitionGrid.role(band.start) == .math,"hiding local guides preserves layout and pitch")
+                  p.recognitionGrid.role(band.start) == .math,"undo restores pitch independently of guide visibility")
         p.beginPlacement(.remove)
         try check(guides.isHidden,"hidden local strips stay hidden during placement")
         try p.place(at:point(2,3))

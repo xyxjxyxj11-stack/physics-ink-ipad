@@ -833,7 +833,7 @@ private extension Gray {
     }
     func typography() async throws {
         session.cellMode = .chinese
-        expect(paper.ruling == .chinese,"Chinese selects the divided grid")
+        expect(paper.ruling == nil && paper.usesGrid && session.cellMode == .chinese,"Chinese keeps cell recognition without interior crosshairs")
         session.cellMode = .english
         expect(paper.ruling == .english,"English selects its reference baselines")
         session.guideLines=false
@@ -1640,6 +1640,8 @@ private extension Gray {
         session.delay=0.45
         session.cellMode=flags.contains("--physics") ? .physics:.auto
         session.connect()
+        expect(!paper.usesGrid && paper.bands.isEmpty,"new pages start in freehand mode")
+        paper.configureGrid(enabled:true)
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
         if flags.contains("--independent") {

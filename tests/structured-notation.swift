@@ -303,6 +303,18 @@ private struct NotationFixture {
                   separate([field(3,"E"),equals]) && separate([name,field(5,"=",.base,2)]),
                   "no insertion of missing variable or sign, no inference across gaps or rows")
         var vertical=name;vertical.vertical=true
+        var upright=name
+        upright.cell=nil
+        upright.columnID=UUID()
+        upright.columnWord=UUID()
+        let neighbour=InkPage(rows:[[upright],[equals],terms])
+        var horizontal=upright
+        horizontal.columnID=nil
+        horizontal.columnWord=nil
+        let sameArea=InkPage(rows:[[horizontal,equals],terms])
+        try check(FractionExpression.groups(neighbour,bands:[band]).first?.left.isEmpty==true &&
+                  FractionExpression.groups(sameArea,bands:[band]).first?.left.isEmpty==false,
+                  "a locked upright E beside a fraction stays in its column, horizontal E joins")
         var unknown=name;unknown.kind = .ink
         let word=[field(1,"N",.whole),field(2,"O",.whole),field(3,"T",.whole),name]
         try check(separate([vertical,equals]) && separate([unknown,equals]) && separate(word+[equals]) &&

@@ -63,6 +63,7 @@ struct InkSwatch:Identifiable,Hashable {
     private let scripts = CAShapeLayer()
     private let reference = CAShapeLayer()
     private var lastReference:CellMode?
+    private var lastKept:GridFootprint?
     private let outlines = CAShapeLayer()
     private let boxes = CAShapeLayer()
     private let notation = CAShapeLayer()
@@ -111,13 +112,14 @@ struct InkSwatch:Identifiable,Hashable {
     }
     required init?(coder: NSCoder) { nil }
     func display(step:CGFloat,visible:Bool,showScripts:Bool,bands:[FormulaBand],drawing:PKDrawing,
-                 ruling:CellMode?=nil,localOnly:Bool=false) {
+                 ruling:CellMode?=nil,localOnly:Bool=false,kept:GridFootprint?=nil) {
         isHidden = !visible
         scripts.isHidden = !visible || !showScripts
         let size = bounds.size
         guard visible, step > 0, size.width > 0, size.height > 0,
               lastStep != step || lastSize != size || showScripts != lastScripts || bands != lastBands ||
-              ruling != lastReference || lastLocal != localOnly else {return}
+              ruling != lastReference || lastLocal != localOnly || lastKept != kept else {return}
+        lastKept=kept
         lastLocal=localOnly
         lastReference=ruling
         lastBands = bands
@@ -130,7 +132,10 @@ struct InkSwatch:Identifiable,Hashable {
         let path = CGMutablePath()
         // A single stroked path gives every crossing the same light opacity.
         // Neither partial right-hand columns nor partial bottom rows receive lines.
-        if !localOnly {
+        let grid=CellGrid(size:size,step:step,bands:bands,kept:kept)
+        if !localOnly,kept?.cells.isEmpty == false {
+            for at in grid.addresses {path.addRect(grid.pageRect(at))}
+        } else if !localOnly {
             for i in 0...columns {
                 let x = CGFloat(i) * step
                 path.move(to: CGPoint(x: x, y: 0))
@@ -143,35 +148,23 @@ struct InkSwatch:Identifiable,Hashable {
             }
         }
         // Local formula guides replace the page's global corner marks.
-        let grid = CellGrid(size: size, step: step, bands: bands)
-        let zoom = CGAffineTransform(scaleX: step, y: step)
-        let guides=CGMutablePath()
-        if (ruling == .chinese || ruling == .english) && !showScripts {
-            let yFractions:[CGFloat] = ruling == .english ? [0.18,0.42,0.735,0.895]:[0.5]
-            // All guide geometry lives below PencilKit. No guide pixels are
-            // present in the recognition snapshot, original ink or PDF.
-            for row in 0..<rows {
-                for col in 0..<columns where grid.role(.init(row:row,col:col))==nil {
-                    let x=CGFloat(col)*step,y=CGFloat(row)*step
-                    let gap=ruling == .english ? 0.04*step:0
-                    for offset in yFractions {
-                        guides.move(to:CGPoint(x:x+gap,y:y+step*offset))
-                        guides.addLine(to:CGPoint(x:x+step-gap,y:y+step*offset))
+        let guides=CGMutablePath(),corners=CGMutablePath()
+        if showScripts || ruling == .english {
+            for at in grid.addresses where grid.role(at)==nil {
+                let cell=grid.pageRect(at)
+                if showScripts {
+                    let zoom=CGAffineTransform(scaleX:cell.width,y:cell.height)
+                    for slot in [CellSlot.upper,.lower] {
+                        corners.addRect(FormulaRole.math.unit(slot).applying(zoom)
+                            .offsetBy(dx:cell.minX,dy:cell.minY))
                     }
-                    if ruling == .chinese {
-                        guides.move(to:CGPoint(x:x+step/2,y:y))
-                        guides.addLine(to:CGPoint(x:x+step/2,y:y+step))
-                    }
-                }
-            }
-        }
-        let corners = CGMutablePath()
-        if showScripts {
-            for row in 0..<rows {
-                for column in 0..<columns where grid.role(CellAddress(row: row, col: column)) == nil {
-                    for slot in [CellSlot.upper, .lower] {
-                        let rect = FormulaRole.math.unit(slot).offsetBy(dx: CGFloat(column), dy: CGFloat(row))
-                        corners.addRect(rect.applying(zoom))
+                } else {
+                    // The English baselines live under PencilKit only.
+                    let gap=0.04*cell.width
+                    for offset:CGFloat in [0.18,0.42,0.735,0.895] {
+                        let y=cell.minY+offset*cell.height
+                        guides.move(to:CGPoint(x:cell.minX+gap,y:y))
+                        guides.addLine(to:CGPoint(x:cell.maxX-gap,y:y))
                     }
                 }
             }
@@ -194,6 +187,8 @@ struct InkSwatch:Identifiable,Hashable {
             labels.append(label)
         }
         for band in bands {
+            let step=grid.pitch(at:band.start)
+            let zoom=CGAffineTransform(scaleX:step,y:step)
             let x = CGFloat(band.start.col), y0 = CGFloat(band.start.row), roles = band.roles
             let zone = CGRect(x: x, y: y0, width: CGFloat(roles.count), height: CGFloat(band.rows)).applying(zoom)
             strips.addRoundedRect(in: zone.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 3, cornerHeight: 3)
@@ -242,7 +237,6 @@ struct InkSwatch:Identifiable,Hashable {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         reference.frame=bounds
-        reference.lineDashPattern=ruling == .chinese ? [2,2]:nil
         reference.path=guides.isEmpty ? nil:guides
         outlines.frame = bounds
         outlines.path = strips
@@ -501,6 +495,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private var catalogSize = -1
     private(set) var knownPDFs = Set<String>()
     private(set) var totalPDFBytes = 0
+    private var keptGrid:GridFootprint?
     @Published private(set) var gridStep: CGFloat = 52
     @Published private(set) var gridVisible = true
     @Published private(set) var usesGrid = true
@@ -531,7 +526,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         }
     }
     var canChangeGrid: Bool { !hasInk && bands.isEmpty && placement == nil }
-    var recognitionGrid: CellGrid { CellGrid(size: size, step: gridStep, bands: bands) }
+    var recognitionGrid: CellGrid { CellGrid(size: size, step: gridStep, bands: bands, kept: keptGrid) }
     private lazy var select = UITapGestureRecognizer(target: self, action: #selector(tappedPaper(_:)))
     var ruling:CellMode? {
         didSet {if oldValue != ruling {drawGuides()}}
@@ -545,7 +540,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     // On unruled sheets a formula-only switch is local. A drawing in
     // the margin must stay ink even after languages are turned on later.
     var onlyTemplateInk = false { didSet { if onlyTemplateInk != oldValue { configureInput() } } }
-    private var drawsOutsideTemplates:Bool { sketching || (onlyTemplateInk && !usesGrid) }
+    private var drawsOutsideTemplates:Bool { sketching || (onlyTemplateInk && hasLocalBands) }
     var sketching = false { didSet { if sketching != oldValue { configureInput() } } }
     @Published private(set) var lassoNotice: String?
     var lasso = false { didSet { if lasso != oldValue { lassoNotice=nil; configureInput() } } }
@@ -646,6 +641,14 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         var step: CGFloat = 52
         var visible = true
         var enabled = true
+        var kept:GridFootprint?
+        // Missing in versions where full-page ruling was automatic.
+        // Store this per sheet, including editable copies from backups.
+        var explicitMode:Bool? = true
+        func valid(size:CGSize,bands:[FormulaBand])->Bool {
+            guard step.isFinite,step==Self.snap(step),kept?.valid(size:size,step:step) != false else {return false}
+            return bands.isEmpty || CellGrid(size:size,step:step,kept:kept).mapping(bands) != nil
+        }
         static func snap(_ value: CGFloat) -> CGFloat {
             (min(96, max(32, value)) / 4).rounded() * 4
         }
@@ -669,11 +672,20 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         var formulas: [PlacedFormula]?
     }
     private struct Book: Codable {
-        var pages = [Leaf()]
+        var pages = [Leaf(grid:GridSettings(enabled:false))]
         var selected = 0
         // Only explicit settings on ordinary notepaper change the default for
         // future blank pages. Opening a PDF or an old notebook never changes it.
         var blankGrid: GridSettings?
+        var newSheet:Leaf {
+            var next=blankGrid ?? GridSettings(enabled:false)
+            next.kept=nil
+            if next.explicitMode != true {
+                // Legacy pitch is still useful for optional templates.
+                next=GridSettings(step:next.step,enabled:false)
+            }
+            return Leaf(grid:next)
+        }
         // Local reliability metadata is intentionally absent from Leaf and
         // therefore from both editable backups and shared PDFs.
         var revision: UUID?
@@ -709,8 +721,9 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         let formulas: [PlacedFormula]
         let enabled: Bool
         let step: CGFloat
+        let kept:GridFootprint?
     }
-    private var state: SheetState { SheetState(drawing: drawing, bands: bands, formulas:formulas, enabled: usesGrid, step: gridStep) }
+    private var state: SheetState { SheetState(drawing: drawing, bands: bands, formulas:formulas, enabled: usesGrid, step: gridStep, kept: keptGrid) }
     private var previous: [SheetState] = [], next: [SheetState] = []
     private var drawing = PKDrawing()
     private var inStroke = false
@@ -745,6 +758,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private var printCells=[CellAddress:[Fragment]]()
     private var cellViews=[CellAddress:UIImageView]()
     private var tileWindow=CGRect.null
+    // PDF display tiles are a cache, independent of recognition addresses.
+    // Keep their physical side stable across changes to the next writing size.
+    private var tileSide:CGFloat=52
+    private func tileRect(_ at:CellAddress)->CGRect {at.pageRect(base:tileSide)}
     private var invalidateType=false
     private var regions: [CGRect] = []
     // A completed fraction has two coordinate systems. Keep its original input
@@ -832,7 +849,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             }
             // Every original leaf is still in the catalog. Commit exactly one
             // writable sheet before showing it, never a new detached notebook.
-            book.pages.append(Leaf(grid: book.blankGrid ?? GridSettings()))
+            book.pages.append(book.newSheet)
             try activate(book.pages.count-1, publish: true, appended: true)
             notice("原页面已全部保留，临时记录请用最后一页。")
         } catch {
@@ -930,32 +947,84 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         scroll.zoom(to:CGRect(x:center.x-target.width/2,y:center.y-target.height/2,
                               width:target.width,height:target.height),animated:!UIAccessibility.isReduceMotionEnabled)
     }
-    private func drawGuides() {
+    private var gridSettings:GridSettings {
+        GridSettings(step:gridStep,visible:gridVisible,enabled:usesGrid,kept:keptGrid)
+    }
+    private var draftCells:Set<CellAddress>?
+    private func occupiedCells(_ grid:CellGrid,_ ink:PKDrawing,_ templates:[FormulaBand])->Set<CellAddress> {
+        let boxes=usesGrid ? ink.strokes.compactMap{$0.isWriting ? $0.renderBounds:nil}:[]
+        return grid.occupied(boxes,templates:templates)
+    }
+    private func drawGuides(_ preview:GridSettings?=nil) {
         let active=bands.filter{!$0.isRetainedSign}
         let visible=usesGrid ? (placement != nil || gridVisible):(gridVisible && !active.isEmpty)
-        scroll.guides.display(step:gridStep,visible:visible,showScripts:usesGrid && showsScriptGuides,
-                              bands:active,drawing:drawing,ruling:usesGrid ? ruling:nil,localOnly:!usesGrid)
+        let settings=preview ?? gridSettings
+        scroll.guides.display(step:settings.step,visible:visible,showScripts:usesGrid && showsScriptGuides,
+                              bands:active,drawing:drawing,ruling:usesGrid ? ruling:nil,localOnly:!usesGrid,kept:settings.kept)
     }
     private func applyGrid(_ settings: GridSettings) {
+        draftCells=nil
+        keptGrid=settings.kept
         if settings.step != gridStep { gridStep = settings.step }
         if settings.enabled != usesGrid { usesGrid = settings.enabled; configureInput() }
         if settings.visible != gridVisible { gridVisible = settings.visible }
         if eraser { configureInput() }
         drawGuides()
     }
+    private func resizedGrid(_ value:CGFloat)->GridSettings {
+        var settings=gridSettings
+        let step=GridSettings.snap(value)
+        guard step != gridStep else {return settings}
+        let grid=recognitionGrid
+        let occupied=draftCells ?? occupiedCells(grid,drawing,bands)
+        draftCells=occupied
+        settings.step=step
+        settings.kept=grid.footprint(for:occupied,step:step)
+        return settings
+    }
+    // Dragging only changes the guide paths. No disk writes, OCR, page
+    // mutation or undo entries until the slider is released.
+    func previewGrid(step:CGFloat?) {
+        guard let step,step.isFinite,!inStroke,!archiveInFlight else {
+            draftCells=nil
+            drawGuides()
+            return
+        }
+        drawGuides(resizedGrid(step))
+    }
     func configureGrid(step: CGFloat? = nil, visible: Bool? = nil, enabled: Bool? = nil) {
-        var settings = GridSettings(step: gridStep, visible: gridVisible, enabled: usesGrid)
-        if canChangeGrid, let step, step.isFinite { settings.step = GridSettings.snap(step) }
+        guard !inStroke,!archiveInFlight else {previewGrid(step:nil);return}
+        // PencilKit can deliver the last pressure sample after pen-up. The
+        // new stroke must belong to the lattice the writer actually saw.
+        if canvas.drawing != drawing {canvasViewDrawingDidChange(canvas)}
+        var settings=gridSettings
+        if let step,step.isFinite {settings=resizedGrid(step)}
+        draftCells=nil
         if let visible { settings.visible = visible }
         if canChangeGrid, let enabled { settings.enabled = enabled }
-        guard settings != book.pages[index].grid else { return }
-        book.pages[index].grid = settings
-        if !isPDF && !hasLocalBands { book.blankGrid = settings }
-        needIndexSave = true
+        guard settings != book.pages[index].grid else {drawGuides();return}
+        guard settings.valid(size:size,bands:bands) else {
+            drawGuides()
+            notice("这次格距无法保留原笔记，已维持原位。")
+            return
+        }
+        var updated=book
+        updated.pages[index].grid=settings
+        // An old page can have a different mode from new paper. Changing
+        // its size or visibility must never turn a blank page into a grid.
+        if !isPDF && !hasLocalBands,
+           (enabled != nil && canChangeGrid) || book.newSheet.grid?.enabled==settings.enabled {
+            var blank=settings
+            blank.kept=nil
+            updated.blankGrid=blank
+        }
+        // Commit the reversible layout separately from the ink. If storage
+        // is full a failed drag leaves the current page intact.
+        do {try storeIndex(updated)} catch {drawGuides();report(error);return}
+        let undoable=settings.step != gridStep && (hasInk || !bands.isEmpty)
+        if undoable {remember()}
         applyGrid(settings)
-        // Persist just the catalog. A display-only change must never announce
-        // a new stroke, alter undo history or start another recognition pass.
-        do { try writeIndex() } catch { report(error) }
+        if undoable {states()}
     }
     /// A placement tap is never a stroke, even with finger drawing enabled.
     /// The enclosing scroll view keeps handling zoom and pan.
@@ -975,10 +1044,13 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
     func place(at point: CGPoint) throws {
         guard let placement, !inStroke, rect.contains(point) else { return }
-        let start = CellAddress(row: Int(point.y / gridStep), col: Int(point.x / gridStep))
+        let grid=recognitionGrid
         var placedBand:FormulaBand?
         switch placement {
         case .add(let template):
+            guard let start=grid.address(at:point),start.pitch==grid.activePitch else {
+                throw InkError.problem("请从完整的空白格开始放置。")
+            }
             let band = template.at(start)
             try insertBand(band)
             placedBand=band
@@ -986,7 +1058,8 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             mark.frame=mark.centered(at:point,in:size)
             try saveFormula(mark)
         case .remove:
-            guard let band = bands.first(where: { !$0.isRetainedSign && $0.contains(start) }) else {
+            guard let start=grid.address(at:point),
+                  let band = bands.first(where: { !$0.isRetainedSign && $0.contains(start) }) else {
                 throw InkError.problem("请点要移除的浅绿色公式格。")
             }
             guard !occupied(band) else { throw InkError.problem("此段还有笔迹。可以隐藏格线，或擦净这一段后再移除。") }
@@ -1012,7 +1085,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         if samePlace {return true}
         if canvas.drawing.strokes.contains(where:{$0.ink.inkType != .marker && $0.renderBounds.intersects(target)}) {return false}
         if usesGrid {
-            return !printCells.keys.contains(where:{cellRect($0).intersects(target)})
+            return !printCells.keys.contains(where:{tileRect($0).intersects(target)})
         }
         return !printedAreas.contains(where:{$0.output.intersects(target) || $0.ink.intersects(target)})
     }
@@ -1051,21 +1124,22 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         scroll.display(values)
     }
     private func bandRect(_ band:FormulaBand)->CGRect {
-        let x = CGFloat(band.start.col) * gridStep, y = CGFloat(band.start.row) * gridStep
-        return CGRect(x:x,y:y,width:CGFloat(band.roles.count)*gridStep,height:CGFloat(band.rows)*gridStep)
+        let cell=cellRect(band.start)
+        return CGRect(origin:cell.origin,size:CGSize(width:CGFloat(band.roles.count)*cell.width,height:CGFloat(band.rows)*cell.height))
     }
     private func occupied(_ band: FormulaBand, in strokes: [PKStroke]? = nil) -> Bool {
         let area=bandRect(band)
         return (strokes ?? canvas.drawing.strokes).contains { $0.isWriting && $0.renderBounds.intersects(area) }
     }
-    func insertBand(_ band: FormulaBand) throws {
+    func insertBand(_ template: FormulaBand) throws {
         guard !inStroke else { throw InkError.problem("请先写完当前笔画。") }
         let grid = recognitionGrid
-        guard FormulaBand.mapping([band], cols: grid.cols, rows: grid.rows) != nil else {
+        let band=template.at(.init(row:template.start.row,col:template.start.col,pitch:grid.activePitch))
+        guard grid.mapping([band]) != nil else {
             throw InkError.problem("从起点需要 \(band.dimensions)。请移到空白处或缩短格数。")
         }
         let area=bandRect(band)
-        guard FormulaBand.mapping(bands + [band], cols: grid.cols, rows: grid.rows) != nil,
+        guard grid.mapping(bands + [band]) != nil,
               !occupied(band), !formulas.contains(where:{$0.frame.intersects(area)}),
               usesGrid || !printedAreas.contains(where:{$0.output.intersects(area) || $0.ink.intersects(area)})
         else {throw InkError.problem("这段已有笔迹或公式格，请换一处空白位置。")}
@@ -1074,12 +1148,19 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private func editBands(_ value: [FormulaBand],visible: Bool) {
         remember()
         if !isPDF { book.pages[index].portrait = size.height > size.width }
-        setLayout(value, settings: GridSettings(step: gridStep, visible: visible, enabled: usesGrid))
+        var settings=gridSettings
+        settings.visible=visible
+        if keptGrid != nil,value.count<bands.count {
+            let grid=recognitionGrid
+            settings.kept=grid.footprint(for:occupiedCells(grid,drawing,value),step:gridStep)
+        }
+        setLayout(value, settings: settings)
         states()
         do { try writeIndex() } catch { report(error) }
     }
     private func setLayout(_ value: [FormulaBand], settings: GridSettings) {
         bands = value
+        if !usesGrid && onlyTemplateInk {configureInput()}
         book.pages[index].bands = value.isEmpty ? nil : value
         book.pages[index].grid = settings
         needIndexSave = true
@@ -1299,13 +1380,16 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             leaf.portrait = portrait
             changed = true
         }
-        // Old pages do not have grid metadata. Never reinterpret existing ink
-        // as cell input. New paper starts on-grid and PDF templates opt in.
-        var grid = leaf.grid ?? GridSettings(enabled: noInk && page == nil)
+        // A new page has no hidden cells. Keep the exact recognition
+        // geometry of written pages and imported templates on upgrade.
+        var grid = leaf.grid ?? GridSettings(enabled:false)
         grid.step = GridSettings.snap(grid.step)
         let savedBands = leaf.bands ?? []
-        guard savedBands.isEmpty || FormulaBand.mapping(savedBands,
-            cols: Int(nextSize.width / grid.step), rows: Int(nextSize.height / grid.step)) != nil else {
+        if grid.explicitMode != true,noInk,page == nil,savedBands.isEmpty,savedFormulas.isEmpty,
+           grid.kept==nil {
+            grid=GridSettings(step:grid.step,enabled:false)
+        }
+        guard grid.valid(size:nextSize,bands:savedBands) else {
             throw InkError.problem("此页的公式格位置无效。原笔记已保留。")
         }
         var nextBook = book
@@ -1367,6 +1451,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         bands = savedBands
         formulaSelection=nil
         showFormulas(savedFormulas)
+        // A full-page grid used to be automatic. Continue an old notebook
+        // in free space without rewriting any original strokes, marks or
+        // templates on open. Deliberately enabled PDF guides stay local.
+        if grid.explicitMode != true,!isPDF,grid.enabled,grid.kept == nil {
+            grid.enabled=false
+        }
         applyGrid(grid)
         states()
         canvas.delegate = self
@@ -1412,7 +1502,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         guard !inStroke else { return }
         do {
             try flush()
-            book.pages.append(Leaf(grid: book.blankGrid ?? GridSettings()))
+            book.pages.append(book.newSheet)
             do { try activate(book.pages.count - 1, publish: true, appended: true) }
             catch { book.pages.removeLast(); throw error }
             onChange?()
@@ -1511,6 +1601,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             // Fractions reserve two slots just before the main axis for
             // an optional handwritten variable and equality (E=, F=, a=).
             guard band.start.col>=2,band.rows>1 || band.kind == .fraction else {return false}
+            let gridStep=field.height/CGFloat(band.rows)
             let height=band.rows>1 ? 2*gridStep:gridStep
             let prefix=CGRect(x:field.minX-2*gridStep,y:field.midY-height/2,width:2*gridStep,height:height)
             return prefix.contains(stroke.renderBounds)
@@ -1522,6 +1613,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private func takeDrawing() -> Bool {
         var value = canvas.drawing
         guard drawing != value else { return false }
+        draftCells=nil
+        if !usesGrid,book.pages[index].grid?.enabled==true {
+            // Commit the free continuation only when the user makes an edit.
+            book.pages[index].grid=gridSettings
+            needIndexSave=true
+        }
         var movedBands=bands
         var motion: Move?
         if lasso, let move=translation(from:drawing,to:value) {
@@ -1554,8 +1651,15 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             let strokes=value.strokes
             movedBands.removeAll { $0.isRetainedSign && !occupied($0,in:strokes) }
         }
-        if movedBands != bands {
-            setLayout(movedBands,settings:GridSettings(step:gridStep,visible:gridVisible,enabled:usesGrid))
+        var settings=gridSettings
+        if let motion,motion.relayout {
+            settings.kept=motion.footprint
+        } else if keptGrid != nil,(eraser || value.strokes.count<drawing.strokes.count || movedBands != bands) {
+            let grid=recognitionGrid
+            settings.kept=grid.footprint(for:occupiedCells(grid,value,movedBands),step:gridStep)
+        }
+        if movedBands != bands || settings.kept != keptGrid {
+            setLayout(movedBands,settings:settings)
         }
         drawing = value
         if let motion {
@@ -1579,8 +1683,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             do {try publishFormulas(value.formulas,recordUndo:false)}
             catch {report(error);return false}
         }
-        if bands != value.bands || usesGrid != value.enabled || gridStep != value.step {
-            setLayout(value.bands, settings: GridSettings(step: value.step, visible: gridVisible, enabled: value.enabled))
+        if bands != value.bands || usesGrid != value.enabled || gridStep != value.step || keptGrid != value.kept {
+            if gridStep != value.step,!isPDF,(value.enabled || value.bands.isEmpty),
+               book.newSheet.grid?.enabled==value.enabled {
+                book.blankGrid=GridSettings(step:value.step,visible:gridVisible,enabled:value.enabled)
+            }
+            setLayout(value.bands, settings: GridSettings(step: value.step, visible: gridVisible, enabled: value.enabled, kept: value.kept))
         }
         if drawing == value.drawing {
             states()
@@ -1615,6 +1723,8 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private struct Move {
         var indices:Set<Int>
         var offset:CGPoint
+        var relayout=false
+        var footprint:GridFootprint?
     }
     /// Restrict snapping to a pure translation. Scaling, copying, pasting and
     /// erasing use PencilKit's normal drawing reconciliation instead.
@@ -1735,6 +1845,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         var strokes=value.strokes
         guard move.indices.contains(where:{strokes[$0].isWriting}) else {return (value,bands,move)}
         guard abs(offset.x)<size.width,abs(offset.y)<size.height else {lassoNotice="超出纸面，已留在原位";return nil}
+        if keptGrid != nil {return snapAcrossGrids(value,move:move,grid:grid)}
         let dx=Int((offset.x/gridStep).rounded()),dy=Int((offset.y/gridStep).rounded())
         if dx==0 && dy==0 {lassoNotice="拖过半格可移到下一格";return nil}
         let snapped=CGPoint(x:CGFloat(dx)*gridStep,y:CGFloat(dy)*gridStep)
@@ -1778,6 +1889,72 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         lassoNotice="已对齐方格"
         let ink=offset==snapped ? value:PKDrawing(strokes:strokes)
         return (ink,nextBands,Move(indices:move.indices,offset:snapped))
+    }
+    // Work in paper coordinates. Only the selection snaps to its own
+    // original lattice, even if a second cell now has the same row/column.
+    private func snapAcrossGrids(_ value:PKDrawing,move:Move,grid:CellGrid)
+        ->(ink:PKDrawing,bands:[FormulaBand],move:Move)? {
+        let source=drawing.strokes
+        let selected=move.indices.compactMap{source[$0].isWriting ? source[$0].renderBounds:nil}
+        let moving=grid.occupied(selected,templates:[])
+        guard let first=moving.first, moving.allSatisfy({$0.pitch==first.pitch}) else {
+            lassoNotice="请分开移动不同大小的格子"
+            return nil
+        }
+        let side=grid.pitch(at:first)
+        let dx=Int((move.offset.x/side).rounded()),dy=Int((move.offset.y/side).rounded())
+        guard dx != 0 || dy != 0 else {lassoNotice="拖过半格可移到下一格";return nil}
+        let delta=CGPoint(x:CGFloat(dx)*side,y:CGFloat(dy)*side)
+        let correction=CGAffineTransform(translationX:delta.x-move.offset.x,y:delta.y-move.offset.y)
+        let still=source.indices.compactMap{
+            !move.indices.contains($0) && source[$0].isWriting ? source[$0].renderBounds:nil
+        }
+        // Unrecognised strokes in partial cells at the seam have no address.
+        // They are still ink and must never be covered by a snapped move.
+        func occupiedByInk(_ rect:CGRect)->Bool {still.contains{!$0.intersection(rect).isEmpty}}
+        let stationary=grid.occupied(still,templates:[])
+        let shifted=Set(moving.map{$0.offset(row:dy,col:dx)})
+        lassoNotice="目标放不下，已留在原位"
+        guard stationary.isDisjoint(with:shifted),shifted.allSatisfy({
+            rect.contains(grid.pageRect($0)) && !occupiedByInk(grid.pageRect($0))
+        }) else {return nil}
+        var strokes=value.strokes
+        for i in move.indices {
+            strokes[i].transform=strokes[i].transform.concatenating(correction)
+            if strokes[i].isWriting {
+                let b=strokes[i].renderBounds
+                guard rect.contains(b),!formulas.contains(where:{$0.frame.intersects(b)}) else {return nil}
+            }
+        }
+        var nextBands=[FormulaBand]()
+        var held=usesGrid ? stationary.union(shifted):Set<CellAddress>()
+        for band in bands {
+            let picked=moving.contains(where:band.contains) && !stationary.contains(where:band.contains)
+            if picked {
+                let target=band.at(band.start.offset(row:dy,col:dx))
+                guard !stationary.contains(where:target.contains),!occupiedByInk(bandRect(target)),
+                      !formulas.contains(where:{$0.frame.intersects(bandRect(target))}) else {return nil}
+                nextBands.append(target)
+            } else {
+                guard !shifted.contains(where:band.contains) else {return nil}
+                nextBands.append(band)
+            }
+            for at in grid.occupied([],templates:[band]) {
+                let dest=picked ? at.offset(row:dy,col:dx):at
+                if rect.contains(grid.pageRect(dest)) {held.insert(dest)}
+            }
+        }
+        let kept=grid.footprint(for:held,step:gridStep)
+        var settings=gridSettings
+        settings.kept=kept
+        guard settings.valid(size:size,bands:nextBands) else {return nil}
+        let next=CellGrid(size:size,step:gridStep,kept:kept)
+        guard held.allSatisfy(next.contains) else {return nil}
+        // An inserted formula may fill the empty margin of a printed letter.
+        guard !shifted.contains(where:{at in formulas.contains{$0.frame.intersects(grid.pageRect(at))}}) else {return nil}
+        lassoNotice="已对齐原格"
+        return (PKDrawing(strokes:strokes),nextBands,
+                Move(indices:move.indices,offset:delta,relayout:true,footprint:kept))
     }
     // Old strokes stay in PencilKit's undo history. The mask only hides
     // their source pixels. Repaint any new, unbound ink inside those holes.
@@ -1848,11 +2025,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             .map(\.start).filter{!fixed.contains(CellMark(at:$0,slot:.base))})
         guard !starts.isEmpty else {return [:]}
         var candidates=[CellAddress:[PKStroke]]()
-        let step=grid.step
         for stroke in handwriting.strokes {
             let b=stroke.renderBounds
             guard b.midX>=0,b.midY>=0,b.midX<size.width,b.midY<size.height else {continue}
-            let at=CellAddress(row:Int(b.midY/step),col:Int(b.midX/step))
+            guard let at=grid.address(at:CGPoint(x:b.midX,y:b.midY)) else {continue}
             if starts.contains(at), !owners.contains(InkSource(stroke)) {
                 candidates[at,default:[]].append(stroke)
             }
@@ -1860,7 +2036,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         let scale=2304/max(size.width,size.height)
         var assignment=[CellMark:Set<InkSource>]()
         for (at,paths) in candidates where paths.count>=2 && paths.count<=24 {
-            let cell=CGRect(x:CGFloat(at.col)*step,y:CGFloat(at.row)*step,width:step,height:step)
+            let cell=grid.pageRect(at),step=cell.width
             var classified=[CellSlot:[PKStroke]]()
             for path in paths {
                 let b=path.renderBounds
@@ -2035,7 +2211,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     // Keep the old frame on screen until the replacement PDF has been checked.
     func invalidatePrintCache() {invalidateType=true}
     private func cellRect(_ at:CellAddress)->CGRect {
-        CGRect(x:CGFloat(at.col)*gridStep,y:CGFloat(at.row)*gridStep,width:gridStep,height:gridStep)
+        at.pageRect(base:keptGrid.map{CGFloat($0.base)} ?? gridStep)
     }
     private func clearTiles() {
         for view in cellViews.values {view.removeFromSuperview()}
@@ -2046,27 +2222,32 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private func useTiles(_ items:[Fragment],groups:[PrintSpan]=[])->Bool {
         guard usesGrid else {return false}
         var grouped=[CellAddress:[Fragment]]()
-        let cols=Int(size.width/gridStep),rows=Int(size.height/gridStep)
+        let side=keptGrid.map{CGFloat($0.base)} ?? gridStep
+        let cols=Int(ceil(size.width/side)),rows=Int(ceil(size.height/side))
+        func append(_ item:Fragment,in area:CGRect)->Bool {
+            guard !area.isEmpty,rect.contains(area) else {return false}
+            let x0=max(0,Int(floor(area.minX/side))),y0=max(0,Int(floor(area.minY/side)))
+            let x1=min(cols,Int(ceil(area.maxX/side))),y1=min(rows,Int(ceil(area.maxY/side)))
+            guard x0<x1,y0<y1 else {return false}
+            for row in y0..<y1 {for col in x0..<x1 {
+                grouped[.init(row:row,col:col),default:[]].append(item)
+            }}
+            return true
+        }
         let zoom=CGAffineTransform(scaleX:size.width,y:size.height)
         let labels=Set(groups.flatMap{$0.leftItems.map(\.id)})
         // Centred handwritten labels cross a cell boundary. Their complete
         // print footprint is included by the group below, even in a gap.
         for item in items where !labels.contains(item.id) {
-            guard let at=item.cell?.at,(0..<cols).contains(at.col),(0..<rows).contains(at.row),
-                  cellRect(at).contains(item.frame.applying(zoom)) else {return false}
-            grouped[at,default:[]].append(item)
+            guard let at=item.cell?.at,cellRect(at).contains(item.frame.applying(zoom)) else {return false}
+            if at.pitch==nil {grouped[at,default:[]].append(item)}
+            else if !append(item,in:cellRect(at)) {return false}
         }
         // A typeset group can span several cells. Its value and entire
         // footprint participate in each tile's key, including an empty middle
         // square underneath a long fraction bar.
         for group in groups {
             let area=group.frame.applying(zoom)
-            guard !area.isEmpty,rect.contains(area) else {return false}
-            let x0=max(0,Int(floor(area.minX/gridStep)))
-            let y0=max(0,Int(floor(area.minY/gridStep)))
-            let x1=min(cols,Int(ceil(area.maxX/gridStep)))
-            let y1=min(rows,Int(ceil(area.maxY/gridStep)))
-            guard x0<x1,y0<y1 else {return false}
             var key=group.leader
             key.kind=group.math ? .formula:.text
             key.latex=group.math ? group.value:""
@@ -2076,14 +2257,15 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             // After centering, a coloured letter can extend into a different
             // tile. An edit must invalidate every part of its fraction.
             key.source=group.fraction ? Data(group.items.map{$0.inkColor ?? ""}.joined(separator:"|").utf8):Data()
-            for row in y0..<y1 {for col in x0..<x1 {grouped[.init(row:row,col:col),default:[]].append(key)}}
+            guard append(key,in:area) else {return false}
         }
         // A cell is a complete compositing group (base plus either script).
         // Retaining the native views avoids moving or flickering other cells.
-        for (at,view) in cellViews where invalidateType || grouped[at] != printCells[at] {
+        for (at,view) in cellViews where tileSide != side || invalidateType || grouped[at] != printCells[at] {
             view.removeFromSuperview()
             cellViews.removeValue(forKey:at)
         }
+        tileSide=side
         printCells=grouped
         tileWindow = .null
         scroll.printImage.image=nil
@@ -2096,9 +2278,9 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         var window=rect
         if scroll.bounds.width>30 && scroll.bounds.height>30 {
             let area=scroll.surface.convert(scroll.bounds,from:scroll)
-            let scale=CGAffineTransform(scaleX:1/gridStep,y:1/gridStep)
+            let scale=CGAffineTransform(scaleX:1/tileSide,y:1/tileSide)
             window=area.applying(scale).integral.insetBy(dx:-1,dy:-1)
-                .applying(.init(scaleX:gridStep,y:gridStep)).intersection(rect)
+                .applying(.init(scaleX:tileSide,y:tileSide)).intersection(rect)
         }
         guard window != tileWindow else {return}
         tileWindow=window
@@ -2109,18 +2291,18 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             view.removeFromSuperview()
             cellViews.removeValue(forKey:at)
         }
-        let missing=printCells.keys.filter{cellViews[$0]==nil && cellRect($0).intersects(window)}
+        let missing=printCells.keys.filter{cellViews[$0]==nil && tileRect($0).intersects(window)}
         guard !missing.isEmpty else {return}
         // Draw the PDF once for a newly exposed block. Keep independent small
         // images so an off-screen cell never retains a full-page backing store.
-        let bounds=missing.reduce(CGRect.null){$0.union(cellRect($1))}
+        let bounds=missing.reduce(CGRect.null){$0.union(tileRect($1))}
         let batch=image(overlay,box:.mediaBox,area:bounds)
         let format=UIGraphicsImageRendererFormat()
         format.scale=2
         format.opaque=false
-        let slice=UIGraphicsImageRenderer(size:CGSize(width:gridStep,height:gridStep),format:format)
+        let slice=UIGraphicsImageRenderer(size:CGSize(width:tileSide,height:tileSide),format:format)
         for at in missing {
-            let box=cellRect(at)
+            let box=tileRect(at)
             let tile=UIImageView(frame:box)
             if missing.count==1 {tile.image=batch}
             else {
@@ -2186,6 +2368,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                     // Open the label and quotient together. The corners
                     // above and below the label may contain other notes.
                     let box=group.frame.applying(transform)
+                    let gridStep=group.leader.cell.map{cellRect($0.at).width} ?? self.gridStep
                     var lead=CGRect(x:box.minX,y:box.midY-gridStep*0.5,
                                     width:max(0,area.minX-box.minX),height:gridStep)
                     for f in group.leftItems {
@@ -2400,6 +2583,24 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         }
     }
 
+    /// A clipped-out bitmap can still bleed a fringe when a PDF viewer
+    /// downsamples it. Omit it only when every stroke has a typeset owner
+    /// and lies inside a hidden source area. Partial and raw pages retain
+    /// the existing masked fallback, including markers and diagrams.
+    private var allInkReplaced:Bool {
+        guard !raw,penPath != nil,overlay != nil,!scroll.typeset.isHidden,
+              let printedPaths,!printedPaths.isEmpty,!regions.isEmpty,
+              highlights.strokes.isEmpty,sketches.strokes.isEmpty,
+              overlayInk.strokes.isEmpty else {return false}
+        return drawing.strokes.allSatisfy { stroke in
+            guard stroke.isWriting,printedPaths.contains(InkSource(stroke)) else {return false}
+            let box=stroke.renderBounds
+            // PencilKit includes a small antialiasing apron in renderBounds.
+            // Never skip an unowned stroke, even inside a printed glyph.
+            return !box.isEmpty && regions.contains{$0.insetBy(dx:-1,dy:-1).contains(box)}
+        }
+    }
+
     func exportPDF() throws -> Data {
         guard PlacedFormula.valid(formulas,in:size),formulas.allSatisfy({FormulaArt.available($0.key,tone:$0.tone)})
         else {throw PlacedFormula.unavailable}
@@ -2442,7 +2643,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                 inkImage(scale:2.5,drawing:overlayInk).draw(in:rect)
                 c.restoreGState()
             }
-            if hasInk {
+            if hasInk && !allInkReplaced {
                 c.saveGState()
                 if let penPath { c.addPath(penPath); c.clip() }
                 inkImage(scale: 2.5).draw(in: rect)

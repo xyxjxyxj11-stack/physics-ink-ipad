@@ -15,7 +15,7 @@ struct PersonalInk: Sendable {
         let role: FormulaRole?
 
         init?(_ item: Fragment, mode: CellMode) {
-            guard let cell = item.cell, item.vertical != true else { return nil }
+            guard let cell = item.cell, !item.inColumn else { return nil }
             switch (mode, item.kind) {
             case (.auto, .text): language = .automaticText
             case (.english, .text): language = .english

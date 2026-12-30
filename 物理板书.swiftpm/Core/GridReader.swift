@@ -20,6 +20,50 @@ struct GridReader {
         return [#"\times"#,#"\pm"#,#"\div"#,#"\cdot"#,#"\int"#,#"\infty"#,#"\propto"#,
                 #"\approx"#,#"\le"#,#"\ge"#,#"\to"#,#"\partial"#,#"\sum"#,#"\mp"#,#"\ne"#].contains(s)
     }
+    // Slanted bars can overlap in the horizontal projection. The middle
+    // columns must contain two separated, parallel runs. Allow unequal
+    // endpoints, but reject a vertical join or additional ink at either end.
+    static func parallelBars(_ g:Gray,_ box:Box,wide:Bool=false)->Bool {
+        let w=box.width
+        guard w>=12,box.height>=3,box.shared(g.bounds)==box,
+              wide ? box.height*4<=w*5 : box.height*10<=w*9 else {return false}
+        // Wide spacing is ambiguous with 二. Both bars must cover every
+        // column and have aligned solid cores. A faint connector vetoes it.
+        if wide {
+            // Lighter joins can sit just outside the dark-pixel crop.
+            guard g.inkBox(Box(box.l-w/9,box.cy,box.r+w/9,box.cy+1),below:235)==nil,
+                  let a=g.inkBox(Box(box.l,box.t,box.r,box.cy),below:128),
+                  let b=g.inkBox(Box(box.l,box.cy,box.r,box.b),below:128),
+                  a.l==b.l,a.r==b.r else {return false}
+        }
+        let inset=wide ? 0:w/9
+        var centers=[(Int,Int)](),stroke=0,edge=0
+        for x in box.l..<box.r {
+            var y=box.t
+            func run()->Range<Int> {
+                while y<box.b && g.pixels[y*g.width+x]>=185 {y+=1}
+                let start=y
+                while y<box.b && g.pixels[y*g.width+x]<185 {y+=1}
+                return start..<y
+            }
+            let a=run(),b=run()
+            let thickness=max(a.count,b.count)
+            guard !a.isEmpty,thickness*3<=w,run().isEmpty else {return false}
+            if x<box.l+inset || x>=box.r-inset {edge=max(edge,thickness);continue}
+            stroke=max(stroke,thickness)
+            let top=a.lowerBound+a.upperBound,bottom=b.lowerBound+b.upperBound
+            guard !b.isEmpty,wide || (bottom-top)*8<=w*9,(bottom-top)*3>=w else {return false}
+            centers.append((top,bottom)) // twice the centers
+        }
+        guard edge<=stroke+1,let first=centers.first,let last=centers.last else {return false}
+        let span=centers.count-1,dy=last.0-first.0
+        guard abs(dy)*5<=span*3,abs(last.1-first.1-dy)<=max(2,w/8) else {return false}
+        for (i,p) in centers.enumerated() {
+            if abs((p.0-first.0)*span-dy*i)>span*max(1,w/15) ||
+               abs((p.1-first.1)*span-dy*i)>span*max(1,w/15) {return false}
+        }
+        return true
+    }
     static func operatorSign(_ g:Gray,_ b:Box)->String? {
         guard b.width>=8,b.height>0,b.shared(g.bounds)==b else {return nil}
         // Sparse dots can span a whole row. Require continuous horizontal
@@ -59,7 +103,7 @@ struct GridReader {
             if ys.count==2 && ys.allSatisfy({ r in
                 guard let line=g.inkBox(Box(b.l,r.lowerBound,b.r,r.upperBound),below:185) else {return false}
                 return line.width*4>=3*b.width && line.width>=3*line.height && hasBar(line)
-            }) {return "="}
+            }) || parallelBars(g,b) {return "="}
         }
         // With unequal pressure the thicker bar of '=' can occupy the
         // middle scan line. Check for both strokes before accepting '-'.
@@ -190,6 +234,12 @@ struct GridReader {
                ovalIndex(g,box),GreekSymbols.letterOval(g,box) {
                 return (.formula,"O","核对字母 O 和数字 0")
             }
+            // An isolated x is often read as X when the crop hides its
+            // original size. Preserve tall marks, multiplication and ties.
+            if mode == .physics,!tall,t=="X",["X","\\",#"\mathcal{X}"#,#"\textsf{X}"#].contains(m),
+               GreekSymbols.distinctShape(g,box,"xX",limit:0.12,lead:0.08)=="x" {
+                return (.formula,"x","核对变量 x 和大写 X")
+            }
             if !tall,["U","S"].contains(t),m==t || m=="\\" || m=="\\mathcal{"+t+"}",
                let lower=GreekSymbols.distinctShape(g,box,t+t.lowercased(),limit:t=="U" ? 0.16:0.18),
                lower==t.lowercased() {
@@ -276,7 +326,7 @@ struct GridReader {
         if selected=="%" {selected=#"\%"#}
         return (.formula,selected,ambiguous ? "核对符号和大小写":"")
     }
-    private func read(_ g:Gray,mode:CellMode,script:Bool,tall:Bool,prior:Reading?=nil)throws->Answer? {
+    private func read(_ g:Gray,mode:CellMode,script:Bool,tall:Bool,prior:Reading?=nil,relation:Bool=false)throws->Answer? {
         // In a math cell, choose() gives a clear operator precedence over
         // both models. Resolve that same case before doing two predictions.
         if !script,mode.math,let b=g.inkBox(below:185),let op=Self.operatorSign(g,b) {
@@ -288,7 +338,12 @@ struct GridReader {
             return (.text,ocr.value,ocr.score<0.82 ? "核对汉字":"")
         }
         let equation=mode == .chinese ? Reading.empty:try math.read(g)
-        return Self.choose(g,ocr:ocr,math:equation,mode:mode,script:script,tall:tall)
+        let answer=Self.choose(g,ocr:ocr,math:equation,mode:mode,script:script,tall:tall)
+        if relation,let answer,answer.kind == .formula,["v","Q","C"].contains(answer.value),
+           let target=GridLatin.alternate(g,word:ocr,math:equation,value:answer.value,tall:tall) {
+            return (.formula,target,"核对变量 "+target+" 和 "+answer.value)
+        }
+        return answer
     }
     /// Thin, subpixel-shifted PencilKit strokes can be lighter than the usual
     /// cutoff along a complete arc. Only reconsider a weak, clipped script in
@@ -347,21 +402,39 @@ struct GridReader {
         let grid=grid.resolving(regular,on:page,mathOnly:mode.math)
         let ordinary=regular.filter{grid.role($0.at)==nil}
         let related=GridWords.relationCells(page,tiles:ordinary)
-        let (hints,han)=try GridWords.bilingual(page,grid:grid,tiles:regular.prefix(180).filter{grid.role($0.at)==nil},
-                                               reader:words,mode:mode,relations:Set(related.map(\.row)),related:related)
+        // Keep word-length thresholds and Han boundaries local to one pitch.
+        // Each ordinary tile enters at most one group, with one shared reader.
+        let eligible=regular.prefix(180).filter{grid.role($0.at)==nil}
+        var hints=[CellAddress:String](),han=Set<CellAddress>()
+        for (pitch,group) in Dictionary(grouping:eligible,by:{$0.at.pitch}) where group.count>=4 {
+            let found=try GridWords.bilingual(page,grid:grid,tiles:group,reader:words,mode:mode,
+                                              related:related.filter{$0.pitch==pitch})
+            hints.merge(found.words){_,letter in letter}
+            han.formUnion(found.han)
+        }
         var list=[Fragment](),skipped=scan.skipped
+        var wideSigns=Set<CellAddress>()
         var prose=[CellAddress:Reading]()
         var alternateHan=[CellAddress:String](),possibleLatinA=Set<CellAddress>()
         for tile in scan.tiles.prefix(180) {
             try Task.checkCancellation()
             let out:[Fragment]=try autoreleasepool {
                 let role=grid.role(tile.at)
+                let pitch=grid.pitch(at:tile.at)
                 let contextual:CellMode
                 let label=fields.first{$0.at==tile.at}
                 if label != nil {contextual = .physics}
                 else if let role {contextual = role == .math && mode == .greek ? .greek:.physics}
                 else {contextual = mode == .auto && related.contains(tile.at) && !han.contains(tile.at) ? .physics:mode}
                 var samples=grid.samples(tile,on:page,mode:contextual)
+                let ink=tile.ink,q=tile.box
+                if assist,mode == .physics || mode == .auto,role==nil || role == .math,
+                   tile.fixed.isEmpty,ink.height*10>ink.width*9,abs(ink.cy-q.cy)*5<=q.height,
+                   ink.width*5>=q.width,ink.height*4<=q.height*3,(ink.cx-q.l)*5<=q.width*3,
+                   Self.parallelBars(page,ink,wide:true) {
+                    if samples.isEmpty,role == .math {samples=[.init(slot:.base,box:ink)]}
+                    if samples.count==1,!samples[0].slot.isScript {wideSigns.insert(tile.at)}
+                }
                 var hint=tile.fixed.isEmpty ? hints[tile.at]:nil
                 if hint==nil,tile.fixed.isEmpty,!grid.mixedScripts,
                    contextual == .auto || contextual == .english,samples.map(\.slot)==[.whole] {
@@ -394,7 +467,9 @@ struct GridReader {
                     else if let hint {answer=(.text,hint,"")}
                     else {
                         if assist,type == .chinese,sample.slot == .whole {initial=try words.read(crop)}
-                        answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)
+                        let relation=assist && mode != .greek && type == .physics && label==nil &&
+                            tile.fixed.isEmpty && sample.slot == .whole && related.contains(tile.at)
+                        answer=try read(crop,mode:type,script:script,tall:tall,prior:initial,relation:relation)
                         if type == .auto,!grid.mixedScripts,sample.slot == .whole,let initial,
                            !related.contains(tile.at),answer?.kind != .text {
                             prose[tile.at]=initial
@@ -433,7 +508,7 @@ struct GridReader {
                     let value=answer?.value ?? ""
                     let slot:CellSlot = sample.slot == .whole && kind == .formula ? .base:sample.slot
                     var frame=grid.frame(tile.at,slot:slot)
-                    if label?.centered==true {frame.origin.y+=grid.step*0.5/grid.size.height}
+                    if label?.centered==true {frame.origin.y+=pitch*0.5/grid.size.height}
                     let box=b.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
                     let mark=CellMark(at:tile.at,slot:slot)
                     parts.append(Fragment(kind:kind,text:kind == .text ? value:"",latex:kind == .formula ? value:"",
@@ -447,11 +522,11 @@ struct GridReader {
                     if role == .math && v=="X",let b=samples.first(where:{$0.slot == .base})?.box {
                         capital=GreekSymbols.distinctShape(page,b,"Xx")=="X"
                     }
-                    if !capital && (v=="X" || v == #"\times"#) && parts[j].originalFrame.height*grid.size.height < 0.59*grid.step {
+                    if !capital && (v=="X" || v == #"\times"#) && parts[j].originalFrame.height*grid.size.height < 0.59*pitch {
                         parts[j].latex="x";parts[j].note="核对 x 或 X 的平方"
                     }
                     let frame=parts[j].originalFrame
-                    let small=frame.height*grid.size.height < 0.58*grid.step
+                    let small=frame.height*grid.size.height < 0.58*pitch
                     let ambiguousV=v=="V" && parts[j].showCheck && frame.width*grid.size.width*8>frame.height*grid.size.height*7
                     let similarGreek=parts[j].showCheck && [#"\nu"#,#"\upsilon"#].contains(v)
                     if small && (ambiguousV || similarGreek),
@@ -468,8 +543,32 @@ struct GridReader {
             if out.isEmpty {skipped+=1}
             list+=out
         }
+        // Never start a relation from a possible 二. In automatic mode require
+        // an explicit math cell or independently recognized operands on both sides.
+        if !wideSigns.isEmpty {
+            let operands=Set(list.compactMap { f -> CellAddress? in
+                guard f.kind == .formula,let mark=f.cell,mark.slot == .base,
+                      !wideSigns.contains(mark.at),f.latex.count==1,
+                      let c=f.latex.first,c.isASCII,c.isLetter || c.isNumber else {return nil}
+                return mark.at
+            })
+            for i in list.indices {
+                guard let at=list[i].cell?.at,wideSigns.contains(at),
+                      mode == .physics || list[i].role == .math ||
+                      (operands.contains(at.offset(col:-1)) && operands.contains(at.offset(col:1))) else {continue}
+                list[i].kind = .formula;list[i].latex="=";list[i].text="";list[i].note="核对等号与二"
+                list[i].cell=CellMark(at:at,slot:.base)
+                list[i].frame=grid.frame(at,slot:.base)
+            }
+        }
+        if assist,scan.tiles.count<=180,mode == .auto || mode == .physics {
+            try GridNumbers.resolve(&list,on:page,tiles:ordinary,grid:grid,locked:locked,reader:words)
+        }
         if !prose.isEmpty {
             GridWords.resolveProse(&list,readings:prose,grid:grid,locked:locked)
+        }
+        if assist,(mode == .auto || mode == .chinese),!grid.mixedScripts,scan.tiles.count<=180 {
+            try GridHan.resolve(&list,on:page,tiles:ordinary,grid:grid,locked:locked,reader:words)
         }
         if !alternateHan.isEmpty,list.count>=4,(mode == .auto || mode == .chinese),scan.tiles.count<=180 {
             GridWords.resolveHan(&list,alternates:alternateHan,titles:library.hanTitles)
@@ -492,6 +591,7 @@ struct GridReader {
                     start=j+1
                 }
             }
+            GridFunctions.resolve(&result,mode:mode)
         }
         return result
     }
@@ -556,14 +656,12 @@ struct GridReader {
             defer {k+=key.count}
             if key.count==1,candidate[j].latex.count==1, k<corrected.count {
                 let target=String(corrected[corrected.index(corrected.startIndex,offsetBy:k)])
-                if row[j].cell?.slot == .base,row[j].latex != target,target.first?.isLetter==true,
+                if let mark=row[j].cell,mark.slot == .base,row[j].latex != target,target.first?.isLetter==true,
                    key.lowercased()==target.lowercased() {
                     let original=row[j].latex
                     if original.count==1,original.first?.isUppercase==true,target.first?.isLowercase==true {
-                        let tall=row[j].originalFrame.height*grid.size.height >= 0.58*grid.step
-                        if tall {continue}
-                        if ["U","S","V"].contains(original),let im=try? Gray.decode(row[j].source),
-                           let b=im.inkBox(below:185),GreekSymbols.supportsCapital(im,b,original) {continue}
+                        let tall=row[j].originalFrame.height*grid.size.height >= 0.58*grid.pitch(at:mark.at)
+                        if !GridLatin.allowsLowering(row[j],tall:tall) {continue}
                     }
                     row[j].latex=target
                     row[j].note=result.note

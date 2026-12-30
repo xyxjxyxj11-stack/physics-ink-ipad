@@ -10,22 +10,19 @@ extension CellGrid {
         var matches=Set<CellAddress>(),visited=Set<CellAddress>()
         for stroke in drawing.strokes {
             let bounds=stroke.renderBounds
-            let x=bounds.midX/step,y=bounds.midY/step
-            guard x>=0,y>=0,x<CGFloat(cols),y<CGFloat(rows),
-                  x-floor(x)>0.62,y-floor(y)>0.5 else {continue}
-            let at=CellAddress(row:Int(y),col:Int(x))
-            guard inStack(at) else {continue}
+            guard let at=address(at:CGPoint(x:bounds.midX,y:bounds.midY)) else {continue}
+            let cell=pageRect(at)
+            guard bounds.midX>cell.minX+cell.width*0.62,bounds.midY>cell.midY,inStack(at) else {continue}
             guard visited.insert(at).inserted else {matches.remove(at);continue}
             guard stroke.mask==nil,stroke.ink.inkType == .pen else {continue}
             let path=stroke.path
             guard path.count>=5 else {continue}
             let n=min(64,path.count)
-            let origin=CGPoint(x:CGFloat(at.col)*step,y:CGFloat(at.row)*step)
             var points=[CGPoint](),box=CGRect.null
             points.reserveCapacity(n)
             for i in 0..<n {
                 let pt=path[i*(path.count-1)/(n-1)].location.applying(stroke.transform)
-                let p=CGPoint(x:(pt.x-origin.x)/step,y:(pt.y-origin.y)/step)
+                let p=CGPoint(x:(pt.x-cell.minX)/cell.width,y:(pt.y-cell.minY)/cell.height)
                 points.append(p)
                 box=box.union(CGRect(origin:p,size:.zero))
             }
@@ -180,7 +177,7 @@ struct LockedInk {
         guard Set(decoded.map { $0.fragment.id }).count == decoded.count,
               decoded.allSatisfy({ binding in
                   let f = binding.fragment
-                  if let at = f.cell?.at, !(0...128).contains(at.row) || !(0...128).contains(at.col) { return false }
+                  if let at = f.cell?.at, !at.validPitch || !(0...128).contains(at.row) || !(0...128).contains(at.col) { return false }
                   return !binding.paths.isEmpty && valid(f.frame) && valid(f.originalFrame)
               })
         else { throw InkError.problem("本页排版记录无效。") }
@@ -291,15 +288,16 @@ struct LockedInk {
             var v=current[i].fragment
             let ink=v.originalFrame.offsetBy(dx:dx,dy:dy)
             if let cell=v.cell {
-                let dest=CellAddress(row:cell.at.row+Int((delta.y/grid.step).rounded()),
-                                     col:cell.at.col+Int((delta.x/grid.step).rounded()))
-                guard (0..<grid.cols).contains(dest.col),(0..<grid.rows).contains(dest.row) else {continue}
-                let oldCenter=(CGFloat(cell.at.row)+1)*grid.step/grid.size.height
-                let centered=v.role==nil && cell.slot == .base && abs(v.frame.midY-oldCenter)<0.00001
+                // Paper has already moved the reserved cells. The selection
+                // snapped to its own pitch, which can differ from blank paper.
+                let pitch=grid.pitch(at:cell.at)
+                let dest=cell.at.offset(row:Int((delta.y/pitch).rounded()),col:Int((delta.x/pitch).rounded()))
+                guard grid.contains(dest) else {continue}
                 v.cell=CellMark(at:dest,slot:cell.slot)
-                v.frame=grid.frame(dest,slot:cell.slot)
-                if centered {v.frame.origin.y+=grid.step*0.5/grid.size.height}
-            } else {v.frame=v.frame.offsetBy(dx:dx,dy:dy)}
+            }
+            // Preserve the actual typeset box, including centered fraction
+            // labels and script slots inferred only during recognition.
+            v.frame=v.frame.offsetBy(dx:dx,dy:dy)
             v.inkFrame=ink
             // Undoing a move that split a multi-stroke character can return
             // a newly recognized individual stroke to its original owner.
@@ -506,18 +504,37 @@ struct LockedInk {
         return InkPage(rows:Self.mergingFree(free,with:current.map(\.fragment)),truncated:novel.truncated,outsideGrid:novel.outsideGrid)
     }
     private static func mergingFree(_ free:[[Fragment]],with locked:[Fragment])->[[Fragment]] {
-        var lines=free
-        for f in locked {
+        // Keep text columns apart from neighbouring horizontal lines. Ink
+        // origins vary slightly from one character to the next, so sorting
+        // a column by x silently scrambles both copy and the next refresh.
+        var lines=free.map{$0.filter{!$0.inColumn}}.filter{!$0.isEmpty}
+        for f in locked where !f.inColumn {
             if let r=lines.firstIndex(where:{r in
                 guard let other=r.first else {return false}
                 let overlap=min(other.frame.maxY,f.frame.maxY)-max(other.frame.minY,f.frame.minY)
                 return overlap>0.55*min(other.frame.height,f.frame.height)
             }) {lines[r].append(f)} else {lines.append([f])}
         }
-        let sorted=lines.map{$0.sorted{$0.frame.minX<$1.frame.minX}}.sorted{a,b in
-            (a.map{$0.frame.midY}.min() ?? 0)<(b.map{$0.frame.midY}.min() ?? 0)
+        var result=lines.map{$0.sorted{$0.frame.minX<$1.frame.minX}}
+        var columns=[[Fragment]](),indices=[UUID:[Int]]()
+        for f in free.flatMap({$0})+locked where f.inColumn {
+            let id=f.columnID ?? f.id
+            // A lasso may have moved a glyph into another column.
+            if let index=indices[id]?.first(where:{ index in
+                let first=columns[index][0].frame
+                return abs(f.frame.midX-first.midX)<max(f.frame.width,first.width)
+            }) {
+                columns[index].append(f)
+            } else {
+                indices[id,default:[]].append(columns.count)
+                columns.append([f])
+            }
         }
-        return sorted
+        result+=columns.map{$0.sorted{$0.frame.minY<$1.frame.minY}}
+        return result.sorted{a,b in
+            let y=a.map{$0.frame.midY}.min() ?? 0,z=b.map{$0.frame.midY}.min() ?? 0
+            return y != z ? y<z:(a.first?.frame.minX ?? 0)<(b.first?.frame.minX ?? 0)
+        }
     }
     var ownedPaths:Set<InkSource> {Set(current.flatMap(\.paths))}
     func paintedPaths(_ items:[Fragment])->Set<InkSource> {

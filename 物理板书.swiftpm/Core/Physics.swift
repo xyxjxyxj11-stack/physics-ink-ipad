@@ -11,6 +11,11 @@ struct Fragment:Codable, Identifiable, Sendable, Equatable {
     var source:Data
     var frame:CGRect = .zero
     var vertical:Bool? = nil
+    // A column is read top to bottom even after locking splits it into
+    // individual upright glyphs. These keys carry no drawing geometry.
+    var columnID:UUID? = nil
+    var columnWord:UUID? = nil
+    var inColumn:Bool {vertical==true || columnID != nil}
     var cell:CellMark? = nil
     var inkFrame:CGRect? = nil
     var inkColor:String? = nil
@@ -74,7 +79,7 @@ enum Physics {
         return s.academicWord || s.hasRx(#"(?i)\b(?:the|an|of|to|in|is|and|per|new|for|let|at|if|or|on|as|by|was|can|you)\b"#)
     }
     static func valid(_ s:String)->Bool {
-        guard !s.isEmpty, s.count<480, !s.contains("�"), !s.hasPrefix("_"), !s.hasPrefix("^"), !s.hasPrefix(#"\_"#),
+        guard !s.isEmpty, s.count<480, !s.contains("�"), !s.contains("_limits"), !s.hasPrefix("_"), !s.hasPrefix("^"), !s.hasPrefix(#"\_"#),
               !s.hasRx(#"\\(?:lefted|html|href|includegraphics|url|input|define|gdef|require|tag|class)|[\^_]\{[-+]?\}|\{\{\}\}"#)
         else {return false}
         // Escaped braces are printed characters, not TeX grouping tokens.

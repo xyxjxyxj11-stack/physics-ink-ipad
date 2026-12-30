@@ -65,6 +65,7 @@ struct Report:Codable {
         // A repeat launch on blank paper. Give both versions exactly the
         // same time before the first pen stroke. Report this sample separately.
         try await Task.sleep(nanoseconds:5_000_000_000)
+        paper.configureGrid(enabled:true)
         guard !paper.hasInk,paper.usesGrid,paper.gridStep==52 else {throw InkError.problem("Expected an isolated blank grid")}
         #if FRACTION_RESPONSE
         #if EQUATION_RESPONSE

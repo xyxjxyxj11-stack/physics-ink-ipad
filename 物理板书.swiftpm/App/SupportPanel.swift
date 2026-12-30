@@ -2,6 +2,44 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Two small static artwork files shared by the writing toolbar and About.
+/// The title has a real text label even when the artwork is displayed.
+private enum IdentityArt {
+    static let title=UIImage(contentsOfFile:Assets.root.appendingPathComponent("Title/Title-junyi.png").path)
+    static let mark=UIImage(contentsOfFile:Assets.root.appendingPathComponent("Title/GammaMark.png").path)
+}
+
+struct CalligraphyTitle:View {
+    let width:CGFloat
+    var body:some View {
+        Group {
+            if let title=IdentityArt.title {
+                Image(uiImage:title).renderingMode(.template).resizable().scaledToFit().frame(width:width)
+                    .accessibilityLabel("书圣模拟器")
+            } else {
+                Text("书圣模拟器").font(.headline)
+            }
+        }
+    }
+}
+
+struct GammaBadge:View {
+    let side:CGFloat
+    var body:some View {
+        Group {
+            if let mark=IdentityArt.mark {
+                Image(uiImage:mark).resizable().interpolation(.high)
+            } else {
+                Text("γ").font(.system(size:side*0.7,design:.serif)).foregroundStyle(.white)
+                    .frame(width:side,height:side).background(Color.pine)
+            }
+        }
+        .frame(width:side,height:side)
+        .clipShape(RoundedRectangle(cornerRadius:side*0.225,style:.continuous))
+        .accessibilityHidden(true)
+    }
+}
+
 @MainActor final class UpdateSettings:ObservableObject {
     let release:ReleaseInfo
     private let store:UserDefaults
@@ -73,12 +111,11 @@ struct SupportPanel:View {
             Form {
                 Section {
                     HStack(spacing:16) {
-                        Text("v₀").font(.custom(Assets.latinPostScript,size:36)).foregroundStyle(.white)
-                            .frame(width:64,height:64).background(Color.pine,in:RoundedRectangle(cornerRadius:16))
+                        GammaBadge(side:64)
                         VStack(alignment:.leading,spacing:4){
-                            Text("书圣模拟器").font(.headline)
+                            CalligraphyTitle(width:148)
                             Text("版本 "+updates.release.display+(updates.release.personal ? " · 个人签名版":""))
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         }
                     }.padding(.vertical,4)
                     NavigationLink {
@@ -114,6 +151,7 @@ struct SupportPanel:View {
                     NavigationLink("离线资源与许可"){LicensesView()}
                 }
             }.navigationTitle("更新与反馈").navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.visible, for:.navigationBar)
                 .toolbar {ToolbarItem(placement:.confirmationAction){Button("完成"){dismiss()}}}
         }.tint(Color.pine)
     }
@@ -187,11 +225,14 @@ private struct WritingGuide:View {
                 Text("点画布底部的「中文字体」或「英文字体」，看样字并点选。面板底部可以调整字重、导入已授权的字体。右上角「更多」也有两个字体入口。")
                 Text("点工具栏的「粗细」或「大小」，也可以再点一次已选中的工具。橡皮的五个圆从左到右逐渐增大。")
             }
-            Section("方格笔记"){
-                Text("一格一个字，从左到右或从上到下书写。斜排或穿过格线的部分会保留手写。格线只在书写时辅助定位。")
-                Text("主符号稍靠左。把 2 写在右上，把 0 写在右下，就能排出 v₀²。已经排好的格子也能补角标。")
-                Text("点九宫格可展开中文、英文、公式和 ∫。分屏很窄时，九宫格在左下角。开 ∫ 后，点空格放一个积分号，右上写上限、右下写下限。等积分号排好再补上下限也可以。需要微分或化学式时点「模板」。")
-                Text("写 ν、ρ、ω 时可在「方格」里勾选「优先识别希腊字母」。写完后关闭。手指点排好的字可核对或替换。")
+            Section("自由书写"){
+                Text("新纸默认无格。直接写中文、英文、数字或常用公式。停笔后，应用会按笔迹的位置和大小原位排版。字距和行距按平时习惯留就好。")
+                Text("点排好的字可以校对。切到「原笔迹」可以对照手稿。斜排和暂时看不清的笔画会尽量保留。")
+                Text("点工具栏的识别按钮展开中文、英文、公式和 ∫。窄分屏时按钮在左下角。需要方格时，在空白页打开「更多 → 书写与识别 → 按格识别」。")
+            }
+            Section("局部公式模板"){
+                Text("复杂结构可以单独加模板。主符号靠左，上标写右上，下标写右下。例如先写 v，停笔后再补 2 和 0，就能排出 v₀²。")
+                Text("开 ∫ 后，点空白处放一个积分号，右上写上限、右下写下限。需要微分或化学式时点「模板」。在模板或方格中写 ν、ρ、ω，可在「书写与识别」勾选「优先识别希腊字母」。")
             }
             Section("写公式和英文"){
                 Text("点「更多 → 插入物理公式」，选好后点题纸空白处。用手指点公式可移动、缩放或更换。允许手指书写时，用「更多 → 本页公式」编辑。")
@@ -199,11 +240,11 @@ private struct WritingGuide:View {
                 Text("写整式时，在分式紧邻的左边两格写 E 和 =，让等号对着中间横线。写齐后整条式子一起排版，点字母或角标可单独校对。只写分式也可以。")
                 Text("求和上写上限、下写下限。导数上写函数、下写自变量。")
                 Text("写核素时左上写质量数，左下写原子序数。反应条件写在箭头的上半格。")
-                Text("想连起来写英文，在「英文字体」选「自然词距」。空一格分词，空两格分栏。用手指点字母校对，套索或橡皮会在需要时显示原笔迹。")
+                Text("自由书写时可以直接连写英文。启用方格后，可以在「英文字体」里选「自然词距」。用手指点字母校对，套索或橡皮会在需要时显示原笔迹。")
             }
             Section("上课时"){
                 Text("记号笔可以在字上标重点。去掉最后一笔时，对应符号才会消失。选择「原笔迹」可对照还没擦掉的笔画。")
-                Text("在题纸或无格页上，点「x² 模板」放置局部公式格。旁边的推导照常自由写，格线可在方格设置里隐藏。")
+                Text("在题纸或无格页上，点「x² 模板」放置局部公式格。旁边的推导照常自由写，辅助线可在「书写与识别」里隐藏。")
                 Text("从「更多 → 导入 PDF 试卷」一次选择多份，在导入前勾选、排序。点底部页码按卷名切换。重复试卷可以再勾选一份重做。")
                 Text("点「PDF 浏览」搜索章节和正文。无文字层的扫描页可按需在本机识别。导出可选当前页、指定页或整份。")
             }
@@ -236,6 +277,7 @@ private struct LicensesView:View {
             Text("文字识别采用 PP-OCRv6，公式识别采用 PP-FormulaNet Plus-S，均以 Core ML 运行。KaTeX 排版程序使用 MIT 许可。")
             Text("志莽行、龙藏体、马善政楷书、流江毛笔草体、12 款英文和 KaTeX 数学字体随附 SIL 开放字体许可 1.1。个人字体和原 PDF 内字体适用各自许可。")
             Text("灵飞清楷、宣和瘦金和东坡行书使用作者原版文件，汉字按文鼎公众授权，西文源自 DejaVu Serif，适用 Bitstream Vera 与公有领域声明。可依所附许可复制、修改和再分发，字体不提供担保。导出时不嵌入这些字库。")
+            Text("题字采用 mingzhangyang/hanzi 的俊逸行楷，取意王羲之、王献之和赵孟頫。文鼎字形数据和生成程序的许可见下方。")
             DisclosureGroup("取得原版字体") {
                 Link("灵飞清楷",destination:URL(string:"https://github.com/gradetwo/lingfei/blob/13cf70776f943e89b60128e9e84eb0d28422a80d/fonts/woff2/LingfeiQingkai-Regular.woff2")!)
                 Link("宣和瘦金",destination:URL(string:"https://github.com/gradetwo/shoujin/blob/e45e7db697791dfa6bec240eea33d0193905580a/fonts/woff2/XuanheShoujin-Text.woff2")!)
@@ -254,6 +296,7 @@ private struct LicensesView:View {
     }
     private var notices:[String] {
         ["Licenses/KaTeX-Fonts-OFL.txt","Licenses/KaTeX-LICENSE.txt"] +
-        (HanFace.licenses+NoteFace.licenses).map{"Licenses/"+$0} + ["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt"]
+        (HanFace.licenses+NoteFace.licenses).map{"Licenses/"+$0} + ["Text/NOTICE.txt","Text/LICENSE-PaddleOCR.txt",
+            "Title/NOTICE.md","Title/hanzi-MIT.txt"]
     }
 }

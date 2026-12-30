@@ -16,6 +16,9 @@ final class EditPreferences {
             let b=BoardSession()
             b.adaptive=false;b.delay=0.20;b.cellMode = .english
             b.connect()
+            // This suite verifies cell-level locks. Free paper is covered
+            // separately by tests/free-writing.zsh.
+            b.paper.configureGrid(enabled:true)
             try await b.paper.verify(b)
             exit(0)
         } catch {print("FAIL",error.localizedDescription);exit(1)}

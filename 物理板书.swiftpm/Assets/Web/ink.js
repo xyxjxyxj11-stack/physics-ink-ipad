@@ -267,7 +267,7 @@ function measure(el,math) {
 // hidden, document-bound probe. Only metrics are retained for this layout.
 // The final layer still uses the font's own vector outlines.
 let columnProbe;
-function columnBounds(cell, cache) {
+function columnBounds(cell, cache, free=false) {
   try {
     if (!columnProbe) {
       const source=document.createElement('canvas');
@@ -283,7 +283,12 @@ function columnBounds(cell, cache) {
       const ctx=columnProbe;
       ctx.clearRect(0,0,256,240);
       ctx.font=font;
-      ctx.fillText(mark.textContent,64,152);
+      // A short word can exceed this glyph probe. Reduce only the width of
+      // the measurement canvas, then restore bounds in reference pixels.
+      const sx=free ? Math.min(1,150/Math.max(1,ctx.measureText(mark.textContent).width)) : 1;
+      ctx.save();
+      try {ctx.scale(sx,1);ctx.fillText(mark.textContent,64/sx,152)}
+      finally {ctx.restore()}
       const pixels=ctx.getImageData(0,0,256,240).data;
       let l=256,t=240,r=0,b=0;
       for (let i=3;i<pixels.length;i+=4) if (pixels[i]>16) {
@@ -292,7 +297,7 @@ function columnBounds(cell, cache) {
       }
       ctx.clearRect(0,0,256,240);
       if (r>l && b>t && l>0 && r<256 && t>0 && b<240) {
-        bounds={left:l-64,right:r-64,top:t-152,bottom:b-152};
+        bounds={left:(l-64)/sx,right:(r-64)/sx,top:t-152,bottom:b-152};
         cache.set(key,bounds);
       }
     }
@@ -328,11 +333,58 @@ function fitColumn(run,w,h) {
   return {run,k,placements,score:k,tight:false};
 }
 
+// Measure simple TeX runs by visible outlines and the baseline of each
+// strut. Nested layouts retain KaTeX's complete box for rules and scripts.
+function penMathBox(el) {
+  if (el.lastElementChild.matches('.ink-baseline')) return null;
+  const origin=el.getBoundingClientRect();
+  let top=Infinity,bottom=-Infinity,left=Infinity,right=-Infinity;
+  for (const base of el.querySelectorAll('.katex-html > .katex-base, .katex-html > .base')) {
+    const strut=base.firstElementChild;
+    if (!strut?.matches('.katex-strut, .strut')) return null;
+    const y=strut.getBoundingClientRect().bottom-origin.top+(parseFloat(getComputedStyle(strut).verticalAlign) || 0);
+    for (const node of base.children) {
+      if (node===strut || node.matches('.mspace')) continue;
+      if (node.children.length || !node.matches('.mord,.mrel,.mbin,.mopen,.mclose,.mpunct')) return null;
+      const m=glyphs(node), x=node.getBoundingClientRect().left-origin.left;
+      left=Math.min(left,x-m.actualBoundingBoxLeft);
+      right=Math.max(right,x+m.actualBoundingBoxRight);
+      top=Math.min(top,y-m.actualBoundingBoxAscent);
+      bottom=Math.max(bottom,y+m.actualBoundingBoxDescent);
+    }
+  }
+  return right>left && bottom>top ? {left,right,top,bottom}:null;
+}
+// A free fragment's rectangle comes from the user's actual pen marks.
+// Keep its centre and height, allowing bounded width changes within it.
+function penFit(run,w,h,b) {
+  const direct=run.math && penMathBox(run.el);
+  if (direct) b=direct;
+  if (!run.math && run.el.children.length===2 && run.el.textContent.length<=24)
+    b=columnBounds(run.el,run.columnCache,true) || b;
+  const stroke=parseFloat(run.el.style.webkitTextStrokeWidth) || 0;
+  const extra=stroke*55; // half a stroke in the 100/108 px reference faces
+  const width=b.right-b.left+2*extra, height=b.bottom-b.top+2*extra;
+  const px=Math.min(.5,w*.035);
+  const py=direct ? Math.min(.55,h*.022) : run.math ? Math.min(2,h*.045) : Math.min(.42,h*.024);
+  const across=(w-2*px)/width, down=(h-2*py)/height;
+  // A very narrow handwritten i needs a narrower face than a whole
+  // formula. Limit distortion when a correction changes the aspect ratio.
+  const narrow=/^[iIjlf1]$/.test(run.el.textContent);
+  const minRatio=narrow ? Math.max(.19,Math.min(.32,1.30*w/h)) : .60;
+  const k=Math.min(down,across/minRatio);
+  const kx=Math.min(across,k*(run.math ? 1.10:1.18));
+  if (!(kx>0 && Number.isFinite(kx) && k>0 && Number.isFinite(k))) return null;
+  const dx=w/2-(b.left+b.right)*kx/2, dy=h/2-(b.top+b.bottom)*k/2;
+  return {run,b,k,kx,dx,dy,score:Math.min(k,kx)*(run.inline ? .88:1),tight:across < down*.97};
+}
+
 function fit(run,w,h) {
   if (run.fraction) return fractionFit(run,w,h);
   if (run.el.classList.contains('ink-column')) return fitColumn(run,w,h);
   const b = measure(run.el,run.math);
   if (!b) return null;
+  if (run.slot==='' && !run.role) return penFit(run,w,h,b);
   const single = run.math && run.el.textContent.replace(blanks,'').length <= 2;
   const pad = run.math ? Math.min(3.2,Math.max(1.1,h*(single ? .076 : .058))) : 1.2;
   const optical = run.slot==='group' && run.role!=='structure' ? .86:1;
@@ -523,6 +575,11 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
       for (const {cell,x,y} of g.best.placements) {
         cell.style.transform='translate('+x+'px,'+y+'px) scale('+k+')';
       }
+      continue;
+    }
+    if (g.best.kx) {
+      const {dx,dy,kx}=g.best;
+      run.el.style.transform='translate('+dx+'px,'+dy+'px) scale('+kx+','+k+')';
       continue;
     }
     const dx=run.fraction ? g.best.dx : run.role === 'naturalWord' ? Math.min(1.6,g.w*.02)-b.left*k :

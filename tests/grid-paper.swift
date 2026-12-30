@@ -47,7 +47,9 @@ extension Paper {
             return try Gray(image: cg)
         }
         resize(1060, 730)
-        try check(paper.gridStep == 52 && paper.gridVisible && paper.usesGrid && !guides.isHidden, "fresh paper at 52 pt")
+        try check(!paper.usesGrid && guides.isHidden && !paper.hasLocalBands, "fresh paper is truly freehand")
+        paper.configureGrid(enabled:true)
+        try check(paper.gridStep == 52 && paper.gridVisible && paper.usesGrid && !guides.isHidden, "opt-in grid at 52 pt")
         try check(guides.frame == paper.rect && gridMatches(), "whole cells on landscape paper, no partial edges")
         try check(layer.lineWidth == 0.55 && (layer.strokeColor?.alpha ?? 0) == 0.17 &&
                   !guides.isUserInteractionEnabled, "faint 0.55 pt noninteractive guides")
@@ -152,6 +154,14 @@ extension Paper {
         paper.go(0)
         try check(paper.pageID == id && paper.gridStep == 56 && paper.usesGrid && !paper.gridVisible,
                   "switching pages restores independent state")
+        // An edit to a grid page cannot override a later decision to start
+        // with free paper. Undo/redo must have the same property.
+        paper.configureGrid(step: 64)
+        try check(paper.book.newSheet.grid?.enabled==false && paper.book.newSheet.grid?.step==72,
+                  "resizing a different grid keeps new sheets free")
+        paper.undo()
+        try check(paper.gridStep==56 && paper.book.newSheet.grid?.enabled==false && paper.book.newSheet.grid?.step==72,
+                  "undo on an older sheet keeps free paper and size")
         let url = testFolder.appendingPathComponent("test-background.pdf")
         try printed.write(to: url)
         try paper.importPDF(url)
@@ -187,9 +197,57 @@ extension Paper {
         try check(!old.usesGrid && old.hasInk && old.scroll.guides.isHidden,
                   "legacy handwriting never silently moves to cells")
         old.go(1)
-        try check(old.usesGrid && old.gridVisible && old.gridStep == 52, "legacy blank can start with guides")
+        try check(!old.usesGrid && old.scroll.guides.isHidden && old.gridStep == 52, "legacy blank starts unruled")
         old.go(2)
         try check(!old.usesGrid && old.isPDF, "legacy PDF remains ungridded")
+        // PencilKit may publish the last stroke before notifying its delegate.
+        // Keep that stroke on the old grid, even after a prior slider preview.
+        for withPrior in [false, true] {
+            let folder = testFolder.appendingPathComponent("late-grid-\(withPrior)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let p = Paper(testFolder: folder)
+            p.configureGrid(enabled:true)
+            func pen(_ x: CGFloat) -> PKStroke {
+                let points = (0...24).map { i in
+                    PKStrokePoint(location: CGPoint(x: x + CGFloat(i), y: 334 + abs(CGFloat(i) - 12)),
+                                  timeOffset: Double(i)/90, size: CGSize(width: 3, height: 3),
+                                  opacity: 1, force: 1, azimuth: 0, altitude: 1)
+                }
+                return PKStroke(ink: PKInk(.pen, color: .black),
+                                path: PKStrokePath(controlPoints: points, creationDate: Date()))
+            }
+            let prior = withPrior ? [pen(220)] : []
+            if withPrior {
+                p.canvas.drawing = PKDrawing(strokes: prior)
+                p.canvasViewDrawingDidChange(p.canvas)
+            }
+            p.canvasViewDidBeginUsingTool(p.canvas)
+            p.canvasViewDidEndUsingTool(p.canvas)
+            if withPrior { p.previewGrid(step: 76) }
+            let both = PKDrawing(strokes: prior + [pen(430)])
+            p.canvas.delegate = nil
+            p.canvas.drawing = both
+            p.canvas.delegate = p
+            p.configureGrid(step: 72)
+            p.canvasViewDrawingDidChange(p.canvas)
+            let at = CellAddress(row: 6, col: 8)
+            let scan = p.recognitionGrid.scan(try p.snapshot(), fixed: [])
+            try check(p.gridStep == 72 && scan.skipped == 0 && scan.tiles.contains { $0.at == at },
+                      "late stroke retains its 52-point cell during resize, prior ink \(withPrior)")
+            p.undo()
+            try check(p.gridStep == 52 && p.canvas.drawing == both, "undo resize before removing late ink")
+            p.undo()
+            try check(p.gridStep == 52 && p.canvas.drawing.strokes.count == prior.count, "undo just the late stroke")
+            p.redo()
+            p.redo()
+            try check(p.gridStep == 72 && p.canvas.drawing == both, "redo late stroke and resize separately")
+            try p.flush()
+            let reopened = Paper(testFolder: folder)
+            let cell = reopened.recognitionGrid.address(at: CGPoint(x: 442, y: 338))
+            try check(reopened.gridStep == 72 && cell == at && reopened.canvas.drawing.strokes.count == prior.count + 1,
+                      "cold reopen preserves the late cell and new grid size")
+        }
+
         print("PASS", count, "grid tests")
     }
 }
