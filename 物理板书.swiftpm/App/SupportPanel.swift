@@ -162,7 +162,7 @@ private struct FeedbackView:View {
                 if !state.isEmpty {Text(state).font(.footnote).foregroundStyle(.secondary)}
             } header:{Text("发送方式")}
             footer:{
-                Text(release.personal ? "GitHub 需有私有仓库访问权限。打开后粘贴并确认提交。未联网时可以先保存草稿。":"通过系统分享菜单自行选择收件人，应用不会自动发送。")
+                Text(release.personal ? "GitHub 反馈公开可见。粘贴前请删去姓名、笔记和设备信息。可以先离线保存草稿。":"通过系统分享菜单自行选择收件人，应用不会自动发送。")
             }
             if !text.isEmpty {
                 Button("清空草稿",role:.destructive){confirm=true}

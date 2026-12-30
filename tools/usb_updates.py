@@ -1,6 +1,6 @@
 """Foreground updater for this owner's paired iPad. No startup or scheduled service.
 
-Only a higher numbered ipad-bN tag on the private repository's main history
+Only a higher numbered ipad-bN tag on the project's main history
 may be installed. The Mac build recipe, project, install helper, provisioning
 and credentials stay local. Swift sources and offline resources come from
 the tagged commit. A normal main-branch commit never triggers installation.
