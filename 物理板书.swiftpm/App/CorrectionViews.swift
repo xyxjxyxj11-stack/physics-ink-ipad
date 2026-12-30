@@ -28,17 +28,18 @@ struct Preferences:View {
                     NavigationLink {
                         ChineseChoices(model:model)
                     } label:{
-                        LabeledContent("中文"){
+                        LabeledContent("中文字体"){
                             Text(model.fontLabel).foregroundStyle(Color.pine).lineLimit(1).minimumScaleFactor(0.74)
                         }
                     }
                     NavigationLink {
                         EnglishChoices(model:model)
                     } label:{
-                        LabeledContent("英文"){
+                        LabeledContent("英文字体"){
                             Text(model.englishFace.title).foregroundStyle(Color.pine).lineLimit(1).minimumScaleFactor(0.74)
                         }
                     }
+                    WeightChoice(model:model)
                     LabeledContent("物理公式",value:"KaTeX 数学字体")
                     Button("导入已授权的中文字体（可多选）",systemImage:"textformat"){confirmRights=true}
                         .alert("确认字体使用范围",isPresented:$confirmRights){
@@ -50,7 +51,7 @@ struct Preferences:View {
                         } message:{
                             Text("请确认每款字体的许可覆盖在本应用中加载字体、排版和导出文档。用于授课、公开分享或商业用途时，也需有相应授权。仅安装或购买字体并不能说明获准全部用途。")
                         }
-                } header:{Text("免费默认字体")}
+                } header:{Text("排版字体")}
                 footer:{Text("\(HanFace.all.count) 款中文和 \(NoteFace.all.count) 款英文字体可免费离线使用。个人字体不进备份。使用灵飞、瘦金、东坡或个人字体的排版层导出为图像。")}
                 Section {
                     Toggle("从我的改字中学习",isOn:$model.learnLocally)

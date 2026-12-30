@@ -72,7 +72,7 @@ import UniformTypeIdentifiers
                 composed.draw(in:frame)
             }
         }
-        return try ExportFile(data:data,name:"物理板书 · 排版稿")
+        return try ExportFile(data:data,name:"书圣模拟器 · 排版稿")
     }
 }
 
@@ -192,7 +192,7 @@ struct Sidecar: View {
     private var sharing: Bool { live.active || live.starting }
     private var guidance: String {
         if !live.available { return "连续识别需要 iPadOS 27，可先导入笔记截图。" }
-        guard let region else { return "把 Goodnotes 和物理板书并排放在屏幕两侧，或导入笔记截图。" }
+        guard let region else { return "把 Goodnotes 和书圣模拟器并排放在屏幕两侧，或导入笔记截图。" }
         let side = region.isLeft ? "左侧" : "右侧"
         return "确认\(side)是 Goodnotes。系统会共享整个屏幕，仅在本机识别\(side)区域，不录音。请先隐藏其他内容和通知。"
     }
@@ -294,7 +294,7 @@ struct Sidecar: View {
             }
         }
         .sheet(item:$share) { ShareItem(file:$0) }
-        .alert("物理板书",isPresented:Binding(get:{!reader.error.isEmpty},set:{if !$0 {reader.error = ""}})) {
+        .alert("书圣模拟器",isPresented:Binding(get:{!reader.error.isEmpty},set:{if !$0 {reader.error = ""}})) {
             Button("知道了",role:.cancel) { }
         } message: { Text(reader.error) }
     }

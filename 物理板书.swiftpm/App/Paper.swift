@@ -7,6 +7,34 @@ private extension PKStroke {
     var isWriting: Bool { ink.inkType != .marker && ink.inkType != .monoline }
 }
 
+/// Widths are page points. In particular, PencilKit's pressure-dependent
+/// bitmap eraser cannot be assigned a width. Use its fixed-width counterpart.
+enum InkWidth:String,CaseIterable,Identifiable {
+    case pen,marker,eraser
+    var id:String {rawValue}
+    var title:String {
+        switch self {
+        case .pen:return "书写粗细"
+        case .marker:return "记号笔粗细"
+        case .eraser:return "橡皮大小"
+        }
+    }
+    var widths:[CGFloat] {
+        switch self {
+        case .pen:return [1,1.6,2.5,3.2,4]
+        case .marker:return [8,13,20,30,44]
+        case .eraser:
+            let range=PKEraserTool.EraserType.fixedWidthBitmap.validWidthRange
+            return [range.lowerBound,24,34,48,64].map {min(range.upperBound,max(range.lowerBound,$0))}
+        }
+    }
+    var key:String {"paperWidth."+rawValue}
+    var preferred:CGFloat {
+        let saved=CGFloat(UserDefaults.standard.double(forKey:key))
+        return widths.first {abs($0-saved)<0.001} ?? widths[self == .eraser ? 0:2]
+    }
+}
+
 struct InkSwatch:Identifiable,Hashable {
     let name:String
     let id:String
@@ -256,6 +284,8 @@ private struct PDFPosition: Codable, Equatable {
     let printImage = UIImageView()
     let sketch = UIImageView()
     let sketchImage = UIImageView()
+    let foreground = UIImageView()
+    let foregroundImage = UIImageView()
     private var formulaLayer:UIView?
     private var symbols=[UUID:FormulaImage]()
     func display(_ values:[PlacedFormula]) {
@@ -329,6 +359,8 @@ private struct PDFPosition: Codable, Equatable {
         typeset.addSubview(printImage)
         surface.addSubview(sketch)
         sketch.addSubview(sketchImage)
+        surface.addSubview(foreground)
+        foreground.addSubview(foregroundImage)
         surface.addSubview(canvas)
         canvas.overrideUserInterfaceStyle = .light
         canvas.isOpaque = false
@@ -514,6 +546,14 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     var lasso = false { didSet { if lasso != oldValue { lassoNotice=nil; configureInput() } } }
     @Published private(set) var writingTone=InkSwatch.selected(false)
     @Published private(set) var markerTone=InkSwatch.selected(true)
+    @Published private var strokeWidths=Dictionary(uniqueKeysWithValues:InkWidth.allCases.map{($0,$0.preferred)})
+    func width(_ tool:InkWidth)->CGFloat {strokeWidths[tool] ?? tool.preferred}
+    func chooseWidth(_ value:CGFloat,for tool:InkWidth) {
+        guard tool.widths.contains(value),width(tool) != value else {return}
+        strokeWidths[tool]=value
+        UserDefaults.standard.set(Double(value),forKey:tool.key)
+        configureInput()
+    }
     var tone:InkSwatch {marker ? markerTone:writingTone}
     func choose(_ value:InkSwatch){
         guard (marker ? InkSwatch.markers:InkSwatch.writing).contains(value) else {return}
@@ -570,17 +610,6 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         let box=slot.applying(CGAffineTransform(scaleX:size.width,y:size.height))
         let local=canvas.convert(box,to:scroll)
         return local.offsetBy(dx:-scroll.bounds.minX,dy:-scroll.bounds.minY)
-    }
-    // The session reconciles locks after each edit. Existing typeset letters
-    // must remain in place while another stroke passes over the same region.
-    var freezeDisplay = true {
-        didSet {
-            if freezeDisplay && !revealed.isEmpty {
-                revealed.removeAll()
-                lastPoint = nil
-                updateMasks()
-            }
-        }
     }
     @objc private func tappedPaper(_ tap:UITapGestureRecognizer) {
         guard !inStroke,tap.state == .ended,size.width>0,size.height>0 else {return}
@@ -712,18 +741,19 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     // area for new pen strokes and its measured glyph positions for taps.
     private struct FractionArea:Equatable {
         let rects:[CGRect]
-        func contains(_ point:CGPoint)->Bool {rects.contains{$0.contains(point)}}
     }
     private var fractionAreas:[FractionArea]=[]
-    private var writingFraction:FractionArea?
+    private var printedPaths:Set<InkSource>?
+    private var overlayInk=PKDrawing()
+    private var preview:CAShapeLayer?
+    private var trace:CGMutablePath?
     // Free writing can be typeset wider than the original stroke. Reserve
     // both areas when placing a local template or translating a selection.
     private var printedAreas:[(ink:CGRect,output:CGRect)]=[]
-    private var revealed: Set<Int> = []
     private var raw = false
     private var lastPoint: CGPoint?
     private var rect: CGRect { CGRect(origin: .zero, size: size) }
-    private var penPath: CGPath?, printPath: CGPath?
+    private var penPath: CGPath?
     private let fileManager = FileManager.default
     private let testFolder: URL?
     private var folder: URL {
@@ -871,14 +901,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         scroll.panGestureRecognizer.minimumNumberOfTouches = pencilOnly ? 1 : 2
         if lasso { canvas.tool = PKLassoTool() }
         else if eraser {
-            // A brush for a small exponent should not span the gap to its base.
-            let width = usesGrid || hasLocalBands ? min(10, gridStep * 0.14) : 18
-            canvas.tool = PKEraserTool(.bitmap, width: width)
+            canvas.tool = PKEraserTool(.fixedWidthBitmap, width: width(.eraser))
         }
         else if marker {
-            canvas.tool = PKInkingTool(.marker, color: markerTone.color.withAlphaComponent(0.65), width: 20)
+            canvas.tool = PKInkingTool(.marker, color: markerTone.color.withAlphaComponent(0.65), width: width(.marker))
         }
-        else { canvas.tool = PKInkingTool(sketching ? .monoline : .pen, color: writingTone.color, width: 2.5) }
+        else { canvas.tool = PKInkingTool(sketching ? .monoline : .pen, color: writingTone.color, width: width(.pen)) }
     }
     func fit() {
         scroll.fit()
@@ -1137,7 +1165,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         var area=CGRect.null
         if markerClip != nil,!ink.strokes.isEmpty {
             let inkArea=ink.bounds.insetBy(dx:-2,dy:-2)
-            for i in regions.indices where !revealed.contains(i) && inkArea.intersects(regions[i]) {
+            for i in regions.indices where inkArea.intersects(regions[i]) {
                 area=area.union(inkArea.intersection(regions[i]))
             }
         }
@@ -1178,6 +1206,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                 writing=onlyWriting ? drawing:PKDrawing(strokes:plain)
             }
         }
+        if markerClip != nil {refreshOverlayInk()}
         if writing.strokes.isEmpty {releaseSnapshot()}
         let ink = !strokes.isEmpty
         if hasInk != ink { hasInk = ink }
@@ -1303,7 +1332,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         canvas.drawing = value
         previous.removeAll(); next.removeAll()
         inStroke = false
-        lastPoint = nil
+        endPreview()
         index = newIndex
         count = book.pages.count
         isPDF = page != nil
@@ -1431,8 +1460,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         finishIntegral()
         if takeDrawing() { scheduleSave() }
         inStroke = false
-        lastPoint = nil
-        if !recordedStroke {settleFractionTouch()}
+        endPreview()
         // Final force samples can arrive after this callback.
         onChange?()
     }
@@ -1540,7 +1568,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             let strokes=drawing.strokes
             onMove?(motion.indices.map{strokes[$0]},motion.offset)
         }
-        if !freezeDisplay || drawing.strokes.isEmpty { show(nil, raw: raw) }
+        if drawing.strokes.isEmpty { show(nil, raw: raw) }
         states()
         scheduleSave()
         onChange?()
@@ -1725,37 +1753,165 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         let ink=offset==snapped ? value:PKDrawing(strokes:strokes)
         return (ink,nextBands,Move(indices:move.indices,offset:snapped))
     }
-    func settleFractionTouch() {
-        guard writingFraction != nil else {return}
-        writingFraction=nil
-        updateMasks()
+    // Old strokes stay in PencilKit's undo history. The mask only hides
+    // their source pixels. Repaint any new, unbound ink inside those holes.
+    private func refreshOverlayInk() {
+        var strokes=[PKStroke]()
+        if markerClip != nil,let printedPaths,!printedPaths.isEmpty {
+            for s in writing.strokes where !printedPaths.contains(InkSource(s)) {
+                let area=s.renderBounds.insetBy(dx:-1,dy:-1)
+                if regions.contains(where:{area.intersects($0)}) {strokes.append(s)}
+            }
+        }
+        let changed = !strokes.elementsEqual(overlayInk.strokes,by:Self.sameInk)
+        if changed {overlayInk=PKDrawing(strokes:strokes)}
+        decoration(overlayInk,scroll.foreground,scroll.foregroundImage,dirty:changed)
     }
-    private func touchFraction(at point:CGPoint) {
-        guard !raw,!eraser,!lasso,!marker,!sketching,writingFraction==nil,
-              let area=fractionAreas.first(where:{$0.contains(point)}) else {return}
-        writingFraction=area
-        updateMasks()
+    // During a Pencil gesture the final pressure samples may not yet be in
+    // canvas.drawing. Only bridge the clipped segment, in paper coordinates.
+    // Never hide or reopen a printed expression on pen-down.
+    private func endPreview() {
+        preview?.removeFromSuperlayer()
+        preview=nil
+        trace=nil
+        lastPoint=nil
+    }
+    private func previewPoint(_ p:CGPoint) {
+        guard let clip=markerClip,!raw,!eraser,!lasso,!marker else {return}
+        let previous=lastPoint ?? p
+        lastPoint=p
+        if trace==nil {
+            let hit=CGRect(x:min(p.x,previous.x),y:min(p.y,previous.y),
+                           width:abs(p.x-previous.x),height:abs(p.y-previous.y))
+                .insetBy(dx:-width(.pen),dy:-width(.pen))
+            guard regions.contains(where:{$0.intersects(hit)}) else {return}
+            let line=CAShapeLayer()
+            line.frame=rect
+            line.mask=layerMask(clip)
+            line.lineCap = .round
+            line.lineJoin = .round
+            line.lineWidth=width(.pen)
+            line.strokeColor=writingTone.color.cgColor
+            line.fillColor=nil
+            scroll.surface.layer.addSublayer(line)
+            preview=line
+            trace=CGMutablePath()
+            trace?.move(to:previous)
+        }
+        trace?.addLine(to:p)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        preview?.path=trace
+        CATransaction.commit()
     }
     @objc private func track(_ gesture: UIGestureRecognizer) {
-        if !fractionAreas.isEmpty && gesture.state == .began {
-            touchFraction(at:gesture.location(in:canvas))
+        switch gesture.state {
+        case .began,.changed: previewPoint(gesture.location(in:canvas))
+        case .cancelled,.failed,.ended: endPreview()
+        default:break
         }
-        if gesture.state == .cancelled {settleFractionTouch()}
-        guard !freezeDisplay, !raw, !regions.isEmpty, gesture.state == .began || gesture.state == .changed else {
-            lastPoint = nil
-            return
+    }
+
+    /// If the writer finishes an integral and its limits before the first
+    /// pause, the printed base does not exist yet. A hook and a limit may
+    /// share pixels. Split only distinct PencilKit paths in a designated ∫
+    /// cell. Use the normal reader for anything ambiguous or crossing a rim.
+    func separateIntegralPaths(_ grid:inout CellGrid,page:Gray,owners:Set<InkSource>,
+                               fixed:Set<CellMark>) throws -> [CellMark:Set<InkSource>] {
+        let starts=Set(bands.lazy.filter{$0.kind == .integralSign || $0.kind == .integral}
+            .map(\.start).filter{!fixed.contains(CellMark(at:$0,slot:.base))})
+        guard !starts.isEmpty else {return [:]}
+        var candidates=[CellAddress:[PKStroke]]()
+        let step=grid.step
+        for stroke in handwriting.strokes {
+            let b=stroke.renderBounds
+            guard b.midX>=0,b.midY>=0,b.midX<size.width,b.midY<size.height else {continue}
+            let at=CellAddress(row:Int(b.midY/step),col:Int(b.midX/step))
+            if starts.contains(at), !owners.contains(InkSource(stroke)) {
+                candidates[at,default:[]].append(stroke)
+            }
         }
-        let p = gesture.location(in: canvas)
-        let last = lastPoint ?? p
-        lastPoint = p
-        let hit = CGRect(x: min(p.x, last.x), y: min(p.y, last.y),
-                         width: abs(p.x - last.x), height: abs(p.y - last.y)).insetBy(dx: -5, dy: -5)
-        var changed = false
-        for i in regions.indices where !revealed.contains(i) && regions[i].intersects(hit) {
-            revealed.insert(i)
-            changed = true
+        let scale=2304/max(size.width,size.height)
+        var assignment=[CellMark:Set<InkSource>]()
+        for (at,paths) in candidates where paths.count>=2 && paths.count<=24 {
+            let cell=CGRect(x:CGFloat(at.col)*step,y:CGFloat(at.row)*step,width:step,height:step)
+            var classified=[CellSlot:[PKStroke]]()
+            for path in paths {
+                let b=path.renderBounds
+                guard cell.contains(b) else {break}
+                let slot:CellSlot
+                if b.minY<cell.midY && b.maxY>cell.midY && b.height>=step*0.50 &&
+                   b.midX<cell.minX+step*0.62 {slot = .base}
+                else if b.midX>=cell.minX+step*0.46 && b.minX>=cell.minX+step*0.24 &&
+                          (b.maxY<cell.midY || b.minY>cell.midY) {
+                    slot=b.midY<cell.midY ? .upper:.lower
+                } else {break}
+                if fixed.contains(CellMark(at:at,slot:slot)) {break}
+                classified[slot,default:[]].append(path)
+            }
+            guard classified[.base]?.count==1,classified.count>=2,
+                  classified.values.reduce(0,{$0+$1.count})==paths.count,
+                  Set(paths.map(InkSource.init)).count==paths.count else {continue}
+            if let sign=classified[.base]?.first,sign.renderBounds.maxX<cell.minX+step*0.60,
+               paths.filter({InkSource($0) != InkSource(sign)}).allSatisfy({$0.renderBounds.minX>cell.minX+step*0.65}) {
+                continue
+            }
+            let tile=grid.box(at,in:page)
+            guard tile.area>0 else {continue}
+            let area=tile.rect.applying(.init(scaleX:1/scale,y:1/scale))
+            var samples=[CellGrid.Sample]()
+            for slot in [CellSlot.base,.upper,.lower] {
+                guard let group=classified[slot] else {continue}
+                let image=inkImage(scale:scale,drawing:blackDrawing(group),area:area)
+                guard let cg=image.cgImage else {continue}
+                let pixels=try Gray(blackInk:cg)
+                guard let v=pixels.inkBox(below:185),
+                      max(v.width,v.height)>=max(3,tile.width/(slot.isScript ? 16:12)) else {continue}
+                let box=Box(tile.l+v.l,tile.t+v.t,tile.l+v.r,tile.t+v.b).shared(tile)
+                guard box.area>0 else {continue}
+                samples.append(.init(slot:slot,box:box,isolated:pixels.crop(v,margin:max(3,v.height/9))))
+            }
+            guard samples.count==classified.count else {continue}
+            grid.integralSamples[at]=samples
+            for (slot,strokes) in classified {
+                assignment[CellMark(at:at,slot:slot)]=Set(strokes.map(InkSource.init))
+            }
         }
-        if changed { updateMasks() }
+        return assignment
+    }
+
+    /// After lock reconciliation, a rectangular OCR cutout may include a
+    /// newly written limit or neighbouring letter. Restore just the strokes
+    /// without an owner, in the same pixel grid as the original snapshot.
+    func restoreOverlap(in fresh:inout Gray,owners:Set<InkSource>,originals:[CGRect]) throws {
+        guard !owners.isEmpty,!originals.isEmpty else {return}
+        let normalize=CGAffineTransform(scaleX:1/size.width,y:1/size.height)
+        var additions=[PKStroke]()
+        for stroke in handwriting.strokes where !owners.contains(InkSource(stroke)) {
+            let area=stroke.renderBounds.insetBy(dx:-1.5,dy:-1.5).applying(normalize)
+            if originals.contains(where:{$0.intersects(area)}) {additions.append(stroke)}
+        }
+        guard !additions.isEmpty else {return}
+        let contrast=blackDrawing(additions)
+        let scale=2304/max(size.width,size.height)
+        let box=contrast.bounds.insetBy(dx:-2,dy:-2).intersection(rect)
+            .applying(.init(scaleX:scale,y:scale)).integral
+        guard !box.isEmpty else {return}
+        let x=max(0,Int(box.minX)), y=max(0,Int(box.minY))
+        let area=box.applying(.init(scaleX:1/scale,y:1/scale))
+        guard let cg=inkImage(scale:scale,drawing:contrast,area:area).cgImage else {
+            throw InkError.problem("新笔画已保留，请再试一次排版。")
+        }
+        let patch=try Gray(blackInk:cg)
+        let w=min(patch.width,fresh.width-x),h=min(patch.height,fresh.height-y)
+        guard w>0,h>0 else {return}
+        for row in 0..<h {
+            let start=(row+y)*fresh.width+x
+            for column in 0..<w {
+                let v=patch.pixels[row*patch.width+column]
+                if v<fresh.pixels[start+column] {fresh.pixels[start+column]=v}
+            }
+        }
     }
 
     private func inkImage(scale: CGFloat,drawing:PKDrawing?=nil,area:CGRect?=nil) -> UIImage {
@@ -1952,7 +2108,8 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
     func show(_ result: RenderResult?, raw: Bool) {
         self.raw = raw
-        writingFraction=nil
+        endPreview()
+        printedPaths=result?.printedPaths
         fractionAreas.removeAll(keepingCapacity:true)
         if let result, !result.items.isEmpty,
            let provider = CGDataProvider(data: result.pdf as CFData),
@@ -1972,7 +2129,6 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             }
             if changed {
                 overlayBytes = result.pdf
-                revealed.removeAll()
                 invalidateType=false
             }
             refreshTiles()
@@ -1986,7 +2142,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                 guard !occupied.isNull else {continue}
                 // Include unused columns of this fraction, but never another
                 // row pair or an independently written, unrecognized term.
-                // A touch in a spare column reveals the same input template.
+                // A pen touch never toggles the visibility of a template.
                 var area=occupied
                 if let mark=group.leader.cell,let band=bands.first(where:{$0.contains(mark.at)}),
                    band.kind == .fraction || band.rows>1 {
@@ -2042,7 +2198,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             overlay = nil; personalOverlay=false; overlayBytes = nil; scroll.printImage.image = nil
             clearTiles()
             printedAreas.removeAll()
-            regions.removeAll(); revealed.removeAll()
+            regions.removeAll()
         }
         updateMasks()
     }
@@ -2057,24 +2213,18 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         // inserted formula. The overlay never enters the original drawing.
         if visible,!fractionAreas.isEmpty {
             let holes=CGMutablePath()
-            for area in fractionAreas where area != writingFraction {
+            for area in fractionAreas {
                 for piece in area.rects {holes.addRect(piece.insetBy(dx:-0.56,dy:-0.56))}
             }
             scroll.guides.layer.mask=holes.isEmpty ? nil:layerMask(CGPath(rect:rect,transform:nil).subtracting(holes))
         } else {scroll.guides.layer.mask=nil}
-        penPath = nil; printPath = nil; markerClip = nil
+        penPath = nil; markerClip = nil
         if visible {
             let all = CGPath(rect: rect, transform: nil)
-            let hidden = CGMutablePath(), removed = CGMutablePath()
-            if let writingFraction {for piece in writingFraction.rects {removed.addRect(piece)}}
-            for i in regions.indices {
-                if let writingFraction,writingFraction.contains(CGPoint(x:regions[i].midX,y:regions[i].midY)) {continue}
-                if revealed.contains(i) { removed.addRect(regions[i].insetBy(dx: -1.3, dy: -1.3)) }
-                else { hidden.addRect(regions[i]) }
-            }
+            let hidden = CGMutablePath()
+            for region in regions {hidden.addRect(region)}
             // Winding subtraction keeps overlapping holes hidden along tightly spaced lines.
             if !hidden.isEmpty { penPath = all.subtracting(hidden); markerClip = hidden }
-            if !removed.isEmpty { printPath = all.subtracting(removed) }
         }
         // Inside a hidden source rectangle, re-paint just the translucent
         // marker behind the typeset glyph. All other pixels remain native.
@@ -2083,7 +2233,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         // handwriting mask. Restore those pixels above the printed symbols.
         decoration(sketches,scroll.sketch,scroll.sketchImage)
         canvas.layer.mask = penPath.map(layerMask)
-        scroll.typeset.layer.mask = printPath.map(layerMask)
+        refreshOverlayInk()
     }
     private func layerMask(_ path: CGPath) -> CAShapeLayer {
         let mask = CAShapeLayer()
@@ -2219,7 +2369,6 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             }
             if let overlay, !scroll.typeset.isHidden {
                 c.saveGState()
-                if let printPath { c.addPath(printPath); c.clip() }
                 if PDFSheet.canEmbed(overlay,personal:personalOverlay) {
                     draw(overlay, box: .mediaBox, in: c)
                 } else {
@@ -2234,6 +2383,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                 c.saveGState()
                 c.addPath(markerClip); c.clip()
                 inkImage(scale:2.5,drawing:sketches).draw(in:rect)
+                c.restoreGState()
+            }
+            if let markerClip,!overlayInk.strokes.isEmpty {
+                c.saveGState()
+                c.addPath(markerClip); c.clip()
+                inkImage(scale:2.5,drawing:overlayInk).draw(in:rect)
                 c.restoreGState()
             }
             if hasInk {

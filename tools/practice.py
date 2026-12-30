@@ -20,8 +20,8 @@ for name, file in [('zh','MaShanZheng-Regular'),('title','ZhiMangXing-Regular'),
     fonts.registerFont(TTFont(name,source))
 W,H=1194,834
 page=Canvas(str(out/'practice.pdf'),pagesize=(W,H),initialFontName='label',invariant=True)
-page.setTitle('物理板书 · 一页试写')
-page.setAuthor('物理板书')
+page.setTitle('书圣模拟器 · 一页试写')
+page.setAuthor('书圣模拟器')
 pine='#14564C'
 ink='#153237'
 soft='#385F60'
@@ -60,7 +60,7 @@ def atom(x,y,a,z,symbol):
 
 # Top left coordinates refer directly to the application's 52-point pitch.
 rect(0,0,W,116,pine)
-txt(55,73,'物理板书',46,'title','#FFFFFF')
+txt(55,73,'书圣模拟器',38,'title','#FFFFFF')
 line(264,35,264,81,1,'#6A9C8F')
 txt(292,56,'一页试写',27,'zh','#FFFFFF')
 txt(293,84,'PENCIL   /   LOCAL GUIDES',13,'number','#C7E6DC')

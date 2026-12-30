@@ -47,7 +47,7 @@ def create():
     file=OUT/'英文选字.pdf'
     w,h=1110,1430
     c=canvas.Canvas(str(file), pagesize=(w,h), initialFontName='ui', pageCompression=1)
-    c.setTitle('物理板书 · 十二款英文字体')
+    c.setTitle('书圣模拟器 · 十二款英文字体')
     c.setAuthor('Physics Ink')
     c.setSubject('Classical italics, book faces and handwriting. Actual app exports.')
     dark='#123637'
@@ -102,7 +102,7 @@ def create():
                     for j in [-1,1]:
                         line(left,mid+j*unit/2,left+5*unit,mid+j*unit/2,'#C7DAD3',0.9)
         line(40,h-65,w-40,h-65,teal,1.5)
-        text(40,h-27,'物理板书','cn',26,teal)
+        text(40,h-27,'书圣模拟器','cn',26,teal)
         text(w-40,h-30,'ACTUAL APP EXPORTS     /     OFFLINE','mono',14,quiet,True)
         c.showPage()
     c.save()

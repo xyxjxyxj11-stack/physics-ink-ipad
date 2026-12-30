@@ -547,7 +547,7 @@ private extension Gray {
         print("Uncovered equation pixels",leaked)
         expect(leaked==0,"no second copy of the input through the mask")
         expect(paper.probeFractionEdit(at:CGPoint(x:80,y:156),neighbour:CGPoint(x:399,y:84)),
-               "editing a variable reveals its own template only")
+               "writing on a variable keeps the entire equation typeset")
         var hits=0
         for v in all {
             let box=session.visualFrame(v)
@@ -627,9 +627,9 @@ private extension Gray {
         func formulas()->[String] {FractionStack.groups(session.page,bands:paper.bands).map(\.latex)}
         expect(formulas().first==unindexed && original.count==12,"no invented subscript or catalogue completion")
         expect(paper.probeFractionEdit(at:CGPoint(x:94,y:248),neighbour:CGPoint(x:294,y:90)),
-               "touch reveals only the active fraction's original strokes and guide")
+               "writing over a fraction keeps its original strokes and guide hidden")
         expect(paper.probeFractionEdit(at:CGPoint(x:338,y:182),neighbour:CGPoint(x:94,y:248)),
-               "spare columns stay clean and touching one reopens just its fraction")
+               "a pen stroke in a spare column never reopens an earlier fraction")
         try await write(PKDrawing(strokes:withoutZero.strokes+[zero]))
         report("fractions with subscript")
         expect(unchanged(original) && formulas()==FractionPencil.latex,"later L subscript preserves all twelve earlier locks")
@@ -1156,6 +1156,29 @@ private extension Gray {
         let cells=sentence.enumerated().map{item(String($1),42+80*$0,75,col:$0,y:216,h:75)}
         let scientific=[item("Initial velocity",40,470,y:375,h:75),item("v_{0}^{2}",663,132,math:true,y:375,h:75)]
         let hand=InkPage(rows:[hanRow,cells,scientific])
+        var coverage=[(han:Int,latin:Int)](),mathPixels:[UInt8]?
+        for weight in PrintWeight.allCases {
+            renderer.weight=weight
+            let out=try await renderer.render(hand,size:size)
+            paper.invalidatePrintCache()
+            paper.show(out,raw:false)
+            let bytes=try paper.exportPDF()
+            guard let printCheck=PDFSheet.proof(try page(bytes),width:1194,height:834) else {
+                throw InkError.problem("No weight export")
+            }
+            func coverageOf(_ region:Box)->Int {
+                printCheck.crop(region).pixels.reduce(0){$0+255-Int($1)}
+            }
+            let math=printCheck.crop(Box(640,350,870,480)).pixels
+            if mathPixels==nil {mathPixels=math}
+            expect(out.failed.isEmpty && out.items==hand.parts && mathPixels==math,
+                   weight.rawValue+" text weight preserves all slots and the exact math raster")
+            coverage.append((coverageOf(Box(25,60,990,305)),coverageOf(Box(15,353,545,480))))
+            print("Text coverage",weight.rawValue,coverage.last!)
+        }
+        expect(zip(coverage,coverage.dropFirst()).allSatisfy{$1.han>$0.han && $1.latin>$0.latin},
+               "both Chinese and English get visibly thicker in the real PDF at each step")
+        renderer.weight = .regular
         var previewDigests=Set<Data>()
         let previewStart=ProcessInfo.processInfo.systemUptime
         for face in HanFace.all {
@@ -1266,6 +1289,16 @@ private extension Gray {
         let locked=session.page.parts
         let initial=try proof()
         expect(locked.count==1 && locked[0].kind == .text && locked[0].value=="H","handwritten H recognized as English")
+        session.chooseWeight(.bold)
+        try await settled()
+        let heavy=try proof(),otherSession=BoardSession()
+        expect(unchanged(locked) && initial.pixels != heavy.pixels && otherSession.printWeight == .bold &&
+               otherSession.renderer.weight == .bold && paper.canvas.drawing==original,
+               "typeset weight changes existing letters, persists, and preserves locks and source ink")
+        session.chooseWeight(.regular)
+        try await settled()
+        let regular=try proof()
+        expect(regular.pixels==initial.pixels,"regular weight restores the original page exactly")
         session.chooseEnglish(NoteFace.all[10])
         try await settled()
         let script=try proof()
@@ -1279,12 +1312,143 @@ private extension Gray {
         expect(unchanged(locked) && session.englishFace==NoteFace.all[2] && initial.pixels==back.pixels,
                "latest choice wins, switching back restores the exact original PDF raster")
     }
+    func sizesAndLimits() async throws {
+        for kind in InkWidth.allCases {
+            session.select(kind == .pen ? .writing:kind == .marker ? .marker:.eraser)
+            let widths=kind.widths
+            expect(Set(widths).count==5 && widths.sorted()==widths,kind.title+" has five distinct widths")
+            for width in widths {
+                paper.chooseWidth(width,for:kind)
+                if kind == .eraser {
+                    let tool=paper.canvas.tool as? PKEraserTool
+                    expect(tool?.eraserType == .fixedWidthBitmap && abs((tool?.width ?? 0)-width)<1e-8,
+                           "native fixed width eraser \(width)")
+                } else {
+                    let tool=paper.canvas.tool as? PKInkingTool
+                    expect(tool?.inkType == (kind == .pen ? .pen:.marker) && abs((tool?.width ?? 0)-width)<1e-8,
+                           "native \(kind.rawValue) \(width)")
+                }
+            }
+        }
+        paper.chooseWidth(24,for:.eraser)
+        paper.chooseWidth(13,for:.marker)
+        paper.chooseWidth(3.2,for:.pen)
+        let fresh=BoardSession()
+        expect(fresh.paper.width(.pen)==3.2 && fresh.paper.width(.marker)==13 && fresh.paper.width(.eraser)==24,
+               "three independent last-used sizes survive reopen")
+        session.select(.writing)
+        session.cellMode = .english
+        let address=CellAddress(row:1,col:1)
+        let source=ink.groups
+        func moved(_ g:Int,_ x:CGFloat,_ color:UIColor = .black)->PKStroke {
+            var value=source[g].strokes[0]
+            value.transform=CGAffineTransform(translationX:x,y:0)
+            value.ink=PKInk(.pen,color:color)
+            return value
+        }
+        for turn in 0...2 {
+            if turn>0 {paper.addPage();try await settled()}
+            let single=turn==1
+            try paper.insertBand(FormulaBand(start:address,kind:single ? .integralSign:.integral))
+            paper.configureGrid(visible:turn != 1)
+            let sign=moved(0,turn==2 ? 9:4)
+            let lower=moved(1,turn==2 ? -11:0,.blue)
+            let upper=moved(2,turn==2 ? -12:0,.red)
+            let first=turn==0 ? lower:upper
+            let second=turn==0 ? upper:lower
+            try await write(PKDrawing(strokes:[sign]))
+            let base=session.page.parts
+            report("sign alone \(turn)")
+            expect(base.count==1 && base.first?.latex == #"\int"# && base.first?.cell?.slot == .base,
+                   "sign-only layout after pen lift \(turn)")
+            let anchor=CGPoint(x:sign.renderBounds.midX,y:sign.renderBounds.midY)
+            expect(paper.probePenOverlay(at:anchor),"pen on a source stays visible over the stable printed sign")
+            let corner=CGPoint(x:(52+34)/paper.size.width,y:(52+12)/paper.size.height)
+            paper.onFingerTap?(corner)
+            expect(session.quickEdit==nil,"empty limit never selects the sign for correction")
+            paper.zoom(by:2)
+            paper.canvasViewDidBeginUsingTool(paper.canvas)
+            paper.canvas.drawing=PKDrawing(strokes:[sign,first])
+            paper.canvasViewDrawingDidChange(paper.canvas)
+            if turn==2 {
+                expect(paper.probeOverlayStrokes==1,"only the newly overlapping limit is redrawn inside the pen mask")
+            }
+            paper.canvasViewDidEndUsingTool(paper.canvas)
+            try await settled()
+            let pair=session.page.parts
+            report("sign and first bound \(turn)")
+            expect(unchanged(base) && pair.count==2 &&
+                   pair.contains(where:{$0.value==(turn==0 ? "0":"1") && $0.cell?.slot==(turn==0 ? .lower:.upper)}),
+                   "one late \(turn==0 ? "lower":"upper") bound preserves the sign \(turn)")
+            try await write(PKDrawing(strokes:[sign,first,second]))
+            let complete=session.page.parts
+            report("both bounds \(turn)")
+            expect(unchanged(pair) && complete.count==3 && complete.contains{$0.value=="0" && $0.cell?.slot == .lower} &&
+                   complete.contains{$0.value=="1" && $0.cell?.slot == .upper},"three independent slots \(turn)")
+            let bindings=LockedInk.load(pageID:paper.pageID).current
+            expect(bindings.count==3 && bindings.allSatisfy{$0.paths.count==1} &&
+                   Set(bindings.flatMap(\.paths)).count==3,"no shared ownership between the sign and its bounds")
+            expect(complete.contains{$0.inkColor=="#FF0000" && $0.cell?.slot == .upper} &&
+                   complete.contains{$0.inkColor=="#0000FF" && $0.cell?.slot == .lower},
+                   "new limits keep their own colors")
+            let printLayer=try proof()
+            expect(paper.probeOverlayStrokes==0 && complete.allSatisfy{printLayer.ink(in:session.visualFrame($0))>5},
+                   "no duplicated input strokes and all three printed slots are visible")
+            session.select(.eraser)
+            try await write(PKDrawing(strokes:[sign,lower]))
+            expect(session.page.parts.count==2 && unchanged(complete.filter{$0.cell?.slot != .upper}),
+                   "erasing just the upper bound keeps the lower and sign")
+            paper.undo();try await settled()
+            session.select(.writing)
+            expect(unchanged(complete),"undo restores the original three identities")
+            if !single {
+                let full=[sign,first,second]+source[3...6].flatMap(\.strokes)
+                try await write(PKDrawing(strokes:full))
+                report("equation \(turn)")
+                expect(unchanged(complete) && text(1)=="$"+expected[1]!+"$",
+                       "continuing with x squared and dx preserves all existing slots")
+            }
+            paper.save()
+            let final=session.page.parts
+            let again=BoardSession()
+            again.connect()
+            try await settled(again)
+            expect(unchanged(final,in:again.page.parts),"restored limits retain exact value, position and identity")
+        }
+        // Finishing all three strokes before the first debounce must give
+        // the same slots as three separate waits, including overlaps.
+        for local in [false,true] {
+            paper.addPage();try await settled()
+            if local {paper.configureGrid(enabled:false)}
+            try paper.insertBand(FormulaBand(start:address,kind:.integralSign))
+            let sign=moved(0,9),lower=moved(1,-11,.blue),upper=moved(2,-12,.red)
+            try await write(PKDrawing(strokes:[sign,upper,lower]))
+            report("one rapid sequence, local \(local)")
+            let final=session.page.parts
+            expect(text(1)==#"$\int_{0}^{1}$"# && final.count==3,"rapid sign and overlapping limits, local \(local)")
+            expect(final.contains{$0.inkColor=="#FF0000" && $0.cell?.slot == .upper} &&
+                   final.contains{$0.inkColor=="#0000FF" && $0.cell?.slot == .lower},
+                   "rapid limit colors and owners")
+            try await write(PKDrawing(strokes:[upper,lower]))
+            expect(unchanged(final.filter{$0.cell?.slot.isScript==true}) && session.page.parts.count==2 &&
+                   session.page.parts.allSatisfy{$0.cell?.slot.isScript==true},
+                   "both overlapping limits survive deletion of their sign")
+            paper.undo();try await settled()
+            expect(unchanged(final),"undo restores sign with both limits")
+        }
+    }
     func run()async throws {
         session.delay=0.45
         session.cellMode=flags.contains("--physics") ? .physics:.auto
         session.connect()
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
+        if flags.contains("--bounds") {
+            try await sizesAndLimits()
+            print("Bounds and tool checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+            return
+        }
         if flags.contains("--practice") {
             try await PracticeSheet.test(in:root,session:session)
             return

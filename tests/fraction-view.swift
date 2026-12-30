@@ -8,12 +8,12 @@ extension Paper {
         }
         guard !visible(scroll.guides,point),!visible(scroll.guides,neighbour),
               visible(scroll.typeset,point),visible(scroll.typeset,neighbour) else {return false}
-        touchFraction(at:point)
-        let success=visible(scroll.guides,point) && !visible(scroll.guides,neighbour) &&
-            !visible(scroll.typeset,point) && visible(scroll.typeset,neighbour) &&
-            visible(canvas,point)
-        settleFractionTouch()
-        return success && !visible(scroll.guides,point) && visible(scroll.typeset,point)
+        previewPoint(point)
+        previewPoint(CGPoint(x:point.x+4,y:point.y+1))
+        let stable = !visible(scroll.guides,point) && !visible(scroll.guides,neighbour)
+            && visible(scroll.typeset,point) && visible(scroll.typeset,neighbour)
+        endPreview()
+        return stable && !visible(scroll.guides,point) && visible(scroll.typeset,point)
     }
     // The page contains only recognized test operands below the PDF title.
     // A low-opacity remnant can escape an OCR crop even if all dark pixels fit.
@@ -32,4 +32,16 @@ extension Paper {
     var probeOriginalFractions:Bool {
         raw && scroll.typeset.isHidden && scroll.guides.layer.mask==nil && canvas.layer.mask==nil
     }
+}
+
+extension Paper {
+    func probePenOverlay(at p:CGPoint)->Bool {
+        previewPoint(p)
+        previewPoint(CGPoint(x:p.x+1,y:p.y+2))
+        let ok=preview?.path != nil && preview?.mask != nil && !scroll.typeset.isHidden &&
+               scroll.typeset.layer.mask==nil && canvas.layer.mask != nil
+        endPreview()
+        return ok && preview==nil && trace==nil
+    }
+    var probeOverlayStrokes:Int {overlayInk.strokes.count}
 }

@@ -333,7 +333,7 @@ struct GridReader {
                 else if let role {contextual = role == .math && mode == .greek ? .greek:.physics}
                 else {contextual = mode == .auto && relations.contains(tile.at.row) && !han.contains(tile.at) ? .physics:mode}
                 var samples=grid.samples(tile,on:page,mode:contextual)
-                let hint=hints[tile.at]
+                let hint=tile.fixed.isEmpty ? hints[tile.at]:nil
                 if hint != nil {samples=[CellGrid.Sample(slot:.whole,box:tile.ink)]}
                 var initial:Reading?
                 if contextual == .auto && tile.fixed.isEmpty && hint==nil {
@@ -348,7 +348,7 @@ struct GridReader {
                 for sample in samples {
                     try Task.checkCancellation()
                     var b=sample.box
-                    var crop=page.crop(b,margin:max(3,b.height/9))
+                    var crop=sample.isolated ?? page.crop(b,margin:max(3,b.height/9))
                     let script=sample.slot.isScript
                     let replacingBase=sample.slot == .base && tile.fixed.contains(where:{$0.isScript})
                     let symbolMode=sample.slot == .base && (contextual == .auto || (replacingBase && contextual != .greek))

@@ -3,13 +3,13 @@ import PackageDescription
 import AppleProductTypes
 
 let package = Package(
-    name:"物理板书",
+    name:"书圣模拟器",
     platforms:[.iOS("18.0")],
     products:[
         .iOSApplication(
-            name:"物理板书",targets:["InkPad"],
+            name:"书圣模拟器",targets:["InkPad"],
             bundleIdentifier:"com.lzy.PhysicsInk.Playground",
-            displayVersion:"1.0",bundleVersion:"12",
+            displayVersion:"1.0",bundleVersion:"13",
             appIcon:.asset("AppIcon"),accentColor:.presetColor(.teal),
             supportedDeviceFamilies:[.pad],
             supportedInterfaceOrientations:[.portrait,.landscapeLeft,.landscapeRight,

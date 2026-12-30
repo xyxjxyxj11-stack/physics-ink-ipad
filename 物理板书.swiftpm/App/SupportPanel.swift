@@ -71,7 +71,7 @@ struct SupportPanel:View {
                         Text("v₀").font(.custom(Assets.latinPostScript,size:36)).foregroundStyle(.white)
                             .frame(width:64,height:64).background(Color.pine,in:RoundedRectangle(cornerRadius:16))
                         VStack(alignment:.leading,spacing:4){
-                            Text("物理板书").font(.headline)
+                            Text("书圣模拟器").font(.headline)
                             Text("版本 "+updates.release.display+(updates.release.personal ? " · 个人签名版":""))
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
@@ -92,7 +92,7 @@ struct SupportPanel:View {
                         if let warning=updates.warning {Text(warning).foregroundStyle(.red).font(.footnote)}
                     } header:{Text("应用更新")}
                     footer:{
-                        Text("打开 Mac 上的「物理板书更新器」，连接并解锁 iPad，回到主屏幕。更新器仅在应用退到后台后安装已发布的新版本。单次请求 24 小时内有效。写字时无需 Mac 或网络。")
+                        Text("打开 Mac 上的「书圣模拟器更新器」，连接并解锁 iPad，回到主屏幕。更新器仅在应用退到后台后安装已发布的新版本。单次请求 24 小时内有效。写字时无需 Mac 或网络。")
                     }
                 } else {
                     Section("应用更新"){
@@ -101,7 +101,7 @@ struct SupportPanel:View {
                     }
                 }
                 Section("使用帮助"){
-                    NavigationLink("怎么写角标和希腊字母"){WritingGuide()}
+                    NavigationLink("字体、笔画粗细和公式写法"){WritingGuide()}
                     NavigationLink("本机数据与隐私"){PrivacyDetails()}
                     NavigationLink("离线资源与许可"){LicensesView()}
                 }
@@ -174,10 +174,14 @@ private struct FeedbackView:View {
 private struct WritingGuide:View {
     var body:some View {
         List {
+            Section("字体与粗细"){
+                Text("点画布底部的「中文字体」或「英文字体」，看样字并点选。窄屏下点「字体」即可切换语言。右上角「更多」也有两个入口。")
+                Text("再点一下已选中的笔、记号笔或橡皮，选择需要的粗细或大小。书写用笔还可以调中英文排版字重。")
+            }
             Section("方格笔记"){
                 Text("一格一个字，从左到右或从上到下书写。斜排或穿过格线的部分会保留手写。格线只在书写时辅助定位。")
                 Text("主符号稍靠左。把 2 写在右上，把 0 写在右下，就能排出 v₀²。已经排好的格子也能补角标。")
-                Text("点九宫格可展开中文、英文、公式和 ∫。开 ∫ 后，点空格放一个积分号，右上写上限、右下写下限。需要微分或化学式时点「模板」。")
+                Text("点九宫格可展开中文、英文、公式和 ∫。开 ∫ 后，点空格放一个积分号，右上写上限、右下写下限。等积分号排好再补上下限也可以。需要微分或化学式时点「模板」。")
                 Text("写 ν、ρ、ω 时可在「方格」里勾选「优先识别希腊字母」。写完后关闭。手指点排好的字可核对或替换。")
             }
             Section("写公式和英文"){
@@ -186,7 +190,7 @@ private struct WritingGuide:View {
                 Text("写整式时，在分式紧邻的左边两格写 E 和 =，让等号对着中间横线。写齐后整条式子一起排版，点字母或角标可单独校对。只写分式也可以。")
                 Text("求和上写上限、下写下限。导数上写函数、下写自变量。")
                 Text("写核素时左上写质量数，左下写原子序数。反应条件写在箭头的上半格。")
-                Text("想连起来写英文，在「书写与字体 → 英文」选「自然词距」。空一格分词，空两格分栏。用手指点字母校对，套索或橡皮会在需要时显示原笔迹。")
+                Text("想连起来写英文，在「英文字体」选「自然词距」。空一格分词，空两格分栏。用手指点字母校对，套索或橡皮会在需要时显示原笔迹。")
             }
             Section("上课时"){
                 Text("记号笔可以在字上标重点。去掉最后一笔时，对应符号才会消失。选择「原笔迹」可对照还没擦掉的笔画。")

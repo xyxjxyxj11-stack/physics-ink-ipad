@@ -272,6 +272,12 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
         model.select(.writing)
         try await options(NavigationStack{ChineseChoices(model:model)},"chinese",width:490,height:688)
         try await options(RecentTypefaces(model:model),"recent",width:350,height:593)
+        for tab in TypefaceTab.allCases {
+            try await options(TypefaceSheet(model:model,tab:tab),"font-"+tab.rawValue,width:500,height:690)
+        }
+        for kind in InkWidth.allCases {
+            try await options(WidthSettings(model:model,paper:paper,kind:kind),"width-"+kind.rawValue,width:300,height:kind == .pen ? 288:160)
+        }
         for kind in [FormulaBand.Kind.integral,.decay,.fraction,.summation,.condition] {
             try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),
                                             lengths:.constant([:])),kind.rawValue)

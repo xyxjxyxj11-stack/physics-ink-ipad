@@ -69,5 +69,5 @@ extension PDFExportPicker {
     res=subprocess.run([exe],env=env,timeout=180)
     if res.returncode:sys.exit(res.returncode)
     images=sorted(tmp.glob('*.png'))
-    if len(images)!=(12 if additions else 4 if pair else 2 if practice else 56):raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
+    if len(images)!=(12 if additions else 4 if pair else 2 if practice else 61):raise RuntimeError('Incomplete native scene captures: '+str(len(images)))
     for image in images:shutil.copyfile(image,out/image.name)

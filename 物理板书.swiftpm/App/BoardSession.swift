@@ -71,6 +71,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     @Published var status="直接书写，停笔后自动排版"
     @Published var fontLabel=""
     @Published private(set) var englishFace=NoteFace.standard
+    @Published private(set) var printWeight=PrintWeight.regular
     @Published var controlsExpanded=false
     @Published var browsingPDF=false
     @Published var documentTab=DocumentTab.thumbnails
@@ -292,6 +293,8 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         paper.pencilOnly=pencilOnly
         englishFace=NoteFace.named(defaults.string(forKey:"englishNoteFace"))
         renderer.english=englishFace
+        printWeight=PrintWeight(rawValue:defaults.string(forKey:"typesetWeight") ?? "") ?? .regular
+        renderer.weight=printWeight
         naturalEnglish=defaults.bool(forKey:"naturalEnglish")
         renderer.naturalEnglish=naturalEnglish
         if let saved=defaults.string(forKey:"hanNoteFace") {
@@ -315,8 +318,17 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             let selected=quickEdit?.id
             let size=self.paper.size
             let margin=CGSize(width:9/size.width,height:9/size.height)
-            let hits=self.page.parts.filter{
-                self.visualFrame($0).insetBy(dx:-margin.width,dy:-margin.height).contains(point)
+            let hits=self.page.parts.filter{item in
+                let frame=self.visualFrame(item)
+                guard frame.insetBy(dx:-margin.width,dy:-margin.height).contains(point) else {return false}
+                // Never let the enlarged tap area of a base claim the empty
+                // script boxes to its right. Direct taps on the glyph work.
+                if !frame.contains(point),let mark=item.cell,mark.slot == .base,
+                   item.role?.scripts ?? (item.kind == .formula) {
+                    let cell=self.paper.recognitionGrid.rect(mark.at)
+                    if cell.contains(point),point.x>cell.minX+cell.width*0.56 {return false}
+                }
+                return true
             }
             self.quickEdit=hits.min { first,second in
                 let a=self.visualFrame(first),b=self.visualFrame(second)
@@ -427,7 +439,6 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             do {try saveMetadata()} catch {storageNotice(error.localizedDescription)}
         }
         if !immediate,let lastWriting,lastWriting==paper.handwriting {
-            paper.settleFractionTouch()
             status=marker ? "已标记，原字不变":drawingOnly ? "纯手写，保留图形":"已保留原位排版"
             return
         }
@@ -448,8 +459,13 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                 try Task.checkCancellation()
                 checking=true;waiting=false;status="正在本机识别"
                 let source=try paper.snapshot()
-                let strokes=StrokeMap(drawing:paper.handwriting,size:paper.size)
-                let fresh=fixed.remaining(source,strokes:strokes)
+                var strokes=StrokeMap(drawing:paper.handwriting,size:paper.size)
+                var fresh=fixed.remaining(source,strokes:strokes)
+                let owners=fixed.ownedPaths
+                if !owners.isEmpty {
+                    try paper.restoreOverlap(in:&fresh,owners:owners,
+                                             originals:fixed.current.map{$0.fragment.originalFrame})
+                }
                 try saveMetadata()
                 let result:InkPage
                 if fresh.inkBox(below:195)==nil {result=InkPage(rows:[])}
@@ -457,6 +473,9 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                     var grid=paper.recognitionGrid
                     grid.mixedScripts=scriptsAtPenLift
                     let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
+                    if !paper.bands.isEmpty {
+                        strokes.isolated=try paper.separateIntegralPaths(&grid,page:fresh,owners:owners,fixed:occupied)
+                    }
                     if grid.hasQuotient {
                         for binding in fixed.current {
                             let f=binding.fragment
@@ -498,7 +517,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                     inputModes=inputModes.filter{ids.contains($0.key)}
                 }
                 for line in result.rows {for segment in line where segment.cell != nil {inputModes[segment.id]=selectedMode}}
-                try await present(strokes.colored(edits.apply(to:retained)),ticket:ticket,strokes:strokes)
+                try await present(strokes.colored(edits.apply(to:retained),retained:fixed.current),ticket:ticket,strokes:strokes)
                 if ticket==generation {runCheck()}
             } catch is CancellationError {
                 if ticket==generation {checking=false;waiting=false;status="笔迹已保留"}
@@ -516,11 +535,10 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         // Keep the displayed PDF and its mask in that case.
         if let printed,printed.failed.isEmpty,next.rows==page.rows,fontLabel==renderer.fontLabel,printedBands==paper.bands {
             page=next;lastWriting=paper.handwriting
-            paper.settleFractionTouch()
             checking=false;waiting=false;status="已保留原位排版"
             return
         }
-        let result:RenderResult?
+        var result:RenderResult?
         let input=paper.handwriting
         if let priorPrint,priorPrint.size==paper.size,priorPrint.bands==paper.bands,
            priorPrint.rows==next.rows {
@@ -537,12 +555,13 @@ enum DocumentTab: String, CaseIterable, Identifiable {
             priorPrint=(page.rows,printedBands,paper.size,printed)
         } else {priorPrint=nil}
         printedBands=paper.bands
-        printed=result;page=result.map{next.markingFailures($0)} ?? next
-        paper.show(result,raw:showingOriginal)
-        if let result {
-            fixed.accept(result.items,strokes:strokes ?? StrokeMap(drawing:paper.handwriting,size:paper.size))
+        if let items=result?.items {
+            fixed.accept(items,strokes:strokes ?? StrokeMap(drawing:paper.handwriting,size:paper.size))
+            result?.printedPaths=fixed.paintedPaths(items)
             do {try saveMetadata()} catch {errorMessage=error.localizedDescription}
         }
+        printed=result;page=result.map{next.markingFailures($0)} ?? next
+        paper.show(result,raw:showingOriginal)
         fontLabel=renderer.fontLabel
         checking=false;waiting=false
         let n=result?.items.count ?? 0
@@ -593,6 +612,13 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                 if ticket==generation {checking=false;status="请核对本页";errorMessage=error.localizedDescription}
             }
         }
+    }
+    func chooseWeight(_ weight:PrintWeight) {
+        guard weight != printWeight else {return}
+        printWeight=weight
+        renderer.weight=weight
+        UserDefaults.standard.set(weight.rawValue,forKey:"typesetWeight")
+        refreshLayout()
     }
     func chooseEnglish(_ choice:NoteFace) {
         guard choice != englishFace, NoteFace.all.contains(choice) else {return}

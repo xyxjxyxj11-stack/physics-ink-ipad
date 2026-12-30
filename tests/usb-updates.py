@@ -12,6 +12,11 @@ SAMPLE=dict(schema=1,build=3,automatic=True,active=False,request='',published=NO
 START=('FAKE-UNIT-TEST',SAMPLE)
 REQUEST='500F8F76-66E7-45D3-8AAC-E7A0383AFEDD'
 class UpdateTests(unittest.TestCase):
+    def test_name_follows_installed_build_during_migration(self):
+        for build,title in [(11,'物理板书'),(12,'物理板书'),(13,'书圣模拟器'),(14,'书圣模拟器')]:
+            with self.subTest(build=build),self.assertRaisesRegex(u.Stop,title+'正在使用'):
+                u.checked_notice(dict(SAMPLE,build=build,active=True),NOW)
+
     def test_paired_idle_not_display_state(self):
         target='A'*24
         def read(args,**kwargs):
@@ -29,7 +34,7 @@ class UpdateTests(unittest.TestCase):
             u.ready()
     def test_first_open_is_not_reinstall(self):
         target='B'*24
-        for build in [1,3,5,10]:
+        for build in [1,3,5,10,11,13]:
             calls=[sp.CompletedProcess([],0,target.encode()),sp.CompletedProcess([],0,target.encode()),
                    sp.CompletedProcess([],3,b''),sp.CompletedProcess([],0,(u.BUNDLE+f' installed  1.0  build {build}\n').encode())]
             with self.subTest(build=build),patch.object(u,'run',side_effect=calls) as run, \

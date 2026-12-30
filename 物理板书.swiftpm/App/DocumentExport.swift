@@ -130,7 +130,7 @@ extension Paper {
         var complete = false
         defer { if !complete { try? fm.removeItem(at: scratch) } }
         let name = pages.count == 1 ? "第 \(pages[0]) 页" : "\(pages.count) 页"
-        let destination = scratch.appendingPathComponent("物理板书 · \(name).pdf")
+        let destination = scratch.appendingPathComponent("书圣模拟器 · \(name).pdf")
         let writer = try DocumentWriter(source: document.url, target: destination)
         var composer: PDFComposer?
         var fallback = 0
@@ -207,6 +207,8 @@ extension InkRenderer {
         let oldPage = locked.merge(InkPage(rows: []), source: remaining)
         let colored = strokes.colored(oldPage)
         guard colored.rows.joined().contains(where: { $0.kind != .ink }) else { return nil }
-        return try await render(colored, size: input.size, bands: input.leaf.bands ?? [])
+        var result=try await render(colored, size: input.size, bands: input.leaf.bands ?? [])
+        result.printedPaths=locked.paintedPaths(result.items)
+        return result
     }
 }

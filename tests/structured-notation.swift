@@ -389,7 +389,7 @@ private struct NotationFixture {
                     .font:UIFont.systemFont(ofSize:size,weight:.semibold),.foregroundColor:color])
             }
             g.setFillColor(pale.cgColor);g.fill(CGRect(x:0,y:0,width:624,height:44))
-            label("物理板书",36,12,15,accent)
+            label("书圣模拟器",36,12,15,accent)
             label("同一行笔记，中英文分别选字体",362,13,14,accent)
             for (i,item) in pages.enumerated() {
                 let y=CGFloat(53+i*90)

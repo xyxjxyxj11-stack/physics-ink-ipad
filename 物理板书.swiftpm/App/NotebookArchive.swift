@@ -69,7 +69,7 @@ enum NotebookArchive {
 
     private static func verify(_ manifest: Manifest, bytes: Int) throws -> Int {
         guard manifest.version == 1 else {
-            throw InkError.problem("此备份来自不同版本的物理板书，当前版本无法读取。")
+            throw InkError.problem("此备份来自不同版本的书圣模拟器，当前版本无法读取。")
         }
         guard bytes <= maxManifest, manifest.pages.count <= maxPages,
               manifest.assets.count <= 4 * maxPages else { throw tooLarge }

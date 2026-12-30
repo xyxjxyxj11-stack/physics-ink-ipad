@@ -3,6 +3,32 @@ import WebKit
 import CoreText
 #if os(iOS)
 import UIKit
+import PencilKit
+
+/// The same stable identity is used by the saved locks, the view mask
+/// and the offscreen export. No raw strokes are stored in a render result.
+struct InkSource:Hashable,Codable,Sendable {
+    let uuid:UUID?
+    let time:Int64
+    let seed:UInt32
+    init(_ s:PKStroke) {
+        #if compiler(>=6.4)
+        if #available(iOS 27.0,macCatalyst 27.0,*) {uuid=s.path.id} else {uuid=nil}
+        #else
+        uuid=nil
+        #endif
+        time=Int64((s.path.creationDate.timeIntervalSinceReferenceDate*1000).rounded())
+        seed=s.randomSeed
+    }
+    static func ==(lhs:Self,rhs:Self)->Bool {
+        if let a=lhs.uuid,let b=rhs.uuid {return a==b}
+        return lhs.uuid==rhs.uuid && lhs.time==rhs.time && lhs.seed==rhs.seed
+    }
+    func hash(into hasher:inout Hasher) {
+        if let uuid {hasher.combine(uuid)}
+        else {hasher.combine(time);hasher.combine(seed)}
+    }
+}
 #endif
 
 enum Assets {
@@ -24,6 +50,17 @@ enum Assets {
     }
 }
 
+enum PrintWeight:String,CaseIterable,Sendable {
+    case regular="标准", medium="稍粗", bold="加粗"
+    var strokeEm:Double {
+        switch self {
+        case .regular:return 0
+        case .medium:return 0.018
+        case .bold:return 0.035
+        }
+    }
+}
+
 struct RenderResult {
     var pdf:Data
     var items:[Fragment]
@@ -31,6 +68,9 @@ struct RenderResult {
     var personalTypeface:Bool = false
     var projected=[UUID:CGRect]()
     var composites=[PrintSpan]()
+    #if os(iOS)
+    var printedPaths:Set<InkSource>?
+    #endif
 }
 @MainActor final class InkRenderer:NSObject,WKNavigationDelegate {
     let web:WKWebView
@@ -71,6 +111,9 @@ struct RenderResult {
     // bytes by URL, never a system face selected by family name.
     var naturalEnglish=false {
         didSet {if oldValue != naturalEnglish {stamp+=1}}
+    }
+    var weight=PrintWeight.regular {
+        didSet {if oldValue != weight {stamp+=1}}
     }
     var english=NoteFace.standard {
         didSet {if oldValue != english {stamp += 1}}
@@ -262,7 +305,11 @@ struct RenderResult {
         guard h>=64,h<=4800 else {throw InkError.problem("页面过长，请先裁切需要排版的范围。")}
         web.frame=CGRect(x:0,y:0,width:w,height:h)
         let layout=PrintLayout(page,natural:naturalEnglish,individual:individual,bands:bands,separate:separate)
-        let items=layout.items,data=layout.spans.map{$0.payload(height:CGFloat(h))}
+        let items=layout.items,data=layout.spans.map { span in
+            var object=span.payload(height:CGFloat(h))
+            if !span.math && weight != .regular {object["strokeEm"]=weight.strokeEm}
+            return object
+        }
         let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true);",
                                                     arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal],in:nil,contentWorld:.page)
         guard ownStamp==stamp else {throw CancellationError()}

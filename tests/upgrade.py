@@ -1,5 +1,5 @@
-"""Exercise a real B6, B9, B10 or B11 upgrade and editable archive recovery.
-Run with --baseline ipad-b6, ipad-b9, ipad-b10 or ipad-b11 from a tagged Apple silicon clone.
+"""Exercise a real B6, B9, B10, B11 or B12 upgrade and editable archive recovery.
+Run with --baseline ipad-b6, ipad-b9, ipad-b10, ipad-b11 or ipad-b12 from a tagged Apple silicon clone.
 Only synthetic data is created in a temporary, verified app-support path.
 """
 from pathlib import Path
@@ -15,7 +15,8 @@ os.chdir(project)
 pinned={'ipad-b6':'339de93b5c50e1e78a38ac05479ce6d2f1755ed2',
         'ipad-b9':'3111fc93635a6df9a01a84fb283d5cfa241bdad0',
         'ipad-b10':'17eaecfa3538096c4ea3ff35c69133c08029fda5',
-        'ipad-b11':'bb91c315b8c4b1b3f5d2f83b8c187d32363f72a7'}
+        'ipad-b11':'bb91c315b8c4b1b3f5d2f83b8c187d32363f72a7',
+        'ipad-b12':'3141535174ed8a65fc52296fc301e6e1ac425dad'}
 parser=argparse.ArgumentParser()
 parser.add_argument('--baseline',choices=pinned.keys(),default='ipad-b6')
 tag=parser.parse_args().baseline
@@ -49,13 +50,17 @@ def compile_app(source: Path, folder: Path, home: Path, old: bool) -> Path:
         target=folder/item.name
         target.write_text(body)
         files.append(target)
+    # Use the same immutable, isolated fixture inputs for the two processes.
+    for script in ['formula-pencil.swift','upgrade.swift']:
+        shutil.copyfile(project/'tests'/script,folder/script)
+    shutil.copyfile(source/'tests/science-fixture.swift',folder/'science-fixture.swift')
     sp.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
             '-module-name','UpgradeTest','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
             '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
-            *(['-DFRACTION_UPGRADE',project/'tests/formula-pencil.swift'] if tag in ('ipad-b10','ipad-b11') else []),
-            *(['-DEQUATION_UPGRADE'] if tag=='ipad-b11' else []),
-            *(['-DBASELINE'] if old else []),'-o',exe,*files,source/'tests/science-fixture.swift',
-            project/'tests/upgrade.swift'],check=True)
+            *(['-DFRACTION_UPGRADE',folder/'formula-pencil.swift'] if tag in ('ipad-b10','ipad-b11','ipad-b12') else []),
+            *(['-DEQUATION_UPGRADE'] if tag in ('ipad-b11','ipad-b12') else []),
+            *(['-DBASELINE'] if old else []),'-o',exe,*files,folder/'science-fixture.swift',
+            folder/'upgrade.swift'],check=True)
     return exe
 
 with tempfile.TemporaryDirectory(prefix='InkUpgrade-') as scratch:

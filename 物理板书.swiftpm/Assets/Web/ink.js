@@ -179,6 +179,10 @@ function buildRun(v, inline) {
     for (const s of v.value.match(parts) || []) el.append(makeSpan(s,han.test(s)?'zh':'latin'));
     el.append(makeSpan('', 'ink-baseline'));
   }
+  // Stroke the existing glyph outline without changing advances or baselines.
+  // Math layout owns its own rules, limits and script sizes.
+  if (!v.math && Number.isFinite(v.strokeEm) && v.strokeEm>0)
+    el.style.webkitTextStrokeWidth=Math.min(0.035,v.strokeEm)+'em';
   if (!el.textContent.replace(blanks,'') || el.querySelector('.katex-error')) throw new Error('Empty ink');
   return el;
 }
@@ -426,7 +430,7 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     // frame. A correction, color change or font change always builds anew.
     if (v.project) locations.set(v.id,{x,y});
     const previous=v.slot && previousCells.get(v.id);
-    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,!!v.project,v.color,w,h,
+    const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,!!v.project,v.color,w,h,v.math?0:v.strokeEm,
       v.math?'':family,v.math?'':chinese,!!personal,v.parts?.map(p=>[p.row,p.slot,p.value,p.color]),v.lanes,v.em,v.axis]);
     if (previous && previous.key===key && Number.isFinite(x) && Number.isFinite(y)) {
       if (previous.box.style.left!==x+'px') previous.box.style.left=x+'px';

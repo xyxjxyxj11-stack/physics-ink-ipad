@@ -43,7 +43,7 @@ def run(bundle, limit):
         info = plistlib.load(data)
     exe = Path(info['CFBundleExecutable'])
     if not files.get(exe) or info['CFBundleIdentifier'] != 'com.lzy.PhysicsInk.Pad':
-        raise ValueError('请指定物理板书的 iPad 发布构建')
+        raise ValueError('请指定书圣模拟器的 iPad 发布构建')
     expected = inventory(PROJECT / '物理板书.swiftpm/Assets')
     bundled = inventory(bundle / 'Assets')
     for name in sorted(expected.keys() | bundled.keys()):

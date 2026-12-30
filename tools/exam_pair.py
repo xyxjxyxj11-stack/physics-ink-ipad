@@ -55,8 +55,8 @@ def corners(x,y,w,h,c=rule):
             line(a,b,a,b+10*e,c,1.5)
 
 def header(index, title, topic, unit):
-    p.setTitle(title + ' · 物理板书')
-    p.setAuthor('物理板书')
+    p.setTitle(title + ' · 书圣模拟器')
+    p.setAuthor('书圣模拟器')
     p.bookmarkPage('exercise')
     p.addOutlineEntry(title,'exercise')
     line(48,26,1146,26,pine,2)
@@ -76,8 +76,8 @@ def header(index, title, topic, unit):
     label(92,537,'代入数据，写出计算过程。',24,'zh',pine)
     label(1146,536,'结果保留三位有效数字，写出适用的单位。',18,'zh',muted,True)
     line(48,773,1146,773,pine,1.3)
-    label(48,805,'物理板书',24,'display',pine)
-    label(168,804,'PHYSICS INK    /    '+index,13,'num',muted)
+    label(48,805,'书圣模拟器',24,'display',pine)
+    label(191,804,'PHYSICS INK    /    '+index,13,'num',muted)
     label(749,805,'试写卷',17,'zh',muted)
     label(821,805,'姓名',17,'zh',muted)
     line(866,809,996,809)

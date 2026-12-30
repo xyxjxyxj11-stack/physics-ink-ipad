@@ -120,9 +120,13 @@ struct CellGrid:Sendable {
         let at:CellAddress,box:Box,ink:Box
         let fixed:Set<CellSlot>
     }
-    struct Sample {
+    struct Sample:Sendable {
         let slot:CellSlot, box:Box
+        var isolated:Gray?
     }
+    // Populated only for ambiguous, simultaneously written PencilKit paths.
+    // Persisting viewport- or raster-specific samples would break zoom.
+    var integralSamples=[CellAddress:[Sample]]()
     private func touchesEdge(_ g:Gray,_ b:Box)->Bool {
         // A one-pixel diagonal can cross a corner without sharing a horizontal
         // or vertical edge. Check all eight neighbours at grid boundaries.
@@ -272,6 +276,29 @@ struct CellGrid:Sendable {
         let legal=found.filter{reserved.contains($0.at) || role($0.at) != nil || !$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
         return (legal,rejected+found.count-legal.count)
     }
+    /// When a base is already printed, the input image contains only new
+    /// strokes. Do not cut a later limit at the old base/script boundary.
+    /// Classify each whole mark by its centre. A stroke through both lanes
+    /// cannot turn into two scripts, and an occupied slot stays immutable.
+    private func laterScripts(_ tile:Tile,on page:Gray,integral:Bool)->[Sample] {
+        let q=tile.box,p=tile.ink
+        guard !tile.fixed.isSuperset(of:[.upper,.lower]) else {return []}
+        let left=q.l+q.width*(integral ? 24:32)/100
+        let middle=q.cy
+        guard p.r>left, page.inkBox(Box(left,middle-1,q.r,middle+1),below:185)==nil else {return []}
+        var result=[Sample]()
+        func lane(_ slot:CellSlot,_ top:Int,_ bottom:Int) {
+            guard !tile.fixed.contains(slot),
+                  let part=page.inkBox(Box(q.l,top,q.r,bottom),below:185),
+                  part.l>=left, (part.cx-q.l)*100>=q.width*(integral ? 46:55),
+                  part.height*100<=q.height*48, max(part.width,part.height)>=max(3,q.width/16)
+            else {return}
+            result.append(Sample(slot:slot,box:part))
+        }
+        lane(.upper,q.t,middle)
+        lane(.lower,middle,q.b)
+        return result
+    }
     /// The user selected a layout for this cell. Split by that layout even
     /// when an index was written first. Never split an uninterrupted stroke
     /// through a border into two separate, potentially locked, characters.
@@ -311,12 +338,20 @@ struct CellGrid:Sendable {
             add(.lower,Box(q.l,bottom,q.r,q.b))
         }
         else if role.scripts {
+            if tile.fixed.contains(.base) {
+                return laterScripts(tile,on:page,integral:role == .integral)
+            }
             let center=q.l+q.width*62/100
             let tolerance=max(1,q.width/16)
             let cuts=(0...tolerance).flatMap{[center+$0,center-$0]}
             if let split=cuts.first(where:{page.inkBox(Box($0,q.t,$0+1,q.b),below:185)==nil}) {
                 add(.base,Box(q.l,q.t,split,q.b))
                 indices(split)
+            } else if role == .integral && tile.ink.height*100>=q.height*60 &&
+                        tile.ink.cx<q.l+q.width*62/100 && tile.ink.width*100<=q.width*65 {
+                // A wide hook may run under a future bound. This is the
+                // dedicated sign field, not a generic guess based on shape.
+                add(.base,q)
             } else if tile.ink.cx<q.l+q.width/2 && tile.ink.r<=q.l+q.width*74/100 {
                 // A slightly wide main symbol may graze an empty script box.
                 add(.base,q)
@@ -327,13 +362,14 @@ struct CellGrid:Sendable {
     /// Find a white gap between a main glyph and its small, high or low
     /// attachments. No decision relies on whether a character looks italic.
     func samples(_ tile:Tile,on page:Gray,mode:CellMode)->[Sample] {
+        if let isolated=integralSamples[tile.at],role(tile.at) == .integral {return isolated}
         if let role=role(tile.at) {return guided(tile,on:page,role:role)}
         let q=tile.box,p=tile.ink,locked=tile.fixed
         func x(_ f:Double)->Int {q.l+Int((Double(q.width)*f).rounded())}
         func y(_ f:Double)->Int {q.t+Int((Double(q.height)*f).rounded())}
         let whole=[Sample(slot:.whole,box:p)]
-        let hasBase=locked.contains(.base)
-        let replacingBase = !hasBase && locked.contains(where:{$0.isScript})
+        if locked.contains(.base) {return laterScripts(tile,on:page,integral:false)}
+        let replacingBase=locked.contains(where:{$0.isScript})
         if locked.isEmpty && (mode == .chinese || mode == .english) {return whole}
         // A surviving script reserves the right edge, even after changing
         // languages. Do not let a full-cell character cover a locked index.
@@ -341,21 +377,15 @@ struct CellGrid:Sendable {
             guard p.l<x(0.54) else {return []}
             if p.r<=x(0.65) {return [Sample(slot:.base,box:p)]}
         }
-        if !hasBase && (p.r<x(0.64) || p.l>x(0.54)) {return whole}
-        var cuts=[Int]()
-        if hasBase {cuts=[x(0.56)]}
-        else {
-            cuts=Array(x(0.47)...x(0.77)).filter{n in
-                page.inkBox(Box(n,q.t,n+1,q.b),below:185)==nil
-            }.sorted{abs($0-x(0.65)) < abs($1-x(0.65))}
-        }
+        if p.r<x(0.64) || p.l>x(0.54) {return whole}
+        let cuts=Array(x(0.47)...x(0.77)).filter{n in
+            page.inkBox(Box(n,q.t,n+1,q.b),below:185)==nil
+        }.sorted{abs($0-x(0.65)) < abs($1-x(0.65))}
         for mid in cuts {
             var samples=[Sample]()
-            if !hasBase {
-                guard let lhs=page.inkBox(Box(q.l,q.t,mid,q.b),below:185),
-                      lhs.height>=q.height*24/100,lhs.cy>y(0.26),lhs.cy<y(0.74) else {continue}
-                samples.append(Sample(slot:.base,box:lhs))
-            }
+            guard let lhs=page.inkBox(Box(q.l,q.t,mid,q.b),below:185),
+                  lhs.height>=q.height*24/100,lhs.cy>y(0.26),lhs.cy<y(0.74) else {continue}
+            samples.append(Sample(slot:.base,box:lhs))
             let top=page.inkBox(Box(mid,q.t,q.r,y(0.50)),below:185)
             let bottom=page.inkBox(Box(mid,y(0.50),q.r,q.b),below:185)
             if let top {
@@ -368,7 +398,7 @@ struct CellGrid:Sendable {
             }
             if samples.contains(where:{$0.slot.isScript}) {return samples}
         }
-        return hasBase || replacingBase ? []:whole
+        return replacingBase ? []:whole
     }
 }
 

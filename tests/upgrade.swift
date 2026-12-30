@@ -114,7 +114,7 @@ final class UpgradePreferences {
         for band in FractionPencil.equations {try p.insertBand(band);try await wait()}
         try await enter(FractionPencil.sample(scriptWidth:2.5,leadOffset:-26))
         try check(model.page.parts.count==19 && model.page.parts.filter{$0.value=="="}.count==3,
-                  "B11 stores three separate labels next to fractions")
+                  "Previous build stores three sets of labels next to fractions")
         pages.append(capture())
         #endif
         #endif
@@ -163,7 +163,7 @@ final class UpgradePreferences {
                     let eq=FractionExpression.groups(model.page,bands:p.bands)
                     try check(eq.map(\.latex)==FractionPencil.whole &&
                               now.parts.allSatisfy{model.visualFrame($0) != $0.frame},
-                              "B11 whole equations print automatically from unmodified original locks")
+                              "Whole equations print automatically from unmodified original locks")
                 }
                 #endif
                 #endif

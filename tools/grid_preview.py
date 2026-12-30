@@ -51,6 +51,12 @@ for name,title,caption,x,y,*size in science + labels + local + fractions:
     scenes.append(item)
 screens=[]
 for filename,title,caption in [
+    ('board-1194','字体入口','底部直接选中文字体或英文字体。窄分屏下点「字体」。右上角「⋯」也可以进入。'),
+    ('choices-font-中文字体','中文字体','点样字切换。中文默认志莽行，切换时保留英文、公式和原笔迹。'),
+    ('choices-font-英文字体','英文字体','在顶部切换语言。英文字体分三组，每组四款。'),
+    ('choices-width-pen','笔画与字重','再点已选中的书写笔。上面控制下一笔的粗细，下面更新中英文排版字重。'),
+    ('choices-width-eraser','橡皮大小','点橡皮，再点一次选择大小。擦小角标时可以先双指放大纸面。'),
+    ('choices-width-marker','记号笔粗细','再点已选中的记号笔，选择粗细。记号笔不参与文字识别。'),
     ('practice-blank','一页试写','点「更多 → 添加一页试写」。左上写主字母 v，再把 0 写进右下小格、2 写进右上小格。'),
     ('practice-filled','试写结果','同一页练习上下标、定积分、分数、水分子和核衰变。右下直接自由写 F = ma，可以点原笔迹查看。'),
     ('english-integral','英文和 ∫','点开顶部方格按钮，勾选英文和 ∫，再点纸上的一格。只有选中的格子显示积分号和上下限。'),
@@ -69,7 +75,7 @@ for filename,title,caption in [
     ('switches-320','窄分屏','极窄分屏中四个开关保持同排。用双指放大纸面，可以继续按格书写。'),
     ('pdf-narrow','窄屏 PDF','窄屏时侧栏浮在页面上方，选好位置就收起。'),
     ('blank','新建页','第一笔前可设置格距，也可以切换到无格模式写分式。'),
-    ('choices-fonts-A','古典斜体','在「更多 → 书写与字体 → 英文」点选 A 至 D。默认使用 Libre Baskerville Italic。'),
+    ('choices-fonts-A','古典斜体','在底部「英文字体」点选 A 至 D。默认使用 Libre Baskerville Italic。'),
     ('choices-fonts-G','正体与等宽','E 至 H 适合正文与逐格书写。G 便于区分大写 I、小写 l、数字 1 和 0。'),
     ('choices-fonts-K','手写与花体','I、J 有手写感。K、L 在无格英文词里更连贯。更换英文不改变数学公式和中文。'),
     ('choices-chinese','中文选字','志莽行、龙藏体、马善政楷书和流江毛笔草体可免费离线切换。'),
@@ -105,7 +111,7 @@ template = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>物理板书 · 原位排版对照</title>
+<title>书圣模拟器 · 原位排版对照</title>
 <style>
 :root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#183533;background:#f4f6f4;--pine:#086458}
 *{box-sizing:border-box}
@@ -157,7 +163,7 @@ footer span:last-child{white-space:nowrap}
 </style>
 </head>
 <body><main>
-<header><div class="identity"><div class="mark" aria-hidden="true"><span>v<sub>0</sub></span></div>物理板书</div>
+<header><div class="identity"><div class="mark" aria-hidden="true"><span>v<sub>0</sub></span></div>书圣模拟器</div>
 <button id="swap" hidden>查看应用界面</button></header>
 <section id="pairs">
 <h1>从落笔到原位排版</h1>
@@ -173,7 +179,7 @@ footer span:last-child{white-space:nowrap}
 <h1>书写与阅读</h1>
 <div class="choices" role="group" aria-label="选择应用界面"></div>
 <p aria-live="polite"></p>
-<img alt="物理板书界面">
+<img alt="书圣模拟器界面">
 <small>同一套界面在 Mac Catalyst 上运行的静态截图，使用模拟笔迹。实际 iPad 系统控件可能略有差异。</small>
 </section></main>
 <script>
@@ -202,7 +208,7 @@ function showSize(i){
  const current=layouts[i];
  [...choices.children].forEach((button,n)=>button.setAttribute('aria-pressed',i===n));
  nativeView.querySelector("p").textContent=current.caption;
- const img=nativeView.querySelector("img");img.alt="物理板书 · "+current.title;img.src=current.uri;
+ const img=nativeView.querySelector("img");img.alt="书圣模拟器 · "+current.title;img.src=current.uri;
 }
 if(layouts.length){
  layouts.forEach((s,i)=>{const b=document.createElement("button");b.textContent=s.title;b.onclick=()=>showSize(i);choices.append(b)});
@@ -214,7 +220,7 @@ if(layouts.length){
  };
 }
 </script></body></html>"""
-out=ROOT/'output/物理板书原位排版预览.html'
+out=ROOT/'output/书圣模拟器原位排版预览.html'
 out.parent.mkdir(parents=True,exist_ok=True)
 for key,value in [('__SCENES__',scenes),('__LAYOUTS__',screens)]:
     template=template.replace(key,json.dumps(value,ensure_ascii=False).replace('<','\\u003c'))

@@ -53,7 +53,7 @@ struct GridButton: View {
             HStack(spacing: 5) {
                 Image(systemName: "square.grid.3x3").font(.system(size: 18, weight: .medium))
                 if title {
-                    Text(summary).font(.subheadline.weight(.medium))
+                    Text(summary).font(.subheadline.weight(.medium)).fixedSize()
                     Image(systemName: model.controlsExpanded ? "chevron.up" : "chevron.down").font(.caption2.bold())
                 }
             }
@@ -246,5 +246,132 @@ struct GreekPalette:View {
             }.navigationTitle("希腊字母").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}}
         }.tint(.pine)
+    }
+}
+
+private extension InkWidth {
+    var tool:BoardSession.Tool {
+        switch self {
+        case .pen:return .writing
+        case .marker:return .marker
+        case .eraser:return .eraser
+        }
+    }
+}
+
+struct InkTools:View {
+    @ObservedObject var model:BoardSession
+    @ObservedObject var paper:Paper
+    @Binding var panel:InkWidth?
+    var width:CGFloat
+    private var selected:InkWidth? {
+        if model.lasso || paper.placement != nil {return nil}
+        return model.eraser ? .eraser:model.marker ? .marker:.pen
+    }
+    private func tool(_ kind:InkWidth,_ title:String,_ symbol:String)->some View {
+        let active=selected == kind
+        return RoundTool(name:title,symbol:symbol,selected:active){
+            if active {panel=kind}
+            else {model.select(kind.tool)}
+        }.overlay(alignment:.bottom) {
+            if active {
+                Image(systemName:"chevron.down").font(.system(size:8,weight:.bold))
+                    .foregroundStyle(.white).padding(.bottom,3).allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }.accessibilityHint(active ? "点按调整"+kind.title:"选中后再点按可调整"+kind.title)
+    }
+    var body:some View {
+        HStack(spacing:width<=354 ? 0:4) {
+            tool(.pen,"书写","pencil.tip")
+            tool(.marker,"记号笔","highlighter")
+            ToneButton(paper:paper,model:model)
+            tool(.eraser,"橡皮","eraser")
+            RoundTool(name:"套索",symbol:"lasso",selected:model.lasso){model.select(model.lasso ? .writing:.lasso)}
+            if width>=640 {
+                Button {panel=selected ?? .pen} label:{
+                    HStack(spacing:4) {
+                        Text(selected == .eraser ? "大小":"粗细").font(.subheadline.weight(.medium))
+                        Image(systemName:"chevron.down").font(.caption2)
+                    }.foregroundStyle(Color.pine).fixedSize().padding(.horizontal,4)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.accessibilityLabel((selected ?? .pen).title)
+            }
+        }.popover(item:$panel,arrowEdge:.top){kind in
+            WidthSettings(model:model,paper:paper,kind:kind)
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+}
+
+/// Changing the pen width affects new strokes. The printed text setting has
+/// its own preview and can be changed without re-recognizing a single letter.
+struct WeightChoice:View {
+    @ObservedObject var model:BoardSession
+    var body:some View {
+        VStack(alignment:.leading,spacing:8) {
+            Text("中英文排版字重").font(.subheadline.weight(.semibold))
+            Picker("中英文排版字重",selection:Binding(get:{model.printWeight},set:model.chooseWeight)){
+                ForEach(PrintWeight.allCases,id:\.self){weight in Text(weight.rawValue).tag(weight)}
+            }.pickerStyle(.segmented)
+        }
+    }
+}
+
+struct WidthSettings:View {
+    @ObservedObject var model:BoardSession
+    @ObservedObject var paper:Paper
+    let kind:InkWidth
+    @Environment(\.dismiss) private var dismiss
+    private var choices:[String] {
+        kind == .eraser ? ["最小","小","中","大","最大"]:["极细","细","中","粗","极粗"]
+    }
+    @ViewBuilder private func sample(_ value:CGFloat)->some View {
+        switch kind {
+        case .eraser:
+            Circle().strokeBorder(Color.pine,lineWidth:1.5)
+                .background(Color.pine.opacity(0.09),in:Circle())
+                .frame(width:value*0.55,height:value*0.55)
+        case .pen:
+            Capsule().fill(Color(uiColor:paper.writingTone.color)).frame(width:30,height:value*1.5)
+        case .marker:
+            RoundedRectangle(cornerRadius:3).fill(Color(uiColor:paper.markerTone.color))
+                .frame(width:29,height:value*0.7)
+        }
+    }
+    private func option(_ i:Int,_ value:CGFloat)->some View {
+        let on=paper.width(kind)==value
+        return Button {paper.chooseWidth(value,for:kind)} label:{
+            VStack(spacing:2) {
+                sample(value).frame(width:40,height:38)
+                Text(choices[i]).font(.caption.weight(on ? .bold:.medium)).lineLimit(1)
+            }.frame(minWidth:44,maxWidth:.infinity,minHeight:70)
+                .foregroundStyle(on ? Color.pine:Color.ink)
+                .background(on ? Color.pine.opacity(0.08):Color.mist,in:RoundedRectangle(cornerRadius:11))
+                .overlay {if on {RoundedRectangle(cornerRadius:11).strokeBorder(Color.pine,lineWidth:1.6)}}
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(choices[i])
+            .accessibilityValue(String(format:"%.1f 点",Double(value)))
+            .accessibilityAddTraits(on ? .isSelected:[])
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Text(kind.title).font(.headline)
+                Spacer()
+                Button("完成"){dismiss()}.fontWeight(.medium).frame(minWidth:44,minHeight:44)
+            }
+            HStack(spacing:5) {
+                ForEach(Array(kind.widths.enumerated()),id:\.offset){i,w in option(i,w)}
+            }
+            if kind == .pen {
+                Divider()
+                WeightChoice(model:model)
+                Text("粗细只影响新笔画。字重会更新已排版的中英文，公式保持原样。")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+        }.tint(Color.pine).foregroundStyle(Color.ink)
+            .padding(.horizontal,14).padding(.top,5).padding(.bottom,16)
+            .frame(idealWidth:302).fixedSize(horizontal:false,vertical:true)
     }
 }

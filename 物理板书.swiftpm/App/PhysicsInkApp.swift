@@ -97,7 +97,8 @@ struct BoardHome:View {
     @State private var archiveWork:Task<Void,Never>?
     @State private var archiveText=""
     @State private var prefs=false
-    @State private var typefaces=false
+    @State private var fontPanel:TypefaceTab?
+    @State private var sizePanel:InkWidth?
     @State private var detailed:Fragment?
     @State private var formulas=false
     @State private var review=false
@@ -165,7 +166,7 @@ struct BoardHome:View {
     }
     private var board:some View {
         GeometryReader { proxy in
-            let wide=proxy.size.width>1080
+            let wide=proxy.size.width>=1140
             let regular=proxy.size.width>865
             let compact=proxy.size.width<760
             VStack(spacing:0){
@@ -173,14 +174,10 @@ struct BoardHome:View {
                     if wide {
                         HStack(spacing:9){
                             Text("v₀").font(.custom(Assets.latinPostScript,size:28)).foregroundStyle(Color.pine)
-                            Text("物理板书").font(.headline.weight(.semibold))
+                            Text("书圣模拟器").font(.headline.weight(.semibold))
                         }.padding(.trailing,12)
                     }
-                    RoundTool(name:"书写",symbol:"pencil.tip",selected:!model.eraser && !model.marker && !model.lasso){model.select(.writing)}
-                    RoundTool(name:"记号笔",symbol:"highlighter",selected:model.marker){model.select(.marker)}
-                    ToneButton(paper:paper,model:model)
-                    RoundTool(name:"橡皮",symbol:"eraser",selected:model.eraser){model.select(.eraser)}
-                    RoundTool(name:"套索",symbol:"lasso",selected:model.lasso){model.select(model.lasso ? .writing:.lasso)}
+                    InkTools(model:model,paper:paper,panel:$sizePanel,width:proxy.size.width)
                     if proxy.size.width>442 {Divider().frame(height:22).padding(.horizontal,4)}
                     if proxy.size.width>394 {
                         RoundTool(name:"撤销",symbol:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo).opacity(paper.canUndo ? 1:0.3)
@@ -189,7 +186,7 @@ struct BoardHome:View {
                         RoundTool(name:"重做",symbol:"arrow.uturn.forward"){paper.redo()}.disabled(!paper.canRedo).opacity(paper.canRedo ? 1:0.3)
                     }
                     Spacer(minLength:0)
-                    GridButton(model:model,paper:paper,title:proxy.size.width>740)
+                    GridButton(model:model,paper:paper,title:proxy.size.width>740 && (!regular || proxy.size.width>=940))
                     if regular {
                         Picker("显示方式",selection:Binding(get:{model.showingOriginal},set:{
                             if model.editingOriginal {model.select(.writing)}
@@ -197,7 +194,7 @@ struct BoardHome:View {
                         })) {
                             Text("自动排版").tag(false)
                             Text("原笔迹").tag(true)
-                        }.pickerStyle(.segmented).frame(width:195)
+                        }.pickerStyle(.segmented).frame(width:proxy.size.width<980 ? 165:195)
                         Spacer(minLength:0)
                     } else if proxy.size.width>463 {
                         RoundTool(name:model.showingOriginal ? "显示排版":"显示原笔迹",symbol:model.showingOriginal ? "textformat":"pencil.and.outline",selected:model.showingOriginal){
@@ -207,7 +204,7 @@ struct BoardHome:View {
                     if regular {
                         Button {review=true} label:{
                             Label(model.page.reviewCount>0 ? "核对 \(model.page.reviewCount)":"校对",systemImage:"checklist")
-                                .font(.subheadline.weight(.medium)).padding(.horizontal,8).frame(height:42)
+                                .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal,8).frame(height:42)
                         }.disabled(model.page.empty || model.pending)
                     }
                     if proxy.size.width>990 {
@@ -217,6 +214,13 @@ struct BoardHome:View {
                         RoundTool(name:paper.document == nil ? "导出本页 PDF" : "导出 PDF",symbol:"square.and.arrow.up"){export()}.disabled(model.pending)
                     }
                     Menu {
+                        Button("中文字体",systemImage:"textformat"){fontPanel = .chinese}
+                        Button("英文字体",systemImage:"textformat.abc"){fontPanel = .english}
+                        Menu("笔画粗细与橡皮",systemImage:"slider.horizontal.3"){
+                            ForEach(InkWidth.allCases){kind in
+                                Button(kind.title){sizePanel=kind}
+                            }
+                        }
                         if proxy.size.width<=394 {
                             Button("撤销",systemImage:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo)
                         }
@@ -296,18 +300,8 @@ struct BoardHome:View {
                     }
                     indicator(width:proxy.size.width)
                     Spacer(minLength:0)
-                    if proxy.size.width>=540 {
-                        Button {typefaces=true} label:{
-                            HStack(spacing:6) {
-                                if wide {Text(model.fontLabel+"  ·  "+model.englishFace.title).lineLimit(1).font(.footnote)}
-                                else if proxy.size.width>750 {Text(model.englishFace.title).lineLimit(1).font(.footnote)}
-                                else {Image(systemName:"textformat")}
-                                Image(systemName:"chevron.up").font(.caption2)
-                            }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-                        }.accessibilityLabel("快速切换字体").accessibilityValue(model.englishFace.title)
-                            .popover(isPresented:$typefaces,arrowEdge:.bottom){RecentTypefaces(model:model)}
-                        Spacer(minLength:0)
-                    }
+                    TypefaceButtons(model:model,width:proxy.size.width,selection:$fontPanel)
+                    Spacer(minLength:0)
                     Button {paper.go(paper.index-1)}label:{Image(systemName:"chevron.left").frame(width:36,height:42)}.disabled(paper.index<=0).accessibilityLabel("上一页")
                     Menu {
                         if !paper.exams.isEmpty {
@@ -362,10 +356,11 @@ struct BoardHome:View {
         .onChange(of:paper.document?.id){_,_ in model.documentTab = .thumbnails}
         .onChange(of:phase){_,next in
             if next != .active {model.inactive()}
-            let idle = next == .background && archiveWork==nil && model.quickEdit==nil && detailed==nil && !typefaces &&
+            let idle = next == .background && archiveWork==nil && model.quickEdit==nil && detailed==nil && fontPanel==nil && sizePanel==nil &&
                 !review && !goodnotes && !importing && selection==nil && paper.formulaSelection==nil && !formulas && !choosingPDFPages && share==nil && paper.safeForUpdate()
             updates.activate(!idle)
         }
+        .sheet(item:$fontPanel){tab in TypefaceSheet(model:model,tab:tab)}
         .sheet(isPresented:$support){SupportPanel(updates:updates)}
         .sheet(isPresented:$smallGrid){GridOptions(model:model,paper:paper)}
         .sheet(isPresented:$formulas) {
@@ -405,7 +400,7 @@ struct BoardHome:View {
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:importTypes,allowsMultipleSelection:kind != .archive,
                       onCompletion:handleImport,onCancellation:{fontRightsConfirmed=false})
-        .alert("物理板书",isPresented:Binding(get:{model.errorMessage != nil},set:{if !$0 {model.errorMessage=nil}})){
+        .alert("书圣模拟器",isPresented:Binding(get:{model.errorMessage != nil},set:{if !$0 {model.errorMessage=nil}})){
             Button("知道了",role:.cancel){}
         }message:{Text(model.errorMessage ?? "")}
     }
@@ -471,7 +466,7 @@ struct BoardHome:View {
                         let date=DateFormatter()
                         date.locale=Locale(identifier:"en_US_POSIX")
                         date.dateFormat="yyyyMMdd-HHmmss"
-                        let file=folder.appendingPathComponent("物理板书-"+date.string(from:Date())+".physicsink")
+                        let file=folder.appendingPathComponent("书圣模拟器-"+date.string(from:Date())+".physicsink")
                         try await paper.backupInBackground(to:file)
                         try Task.checkCancellation()
                         share=ExportFile(location:file)
@@ -488,7 +483,7 @@ struct BoardHome:View {
             choosingPDFPages = true
             return
         }
-        do {share=try ExportFile(data:paper.exportPDF(),name:"物理板书 · 第 \(paper.index+1) 页")}
+        do {share=try ExportFile(data:paper.exportPDF(),name:"书圣模拟器 · 第 \(paper.index+1) 页")}
         catch {model.errorMessage=error.localizedDescription}
     }
 

@@ -43,15 +43,19 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
             text+='\nextension BoardSession {var probeSpans:[PrintSpan] {printed?.composites ?? []}}\n'
         target.write_text(text)
         files.append(target)
+    fixtures=['science-fixture.swift','science-board.swift']
     if not scan:
-        files.extend([Path('tests/practice.swift'),Path('tests/formula-pencil.swift')])
+        fixtures.extend(['practice.swift','formula-pencil.swift'])
         if '--practice' in sys.argv:
             shutil.copyfile('tmp/practice/practice.pdf',tmp/'practice.pdf')
+    for fixture in fixtures:
+        shutil.copyfile(Path('tests')/fixture,tmp/fixture)
+        files.append(tmp/fixture)
     args=['-DSCIENCE_SCAN_ONLY'] if scan else []
     subprocess.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
         '-module-name','ScienceBoardProbe','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
         '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
-        '-o',exe,*args,*files,'tests/science-fixture.swift','tests/science-board.swift'],check=True)
+        '-o',exe,*args,*files],check=True)
     env = dict(os.environ,TMPDIR=folder+'/',HOME=folder,CFFIXED_USER_HOME=folder,SCIENCE_PROBE_FOLDER=folder)
     if '--fonts' in sys.argv:
         from tools.font_wrap import unpack

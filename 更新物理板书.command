@@ -56,4 +56,4 @@ if [[ $done_install == 0 ]]; then
   ./tools/paired-install.sh --install "$app"
 fi
 ./tools/paired-install.sh --status
-echo '完成。请在 iPad 上打开深绿色 v₀ 图标「物理板书」。'
+echo '完成。请在 iPad 上打开深绿色 v₀ 图标「书圣模拟器」。'

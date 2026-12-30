@@ -38,7 +38,7 @@ import PencilKit
                 }
                 g.setFillColor(UIColor.white.cgColor);g.fill(sheet)
                 g.setFillColor(pale.cgColor);g.fill(CGRect(x:0,y:0,width:sheet.width,height:46))
-                for (name,x) in [("物理板书",66),("原笔迹",raw),("手写排版",printed),("插入公式",insert)] {
+                for (name,x) in [("书圣模拟器",66),("原笔迹",raw),("手写排版",printed),("插入公式",insert)] {
                     label(name,CGFloat(x),23,.semibold,teal)
                 }
                 for y in [270,396] {

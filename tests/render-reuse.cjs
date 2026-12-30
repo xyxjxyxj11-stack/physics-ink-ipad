@@ -35,7 +35,7 @@ async function run(){
                     return [el.className,el.textContent,r.x,r.y,r.width,r.height,s.color,s.backgroundColor,
                         Array.from(el.querySelectorAll('.run,.ink-letter,.latin,.zh'),run=>{
                             const b=run.getBoundingClientRect();
-                            return [run.className,getComputedStyle(run).fontFamily,...[b.x,b.y,b.width,b.height].map(round)];
+                            return [run.className,getComputedStyle(run).fontFamily,getComputedStyle(run).webkitTextStrokeWidth,...[b.x,b.y,b.width,b.height].map(round)];
                         })];
                 });
                 return {boxes,projections,failed:report.failed};
@@ -174,6 +174,14 @@ async function run(){
             const zh=mark('zh','物理',65,{role:'',math:false,w:.14});
             const sub=mark('sub','0',4,{slot:'lower',w:.025,h:.038});
             const k=mark('k18','\\badcommand',18);
+            const dark=[word,zh,sub].map(item=>({...item,strokeEm:.035}));
+            await layout({items:[word,zh,sub]});
+            const mathView=main.children[2],oldWord=main.firstElementChild;
+            await layout({items:dark});
+            const widths=Array.from(main.querySelectorAll('.run'),node=>parseFloat(getComputedStyle(node).webkitTextStrokeWidth));
+            if (mathView!==main.children[2] || oldWord.isConnected ||
+                !(widths[0]>0 && widths[1]>0 && widths[2]===0))
+                fail('Text weight leaked to math or reused an old weight');
             const cases=[
                 {items:edited},{items:reorder},{items:reorder.slice(12).reverse()},
                 {items:[word,...reorder,sub,zh]},
@@ -195,6 +203,8 @@ async function run(){
                 {items:[{...labelled(young,52,'E'),axis:.63},word,zh]},
                 {items:[labelled(force,52,'F',true),word,zh]},
                 {items:[{...labelled(young,52,'E'),axis:1.1},word,zh]},
+                {items:dark},{items:[word,zh,sub]},
+                {items:[{...zh,vertical:true,strokeEm:.018},word,sub]},
                 {items:[]},{items:list}
             ];
             const warm=[];

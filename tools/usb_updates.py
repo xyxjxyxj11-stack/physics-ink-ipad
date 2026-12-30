@@ -36,6 +36,9 @@ INTERVAL=900
 class Stop(Exception):
     """Actionable message without identifiers or account information."""
 
+def app_title(build):
+    return '书圣模拟器' if int(build)>=13 else '物理板书'
+
 def run(args,timeout=35,ok=(0,),cwd=BASE,log=None):
     env=dict(os.environ,GIT_TERMINAL_PROMPT='0',GH_PROMPT_DISABLED='1',LC_ALL='en_US.UTF-8')
     try:
@@ -171,8 +174,8 @@ def checked_notice(obj,now):
             if str(uuid.UUID(obj['request']))!=obj['request'].lower():raise ValueError()
         except ValueError:raise Stop('单次更新请求无效。') from None
     if obj['published']>now+300 or obj['published']<now-7*86400:
-        raise Stop('更新设置已过期，请打开物理板书后再退到主屏幕。')
-    if obj['active']:raise Stop('物理板书正在使用。回到主屏幕后将继续。')
+        raise Stop(f"更新设置已过期，请打开{app_title(obj['build'])}后再退到主屏幕。")
+    if obj['active']:raise Stop(f"{app_title(obj['build'])}正在使用。回到主屏幕后将继续。")
     if not obj['automatic'] and (not obj['request'] or now-obj['published']>86400):
         raise Stop('自动更新已关闭。可以在「更多 → 更新与反馈」请求一次更新。')
     return obj
@@ -193,10 +196,10 @@ def ready():
         # launch. Do not ask the owner to reinstall or enable updates blindly.
         installed=version()
         if installed>=3:
-            raise Stop(f'已安装「物理板书」构建 {installed}。请在 iPad 上打开一次深绿色 v₀ 图标，再回到主屏幕。无需重装。')
-        raise Stop('这个旧版还不支持自动更新。请在原 Mac 双击「更新物理板书.command」，再打开应用一次。')
+            raise Stop(f'已安装「{app_title(installed)}」构建 {installed}。请在 iPad 上打开一次深绿色 v₀ 图标，再回到主屏幕。无需重装。')
+        raise Stop('这个旧版还不支持自动更新。请在原 Mac 双击「更新书圣模拟器.command」（原「更新物理板书.command」），再打开应用一次。')
     d=checked_notice(json.loads(r.stdout),time.time())
-    if d['build']!=version():raise Stop('版本已变化。请打开新版物理板书并回到主屏幕。')
+    if d['build']!=version():raise Stop('版本已变化。请打开更新后的应用并回到主屏幕。')
     return target,d
 
 def authorize(start,last,build):
@@ -217,7 +220,7 @@ def update(start,tag):
         authorize(start,ready(),build)
         run([USB,'--install',app],timeout=220,log=STATE/'install-error.log')
         if version()!=build:raise Stop('安装回执不一致。请打开应用核对版本。')
-    return f'已升级到构建 {build}。现在可以打开物理板书。'
+    return f'已升级到构建 {build}。现在可以打开书圣模拟器。'
 
 def watch(once):
     last='';nextcheck=0;prior=None;message=''
@@ -264,7 +267,7 @@ def main():
                     print('已从 GitHub 发布版本重新构建并核对签名，未改动设备。')
         else:
             if not a.once:
-                print('物理板书更新器 · 保持窗口打开即可检查新版，按 Control-C 停止。',flush=True)
+                print('书圣模拟器更新器 · 保持窗口打开即可检查新版，按 Control-C 停止。',flush=True)
             watch(a.once)
 
 if __name__=='__main__':

@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Runs only local Catalyst executables in independent, disposable homes.
-# Usage: tools/response-bench.zsh [--baseline ipad-b11|ipad-b10|ipad-b9|ipad-b6|ipad-b5] [--target both|working] [--rounds 20]
-# Use --fractions with ipad-b10 for ratios, ipad-b11 for entire equations.
+# Usage: tools/response-bench.zsh [--baseline ipad-b12|ipad-b11|ipad-b10|ipad-b9|ipad-b6|ipad-b5] [--target both|working] [--rounds 20]
+# Use --fractions with ipad-b10 for ratios, ipad-b11 or ipad-b12 for entire equations.
 # --target working also compares against the last compatible local baseline.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,8 +11,8 @@ import argparse, hashlib, json, math, os, plistlib, re, shutil, statistics, subp
 from pathlib import Path
 
 parser=argparse.ArgumentParser()
-parser.add_argument('--baseline',choices=('ipad-b11','ipad-b10','ipad-b9','ipad-b6','ipad-b5'))
-parser.add_argument('--target',choices=('both','ipad-b11','ipad-b10','ipad-b9','ipad-b6','ipad-b5','working'),default='both')
+parser.add_argument('--baseline',choices=('ipad-b12','ipad-b11','ipad-b10','ipad-b9','ipad-b6','ipad-b5'))
+parser.add_argument('--target',choices=('both','ipad-b12','ipad-b11','ipad-b10','ipad-b9','ipad-b6','ipad-b5','working'),default='both')
 parser.add_argument('--rounds',type=int,default=20)
 parser.add_argument('--fractions',action='store_true')
 args=parser.parse_args()
@@ -23,14 +23,14 @@ project=Path('物理板书.swiftpm')
 out=Path('tmp/response-bench')
 if out.is_symlink() or out.parent.is_symlink():raise RuntimeError('Unexpected symlink in output path')
 if args.fractions:
-    out=out/('equations' if 'ipad-b11' in (args.baseline,args.target) else 'fractions')
+    out=out/('equations' if any(tag in ('ipad-b11','ipad-b12') for tag in (args.baseline,args.target)) else 'fractions')
     if out.is_symlink():raise RuntimeError('Unexpected symlink in fraction output path')
 out.mkdir(exist_ok=True,parents=True)
 probe=Path('tests/response-bench.swift').read_bytes()
 runnerHash=hashlib.sha256(Path('tools/response-bench.zsh').read_bytes()).hexdigest()
 tag=args.baseline or (args.target if args.target.startswith('ipad-') else 'ipad-b10' if args.fractions else 'ipad-b6')
 if args.fractions:
-    if tag not in ('ipad-b10','ipad-b11'):parser.error('Fraction benchmarks require ipad-b10 or ipad-b11')
+    if tag not in ('ipad-b10','ipad-b11','ipad-b12'):parser.error('Fraction benchmarks require ipad-b10 through ipad-b12')
     probe+=b'\n'+Path('tests/formula-pencil.swift').read_bytes()
 if args.target.startswith('ipad-') and args.target!=tag:parser.error('Conflicting baseline and target')
 commit=sp.check_output(['git','rev-parse','--verify',tag+'^{commit}'],text=True).strip()
@@ -152,7 +152,7 @@ def bench(src,label,base,work):
     test.write_bytes(probe)
     sp.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-O','-whole-module-optimization','-parse-as-library',
         *(['-DFRACTION_RESPONSE'] if args.fractions else []),
-        *(['-DEQUATION_RESPONSE'] if args.fractions and tag=='ipad-b11' else []),
+        *(['-DEQUATION_RESPONSE'] if args.fractions and tag in ('ipad-b11','ipad-b12') else []),
         '-module-name','ResponseBench','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
         '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
         '-o',exe,*files,test],check=True)
@@ -176,7 +176,7 @@ def report(data,quiet=False):
            str(rounds)+' measured rounds. One warm-up round is saved separately and excluded from these statistics. Only the intentional pen-up pause is disabled. This is a synthetic Mac test, with no iPad display refresh or physical stylus timing.',
            'Total starts before the first delegate and synthetic drawing assignment. End starts immediately before the end-of-tool delegate. Both finish when the board task returns.',
            'Standalone snapshot repeats a request on the identical page immediately after recognition. The snapshot stage inside each writing scenario measures new ink. Standalone scan reuses the same bitmap.',
-           'Three equations include handwritten E, F, a and equals signs. L zero is added then erased. Pitch 52, script width 1.95 or 2.5 points.' if args.fractions and tag=='ipad-b11' else
+           'Three equations include handwritten E, F, a and equals signs. L zero is added then erased. Pitch 52, script width 1.95 or 2.5 points.' if args.fractions and tag in ('ipad-b11','ipad-b12') else
            'Three ratios share one page. The zero is added to L and erased separately. Pitch is 52 points and script width alternates between 1.95 and 2.5 points.' if args.fractions else
            'The v, mixed and freehand pages repeat the same ink. The varied v, 110-cell page and unmarked extra v vary subpixel placement each round. Marker tests retain the same 110 locks.',
            'Nested stages overlap. A missing stage can indicate a bypass or changed instrumentation. p95 uses nearest rank. Full samples, call counts and build digests are in JSON. Ratios divide the baseline median by the working median.','',

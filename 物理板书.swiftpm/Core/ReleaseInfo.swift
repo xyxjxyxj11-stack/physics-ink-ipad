@@ -49,8 +49,8 @@ struct FeedbackText {
     let version:ReleaseInfo
     var detail:String {text.trimmingCharacters(in:.whitespacesAndNewlines)}
     var valid:Bool {!detail.isEmpty && detail.count<=1600}
-    var subject:String {"[物理板书] "+topic.rawValue}
-    var body:String {detail+"\n\n物理板书 "+version.display+" · "+topic.rawValue}
+    var subject:String {"[书圣模拟器] "+topic.rawValue}
+    var body:String {detail+"\n\n书圣模拟器 "+version.display+" · "+topic.rawValue}
     // Only the fixed topic goes in the URL. The user pastes the draft and
     // confirms publication in GitHub. No private content in browser history.
     var issueURL:URL? {

@@ -3,6 +3,7 @@ private final class LocalDefaults {
     static let shared=LocalDefaults()
     func set(_ value:Any,forKey key:String) {}
     func string(forKey key:String)->String? {nil}
+    func double(forKey key:String)->Double {0}
 }
 @main private struct LocalBandProbe {
     @MainActor static func main() {

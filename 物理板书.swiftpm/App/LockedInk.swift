@@ -49,28 +49,7 @@ extension CellGrid {
 /// Bind glyphs to the paths that produced them, not the stroke-fragment object.
 /// A bitmap eraser can split one stroke into several fragments of the same path.
 struct InkBinding:Codable,Sendable {
-    struct Source:Hashable,Codable,Sendable {
-        let uuid:UUID?
-        let time:Int64
-        let seed:UInt32
-        init(_ s:PKStroke) {
-            #if compiler(>=6.4)
-            if #available(iOS 27.0,macCatalyst 27.0,*) {uuid=s.path.id} else {uuid=nil}
-            #else
-            uuid=nil
-            #endif
-            time=Int64((s.path.creationDate.timeIntervalSinceReferenceDate*1000).rounded())
-            seed=s.randomSeed
-        }
-        static func ==(lhs:Self,rhs:Self)->Bool {
-            if let a=lhs.uuid,let b=rhs.uuid {return a==b}
-            return lhs.uuid==rhs.uuid && lhs.time==rhs.time && lhs.seed==rhs.seed
-        }
-        func hash(into hasher:inout Hasher) {
-            if let uuid {hasher.combine(uuid)}
-            else {hasher.combine(time);hasher.combine(seed)}
-        }
-    }
+    typealias Source=InkSource
     var fragment:Fragment
     var paths:Set<Source>
 }
@@ -78,6 +57,7 @@ struct InkBinding:Codable,Sendable {
 struct StrokeMap {
     let areas:[InkBinding.Source:[CGRect]]
     let colors:[InkBinding.Source:String]
+    var isolated=[CellMark:Set<InkSource>]()
     init(drawing:PKDrawing,size:CGSize) {
         var data=[InkBinding.Source:[CGRect]]()
         var shades=[InkBinding.Source:String]()
@@ -102,7 +82,9 @@ struct StrokeMap {
         areas=data
         colors=shades
     }
-    func colored(_ original:InkPage)->InkPage {
+    func colored(_ original:InkPage,retained:[InkBinding]=[])->InkPage {
+        let claimed=Set(retained.flatMap(\.paths))
+        let locked=Set(retained.map{$0.fragment.id})
         if colors.isEmpty {return original}
         let unique=Set(colors.values)
         var result=original
@@ -112,7 +94,8 @@ struct StrokeMap {
             if unique.count==1 {result.rows[r][i].inkColor=unique.first;continue}
             var weights=[String:CGFloat]()
             let rect=v.originalFrame
-            for key in sources(for:rect,cell:v.cell != nil) {
+            let skip=v.cell != nil && !locked.contains(v.id) ? claimed:[]
+            for key in paths(for:v,excluding:skip) {
                 guard let hex=colors[key],let sources=areas[key] else {continue}
                 for area in sources {
                     let a=rect.intersection(area)
@@ -123,13 +106,17 @@ struct StrokeMap {
         }}
         return result
     }
+    func paths(for item:Fragment,excluding:Set<InkSource>)->Set<InkSource> {
+        if let mark=item.cell,let paths=isolated[mark] {return paths.subtracting(excluding)}
+        return sources(for:item.originalFrame,cell:item.cell != nil,excluding:excluding)
+    }
     func touches(_ source:InkBinding.Source,_ rect:CGRect)->Bool {
         areas[source]?.contains(where:{$0.intersects(rect)})==true
     }
-    func sources(for rect:CGRect,cell:Bool=false)->Set<InkBinding.Source> {
+    func sources(for rect:CGRect,cell:Bool=false,excluding:Set<InkBinding.Source>=[])->Set<InkBinding.Source> {
         var paths=Set<InkBinding.Source>()
         var fallback=Set<InkBinding.Source>()
-        for (k,values) in areas {
+        for (k,values) in areas where !excluding.contains(k) {
             for r in values where r.intersects(rect) {
                 let hit=rect.intersection(r)
                 // A wide stroke's antialiased bounds can graze a neighbouring
@@ -347,7 +334,15 @@ struct LockedInk {
         }
         return sorted
     }
+    var ownedPaths:Set<InkSource> {Set(current.flatMap(\.paths))}
+    func paintedPaths(_ items:[Fragment])->Set<InkSource> {
+        let ids=Set(items.map(\.id))
+        return Set(current.lazy.filter{ids.contains($0.fragment.id)}.flatMap(\.paths))
+    }
     mutating func accept(_ fragments:[Fragment],strokes:StrokeMap) {
+        // Never transfer the sign's stroke to a later limit merely because
+        // their bounding rectangles overlap. A past binding has precedence.
+        let claimed=ownedPaths
         var positions=Dictionary(uniqueKeysWithValues:current.enumerated().map{($0.element.fragment.id,$0.offset)})
         for item in fragments {
             if let n=positions[item.id] {
@@ -357,7 +352,7 @@ struct LockedInk {
                 }
                 continue
             }
-            let sources=strokes.sources(for:item.originalFrame,cell:item.cell != nil)
+            let sources=strokes.paths(for:item,excluding:item.cell == nil ? []:claimed)
             guard !sources.isEmpty else {continue}
             current.append(InkBinding(fragment:item,paths:sources))
             positions[item.id]=current.count-1
