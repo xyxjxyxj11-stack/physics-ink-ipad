@@ -137,7 +137,7 @@ struct FormulaOptions: View {
         FormulaBand(start: CellAddress(row: 0, col: 0), kind: kind, count: length, variable: variable)
     }
     private func start(_ intent: Paper.Placement) {
-        if case .add = intent {model.prepareTemplate()} else {model.select(.writing)}
+        model.prepareTemplate()
         paper.beginPlacement(intent)
         dismiss()
     }

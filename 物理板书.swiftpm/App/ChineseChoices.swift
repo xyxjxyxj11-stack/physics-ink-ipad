@@ -1,76 +1,126 @@
 import SwiftUI
 
+/// Both languages use the same tap target and selected state. Give the hint
+/// a second line before forcing a long family name into an ellipsis.
+struct FaceChoiceTitle: View {
+    var code: String? = nil
+    let title: String
+    let hint: String
+    let selected: Bool
+
+    private var name: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let code {
+                Text(code).font(.caption.monospaced().bold()).foregroundStyle(Color.pine)
+            }
+            Text(title).font(.subheadline.weight(.medium))
+        }
+    }
+    private var detail: some View {
+        Text(hint).font(.caption).foregroundStyle(Color.ink.opacity(0.75))
+    }
+    var body: some View {
+        HStack(spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { name; detail }.fixedSize()
+                VStack(alignment: .leading, spacing: 3) { name; detail }
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if selected {
+                Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(Color.pine)
+            }
+        }
+    }
+}
+
+struct PersonalFontChoices: View {
+    @ObservedObject var model: BoardSession
+    let faces: [UserFace]
+    let selected: UserFace?
+    @State private var removing: UserFace?
+
+    var body: some View {
+        if !faces.isEmpty {
+            Text("个人字体").font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                .padding(.top, 8).accessibilityAddTraits(.isHeader)
+            ForEach(faces) { face in
+                let active = face == selected
+                HStack(spacing: 4) {
+                    Button { model.usePersonalFace(face) } label: {
+                        HStack {
+                            Text(face.title).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            if active { Image(systemName: "checkmark.circle.fill") }
+                        }.padding(.vertical, 6).frame(minHeight: 52).contentShape(Rectangle())
+                    }.accessibilityLabel(face.title).accessibilityAddTraits(active ? .isSelected : [])
+                    Button { removing = face } label: {
+                        Image(systemName: "trash").frame(width: 44, height: 44)
+                            .foregroundStyle(Color.ink.opacity(0.75)).contentShape(Rectangle())
+                    }.accessibilityLabel("移除" + face.title)
+                }.buttonStyle(.plain).foregroundStyle(Color.pine).padding(.leading, 16).padding(.trailing, 6)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 15))
+                    .id(face.id)
+            }
+            .alert(item: $removing) { face in
+                Alert(title: Text("移除「\(face.title)」的本机副本？"),
+                      message: Text(face == selected
+                          ? "原文件和笔迹都会保留。将改用「" + (face.english == true ? model.englishFace.title : HanFace.standard.title) + "」。"
+                          : "原文件、笔迹和当前字体都会保留。"),
+                      primaryButton: .destructive(Text("移除")) { model.removePersonalFont(face) },
+                      secondaryButton: .cancel(Text("取消")))
+            }
+        }
+    }
+}
+
 struct ChineseChoices: View {
     @ObservedObject var model: BoardSession
-    @State private var samples=[String:UIImage]()
-    @State private var removing: UserFace?
+    // Seven small bundled samples, shared across tab switches. Keep full
+    // Chinese fonts out of the picker and let the renderer load the chosen one.
+    private static let samples = HanFace.all.reduce(into: [String: UIImage]()) { images, face in
+        images[face.code] = UIImage(contentsOfFile: face.sample.path)
+    }
     var body: some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:10){
-                ForEach(HanFace.all) {face in
-                    let selected=model.renderer.chinese==face
-                    Button {model.chooseChinese(face)} label:{
-                        VStack(alignment:.leading,spacing:7){
-                            HStack {
-                                Text(face.title).font(.subheadline.weight(.medium))
-                                Text(face.hint).font(.caption).foregroundStyle(.secondary)
-                                Spacer(minLength:0)
-                                if selected {
-                                    Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.pine).font(.system(size:20))
-                                }
-                            }
-                            Group {
-                                if let image=samples[face.code] {
-                                    Image(uiImage:image).renderingMode(.template)
-                                        .resizable().scaledToFit().accessibilityHidden(true)
-                                } else {
-                                    Text("初速度与动量守恒").font(.title2)
-                                }
-                            }.frame(maxWidth:268,maxHeight:42,alignment:.leading).frame(height:42)
-                        }.foregroundStyle(Color.ink).padding(.horizontal,16).padding(.vertical,12)
-                            .frame(maxWidth:.infinity,alignment:.leading)
-                            .background(selected ? Color.pine.opacity(0.048):.white,in:RoundedRectangle(cornerRadius:15))
-                            .overlay(RoundedRectangle(cornerRadius:15).strokeBorder(
-                                selected ? Color.pine:Color.ink.opacity(0.09),lineWidth:selected ? 1.6:0.6))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(face.title+"，"+face.hint)
-                        .accessibilityAddTraits(selected ? .isSelected:[])
-                }
-                if model.renderer.hasPersonalFont {
-                    Text("个人字体").font(.subheadline.weight(.medium)).padding(.top,8)
-                    ForEach(model.renderer.myFaces) {face in
-                        let selected=model.renderer.usingPersonal && face==model.renderer.activeFace
-                        HStack(spacing:4) {
-                            Button {model.usePersonalFace(face)} label:{
-                                HStack {
-                                    Label(face.title,systemImage:"textformat").lineLimit(2)
-                                    Spacer()
-                                    if selected {Image(systemName:"checkmark.circle.fill")}
-                                }.frame(minHeight:52).contentShape(Rectangle())
-                            }.accessibilityAddTraits(selected ? .isSelected:[])
-                            Button {removing=face} label:{
-                                Image(systemName:"trash").frame(width:44,height:44).foregroundStyle(.secondary)
-                            }.accessibilityLabel("移除"+face.title)
-                        }.foregroundStyle(Color.pine).padding(.horizontal,14)
-                            .background(.white,in:RoundedRectangle(cornerRadius:15))
+        let personal = model.renderer.usingPersonal ? model.renderer.activeFace : nil
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(HanFace.all) { face in
+                        let selected = model.renderer.chinese == face
+                        Button { model.chooseChinese(face) } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                FaceChoiceTitle(title: face.title, hint: face.hint, selected: selected)
+                                Group {
+                                    if let image = Self.samples[face.code] {
+                                        Image(uiImage: image).renderingMode(.template)
+                                            .resizable().scaledToFit().accessibilityHidden(true)
+                                    } else {
+                                        Text("初速度与动量守恒").font(.title2).lineLimit(1).minimumScaleFactor(0.5)
+                                    }
+                                }.frame(maxWidth: 268, maxHeight: 42, alignment: .leading).frame(height: 42)
+                            }.foregroundStyle(Color.ink).padding(.horizontal, 16).padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(selected ? Color.pine.opacity(0.048) : .white, in: RoundedRectangle(cornerRadius: 15))
+                                .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(
+                                    selected ? Color.pine : Color.ink.opacity(0.09), lineWidth: selected ? 1.6 : 0.6))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(face.title + "，" + face.hint)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(face.id)
                     }
-                }
-                Text("内置字体都可免费离线使用。切换只改变中文外观，原笔迹和公式不动。")
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).padding(.top,8)
-            }.padding(18).frame(maxWidth:640,alignment:.leading).frame(maxWidth:.infinity)
+                    PersonalFontChoices(model: model, faces: model.renderer.chineseFaces, selected: personal)
+                    Text("切换中文字体会更新已排版的中文，原笔迹和公式保持不变。")
+                        .font(.footnote).foregroundStyle(Color.ink.opacity(0.75))
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                }.padding(18).frame(maxWidth: 640, alignment: .leading).frame(maxWidth: .infinity)
+            }.onAppear {
+                if let id = personal?.id ?? model.renderer.chinese?.id { scroll.scrollTo(id) }
+            }
         }.background(Color.mist)
             .navigationTitle("中文字体").navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                guard samples.isEmpty else {return}
-                var loaded=[String:UIImage]()
-                for face in HanFace.all {loaded[face.code]=UIImage(contentsOfFile:face.sample.path)}
-                samples=loaded
-            }
-            .alert(item:$removing){face in
-                Alert(title:Text("移除「\(face.title)」的本机副本？"),
-                      message:Text("保留原文件和所有笔迹。如果正在使用这款字体，将恢复志莽行。"),
-                      primaryButton:.destructive(Text("移除")){model.removePersonalFont(face)},
-                      secondaryButton:.cancel(Text("取消")))
-            }
+            .toolbarBackground(Color.mist, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
     }
 }

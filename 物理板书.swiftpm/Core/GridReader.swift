@@ -21,10 +21,20 @@ struct GridReader {
                 #"\approx"#,#"\le"#,#"\ge"#,#"\to"#,#"\partial"#,#"\sum"#,#"\mp"#,#"\ne"#].contains(s)
     }
     static func operatorSign(_ g:Gray,_ b:Box)->String? {
-        guard b.width>=8 else {return nil}
-        if b.width>=b.height*3,
-           let center=g.inkBox(Box(b.l,b.cy,b.r,b.cy+1),below:185),
-           center.width*4>=b.width*3 {return "-"}
+        guard b.width>=8,b.height>0,b.shared(g.bounds)==b else {return nil}
+        // Sparse dots can span a whole row. Require continuous horizontal
+        // coverage, allowing the bar itself to slope within its strip.
+        func hasBar(_ strip:Box,vertical:Bool=false)->Bool {
+            var run=0
+            let along=vertical ? strip.t..<strip.b : strip.l..<strip.r
+            let across=vertical ? strip.l..<strip.r : strip.t..<strip.b
+            for i in along {
+                if across.contains(where:{g.pixels[vertical ? i*g.width+$0:$0*g.width+i]<185}) {run+=1}
+                else {run=0}
+                if run*4>=(vertical ? b.height:b.width)*3 {return true}
+            }
+            return false
+        }
         if b.width>8,b.height>8,b.height*10>b.width*6,b.height*10<b.width*16 {
             // Two narrow crossing strokes, in a row of mathematical symbols.
             let w=b.width,h=b.height
@@ -34,7 +44,8 @@ struct GridReader {
             let right=g.inkBox(Box(b.r-w/4,b.t,b.r,b.b),below:185)
             if let top,let bottom,let left,let right,
                top.width*10<w*4,bottom.width*10<w*4,left.height*10<h*4,right.height*10<h*4,
-               abs(top.cx-b.cx)*5<w,abs(bottom.cx-b.cx)*5<w,abs(left.cy-b.cy)*5<h,abs(right.cy-b.cy)*5<h {
+               abs(top.cx-b.cx)*5<w,abs(bottom.cx-b.cx)*5<w,abs(left.cy-b.cy)*5<h,abs(right.cy-b.cy)*5<h,
+               hasBar(b),hasBar(b,vertical:true) {
                 return "+"
             }
         }
@@ -47,9 +58,14 @@ struct GridReader {
             }
             if ys.count==2 && ys.allSatisfy({ r in
                 guard let line=g.inkBox(Box(b.l,r.lowerBound,b.r,r.upperBound),below:185) else {return false}
-                return line.width*4>=3*b.width && line.width>=3*line.height
+                return line.width*4>=3*b.width && line.width>=3*line.height && hasBar(line)
             }) {return "="}
         }
+        // With unequal pressure the thicker bar of '=' can occupy the
+        // middle scan line. Check for both strokes before accepting '-'.
+        if b.width>=b.height*3,
+           let center=g.inkBox(Box(b.l,b.cy,b.r,b.cy+1),below:185),
+           center.width*4>=b.width*3,hasBar(b) {return "-"}
         return nil
     }
     static func shapeV(_ g:Gray,_ b:Box)->Bool {
@@ -116,6 +132,16 @@ struct GridReader {
         guard let box=g.inkBox(below:185) else {return nil}
         if mode == .chinese && t.hasHan && t.count==1 && ocr.score>0.20 {
             return (.text,t,ocr.score<0.78 ? "核对汉字":"")
+        }
+        if mode == .english {
+            // Explicit templates and reserved indices take the physics path
+            // before choose(). Plain English occupies a full text cell.
+            let raw=ocr.value.trimmingCharacters(in:.whitespacesAndNewlines)
+            if raw.count==1,let ch=raw.first,ocr.score>=0.45,
+               (ch.isASCII && ch.isPunctuation || "‘’“”–—…".contains(ch)) {
+                return (.text,raw,ocr.score<0.85 ? "核对英文标点":"")
+            }
+            if ocr.score>=0.78,raw.contains(where:{!$0.isASCII && $0.isLetter}) {return nil}
         }
         if script && mode != .english && mode != .chinese {
             let round=["0","O","o","○","〇","。","◯","∘",#"\circ"#,#"\bigcirc"#]
@@ -242,10 +268,12 @@ struct GridReader {
             selected=m;ambiguous=true
         }
         guard !selected.isEmpty else {return nil}
-        if selected=="%" {selected=#"\%"#}
-        if mode == .english && selected.count==1 && selected.first?.isLetter==true {
-            return (.text,selected,ambiguous ? "核对英文字母":"")
+        if mode == .english {
+            guard selected.count==1,let ch=selected.first,ch.isASCII,
+                  ch.isLetter || ch.isNumber || ch.isPunctuation || "+=<>".contains(ch) else {return nil}
+            return (.text,selected,ambiguous ? "核对英文字符":"")
         }
+        if selected=="%" {selected=#"\%"#}
         return (.formula,selected,ambiguous ? "核对符号和大小写":"")
     }
     private func read(_ g:Gray,mode:CellMode,script:Bool,tall:Bool,prior:Reading?=nil)throws->Answer? {
@@ -318,10 +346,11 @@ struct GridReader {
         let regular=labels.isEmpty ? scan.tiles:scan.tiles.filter{!labels.contains($0.at)}
         let grid=grid.resolving(regular,on:page,mathOnly:mode.math)
         let ordinary=regular.filter{grid.role($0.at)==nil}
-        let relations=Set(ordinary.filter { Self.operatorSign(page,$0.ink)=="=" }.map{$0.at.row})
+        let related=GridWords.relationCells(page,tiles:ordinary)
         let (hints,han)=try GridWords.bilingual(page,grid:grid,tiles:regular.prefix(180).filter{grid.role($0.at)==nil},
-                                               reader:words,mode:mode,relations:relations)
+                                               reader:words,mode:mode,relations:Set(related.map(\.row)),related:related)
         var list=[Fragment](),skipped=scan.skipped
+        var prose=[CellAddress:Reading]()
         var alternateHan=[CellAddress:String](),possibleLatinA=Set<CellAddress>()
         for tile in scan.tiles.prefix(180) {
             try Task.checkCancellation()
@@ -331,9 +360,13 @@ struct GridReader {
                 let label=fields.first{$0.at==tile.at}
                 if label != nil {contextual = .physics}
                 else if let role {contextual = role == .math && mode == .greek ? .greek:.physics}
-                else {contextual = mode == .auto && relations.contains(tile.at.row) && !han.contains(tile.at) ? .physics:mode}
+                else {contextual = mode == .auto && related.contains(tile.at) && !han.contains(tile.at) ? .physics:mode}
                 var samples=grid.samples(tile,on:page,mode:contextual)
-                let hint=tile.fixed.isEmpty ? hints[tile.at]:nil
+                var hint=tile.fixed.isEmpty ? hints[tile.at]:nil
+                if hint==nil,tile.fixed.isEmpty,!grid.mixedScripts,
+                   contextual == .auto || contextual == .english,samples.map(\.slot)==[.whole] {
+                    hint=try GridWords.lowMark(page,tile:tile,near:ordinary,reader:words)
+                }
                 if hint != nil {samples=[CellGrid.Sample(slot:.whole,box:tile.ink)]}
                 var initial:Reading?
                 if contextual == .auto && tile.fixed.isEmpty && hint==nil {
@@ -362,9 +395,13 @@ struct GridReader {
                     else {
                         if assist,type == .chinese,sample.slot == .whole {initial=try words.read(crop)}
                         answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)
+                        if type == .auto,!grid.mixedScripts,sample.slot == .whole,let initial,
+                           !related.contains(tile.at),answer?.kind != .text {
+                            prose[tile.at]=initial
+                        }
                         if assist,type == .physics,mode != .greek,role==nil,label==nil,tile.fixed.isEmpty,
                            sample.slot == .whole,answer?.value == #"\alpha"#,answer?.note.isEmpty==false,
-                           relations.contains(tile.at.row) {
+                           related.contains(tile.at) {
                             // Reuse the two cached predictions for this same crop.
                             let text=try words.read(crop),symbol=try math.read(crop)
                             if text.value=="a",text.score>=0.95,symbol.score<0.70 {
@@ -431,6 +468,9 @@ struct GridReader {
             if out.isEmpty {skipped+=1}
             list+=out
         }
+        if !prose.isEmpty {
+            GridWords.resolveProse(&list,readings:prose,grid:grid,locked:locked)
+        }
         if !alternateHan.isEmpty,list.count>=4,(mode == .auto || mode == .chinese),scan.tiles.count<=180 {
             GridWords.resolveHan(&list,alternates:alternateHan,titles:library.hanTitles)
         }
@@ -443,7 +483,7 @@ struct GridReader {
                 var start=0
                 for j in 0...row.count {
                     if j<row.count,let mark=row[j].cell,grid.role(mark.at)==nil,
-                       !(row[j].kind == .text && row[j].text.hasHan) {continue}
+                       row[j].kind != .text {continue}
                     if j-start>=4 {
                         var region=Array(row[start..<j])
                         improve(&region,grid:grid,possibleLatinA:possibleLatinA)

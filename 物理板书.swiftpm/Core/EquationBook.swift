@@ -34,7 +34,7 @@ enum EquationSpelling {
     private static let superGlyph=Array("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺")
     private static let subGlyph=Array("₀₁₂₃₄₅₆₇₈₉₋₊")
     private static let numerals=Array("0123456789-+")
-    static func key(_ raw:String)->String {
+    static func key(_ raw:String,additionalCommands:[String:String]=[:])->String {
         var s=raw
         if s.contains("\\") {
             s=s.replacingRx(#"\\(?:mathrm|operatorname\*?|text|mathit|mathbf|mathcal)\s*\{([a-zA-Z]+)\}"#,"$1")
@@ -49,7 +49,7 @@ enum EquationSpelling {
                 let b=i
                 while i<a.count && a[i].isASCII && a[i].isLetter {i+=1}
                 let name=String(a[b..<i])
-                out += commands[name] ?? ("\\"+name)
+                out += commands[name] ?? additionalCommands[name.lowercased()] ?? ("\\"+name)
                 continue
             }
             if let j=superGlyph.firstIndex(of:c) {out.append("^");out.append(numerals[j]);continue}
@@ -234,7 +234,8 @@ struct EquationIndex:Sendable {
         // If the equation reader broke a formula but the independent text recognizer
         // returned a complete relation verbatim, allow recovery for short equations.
         guard suffix.isEmpty, hint.count>=4,hint.count<60,let clean=verbatim(hint),
-              let equal=key.firstIndex(of:"="), key.prefix(through:equal).lowercased()==hint.prefix(through:hint.firstIndex(of:"=")!).lowercased(),
+              let equal=key.firstIndex(of:"="),let hintEqual=hint.firstIndex(of:"="),
+              key.prefix(through:equal).lowercased()==hint.prefix(through:hintEqual).lowercased(),
               !key.hasRx(#"[0-9+\-±×÷√\^_]"#), !hint.hasRx(#"[0-9+\-±×÷√\^_]"#),
               key.hasSuffix("\\") || key.hasSuffix("=") || key.contains(#"\operatorname"#) else {return (input,"")}
         return (clean.tex,"已按文字结果恢复「"+clean.title+"」，请核对")
@@ -254,5 +255,94 @@ struct EquationIndex:Sendable {
             best[v.id]=max(score,best[v.id] ?? Int.min)
         }
         return best.sorted{a,b in a.value==b.value ? a.key<b.key:a.value>b.value}.prefix(limit).map(\.key)
+    }
+}
+
+/// Search spellings are for the picker only. In particular, slash notation
+/// and unmarked digits never enter the recognition or correction index.
+struct FormulaSearch {
+    let entry: EquationEntry
+    private let words: String
+    private let math: String
+    // Retain Greek glyphs in the search key. Converting ξ and ψ to ASCII
+    // made them match English fragments inside "maximum" and "epsilon".
+    private static let greek: [String:String] = [
+        "alpha":"α","beta":"β","gamma":"γ","delta":"δ","epsilon":"ε","zeta":"ζ",
+        "eta":"η","theta":"θ","iota":"ι","kappa":"κ","lambda":"λ","mu":"μ",
+        "nu":"ν","xi":"ξ","omicron":"ο","pi":"π","rho":"ρ","sigma":"σ",
+        "tau":"τ","upsilon":"υ","phi":"φ","chi":"χ","psi":"ψ","omega":"ω",
+        "varepsilon":"ε","vartheta":"θ","varphi":"φ","varrho":"ρ","varsigma":"σ","varpi":"π"
+    ]
+    private static let spelledGreek = Dictionary(uniqueKeysWithValues:
+        greek.filter { !$0.key.hasPrefix("var") }.map { (Character($0.value),$0.key) })
+    private let spelledMath:String
+    private let greekWords:Set<String>
+    private static let symbols: [Character:String] = [
+        "−":"-","－":"-","×":"*","·":"*","⋅":"*","√":"sqrt","∝":"propto","∞":"infty","÷":"frac","∑":"sum","≈":"approx","⁄":"/","∕":"/","’":"'"
+    ]
+
+    private static func key(_ text: String) -> String {
+        // Read Unicode scripts before compatibility folding turns them into
+        // plain digits. A written v₂ and v² must remain distinguishable.
+        let scripts=ScienceStyle.scripts(text.replacingOccurrences(of:"₁/₂",with:"_{1/2}"))
+        let source=EquationSpelling.key(scripts,additionalCommands:greek).replacingOccurrences(of:#"\mathrm"#,with:"")
+        var key = ""
+        for c in source.precomposedStringWithCompatibilityMapping.lowercased() {
+            if c.isWhitespace || "\\{},;~$".contains(c) { continue }
+            if let symbol = symbols[c] { key.append(symbol) } else { key.append(c) }
+        }
+        return key
+    }
+
+    static func terms(_ query:String) -> [String] {
+        // Keep spaced arithmetic together so the signs and digits remain
+        // in order. Multi-word names and mixed topic queries use all terms.
+        let input=query.contains("/") ? query.replacingRx(#"\s*([=/])\s*"#,"$1")
+            .replacingRx(#"\(\s+"#,"(").replacingRx(#"\s+\)"#,")") : query
+        return input.split(whereSeparator: \.isWhitespace).map { key(String($0)) }.filter { !$0.isEmpty }
+    }
+
+    private static func spelling(_ tex:String) -> String {
+        var forms=[key(tex)]
+        if tex.contains("frac") {
+            var flat=EquationSpelling.key(tex,additionalCommands:greek).replacingRx(#"([_^])\{([^{}]+)\}"#,"$1$2")
+            // Reduce the innermost pairs first, including (F/A)/(ΔL/L₀).
+            // Only bundled catalogue entries go through this conversion.
+            for _ in 0..<4 {
+                let next=flat.replacingRx(#"÷\{([^{}]+)\}\{([^{}]+)\}"#,"$1/$2")
+                if next==flat { break }
+                flat=next
+            }
+            if !flat.contains("÷") { forms.append(key(flat)) }
+        }
+        let result=forms.joined(separator:" ")
+        let bare=result.filter { !"^_".contains($0) }
+        return result==bare ? result:result+" "+bare
+    }
+
+    init(_ entry:EquationEntry,unitLabel:String="") {
+        self.entry=entry
+        let labels=[entry.id,entry.zh,entry.en,entry.topic,entry.unit,unitLabel]
+        words=labels.map(Self.key).joined(separator:" ")
+        greekWords=Set(labels.joined(separator:" ").lowercased().split(whereSeparator:{!$0.isLetter})
+            .compactMap{Self.greek[String($0)]})
+        math=([entry.tex]+entry.aliases).map(Self.spelling).joined(separator:" ")
+        spelledMath=math.map{Self.spelledGreek[$0] ?? String($0)}.joined()
+    }
+
+    func contains(_ term:String) -> Bool {
+        if let greek=Self.greek[term] {
+            return math.contains(greek) || words.contains(greek) || greekWords.contains(greek)
+        }
+        if math.contains(term) || words.contains(term) || greekWords.contains(term) { return true }
+        if term.count>1 && spelledMath.contains(term) {return true}
+        // Permit an explicit product where the catalogue juxtaposes
+        // factors. Never discard an operator at the start/end of a query.
+        let compact=term.contains("*")
+            ? term.replacingRx(#"(?<=[\p{L}\d)])\*(?=[\p{L}\d(])"#,"") : term
+        if compact != term && (math.contains(compact) || spelledMath.contains(compact)) {return true}
+        guard compact.contains("/") else {return false}
+        let flat=compact.filter { !"()".contains($0) }
+        return math.contains(flat) || spelledMath.contains(flat)
     }
 }

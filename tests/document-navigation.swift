@@ -289,6 +289,41 @@ extension Paper {
                 return paper.document?.page == page && paper.document?.id == doc.id &&
                        (area.map { focused($0) } ?? fit)
             }, verify: check)
+            // A partial editable backup can retain nonconsecutive leaves of
+            // the same underlying PDF. Its original page numbers are stable.
+            let partialRoot = root.appendingPathComponent("partial", isDirectory: true)
+            try FileManager.default.createDirectory(at: partialRoot, withIntermediateDirectories: false)
+            let seed = Paper(testFolder: partialRoot)
+            let partialID = UUID()
+            try data.write(to: seed.sourceURL(partialID))
+            try seed.storeIndex(Book(pages: [Leaf(source: partialID, number: 2),
+                                             Leaf(source: partialID, number: 5)]))
+            let partial = Paper(testFolder: partialRoot)
+            partial.scroll.frame = CGRect(x: 0, y: 0, width: 700, height: 530)
+            partial.scroll.layoutIfNeeded()
+            guard let part = partial.document else { throw InkError.problem("Partial PDF missing") }
+            let reader = DocumentReader(url: part.url)
+            let chapters = try await reader.chapters(in: Set(part.rows.keys))
+            try check(part.page == 2 && part.rows == [2:0, 5:1] &&
+                      chapters.map(\.title) == ["Thermal motion", "Scan sheet"] &&
+                      chapters.map(\.depth) == [0,0] && chapters.map(\.page) == [2,5],
+                      "partial PDF starts on original page two, hides unavailable chapters and rebases depth")
+            let preview = try Gray.decode(await reader.thumbnail(on: 2, width: 252))
+            try check(NavFixture.flagVisible(preview, page: 2), "partial thumbnail uses the original rotated page")
+            partial.jump(in: partialID, page: 5, area: nil)
+            partial.jump(in: partialID, page: 3, area: nil)
+            try check(partial.index == 1 && partial.document?.page == 5, "a missing source page cannot open a neighbor")
+            var hits = [DocumentEntry]()
+            try await reader.search("Mechanics", pages: part.rows.keys.sorted()) { hits += $0.hits }
+            guard hits.count == 1, let result = hits.first, let area = result.area else {
+                throw InkError.problem("Unexpected result from an omitted chapter")
+            }
+            partial.jump(in: partialID, page: result.page, area: area)
+            partial.scroll.layoutIfNeeded()
+            let target = CGPoint(x: area.midX * partial.size.width, y: area.midY * partial.size.height)
+            try check(partial.index == 0 && partial.document?.page == 2 &&
+                      partial.scroll.bounds.contains(partial.scroll.surface.convert(target, to: partial.scroll)),
+                      "search result on a retained paragraph returns from original page five to two")
         }
         paper.go(0)
         jump(1)

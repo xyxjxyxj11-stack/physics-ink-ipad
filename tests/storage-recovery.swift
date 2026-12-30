@@ -105,6 +105,26 @@ extension Paper {
         try check(try blockedLink.storageBlocked && blockedLink.initialError != nil &&
                   !fm.fileExists(atPath: blockedLink.file.path) && Data(contentsOf: copy(drawing)) == pen,
                   "a symlink posing as a private relief area cannot import from or write into another notebook")
+        let metadataRoot = try dir("metadata")
+        let metadata = LocalPaperStorage(root: metadataRoot)
+        let sidecar = metadataRoot.appendingPathComponent("fixed-" + UUID().uuidString + ".json")
+        let missing = metadataRoot.appendingPathComponent("absent")
+        try check(!metadata.missingMetadata(sidecar), "a sheet that never had metadata is still exportable")
+        try fm.createSymbolicLink(at: sidecar, withDestinationURL: missing)
+        try check(metadata.missingMetadata(sidecar), "a dangling layout link cannot silently disappear from a backup")
+        try fm.removeItem(at: sidecar)
+        let relief = try metadata.reliefFolder(create: false)
+        try fm.createSymbolicLink(at: relief, withDestinationURL: missing)
+        try check(metadata.missingMetadata(sidecar), "unavailable recovery storage cannot prove missing metadata was empty")
+        var blocked = false
+        do {
+            _ = try metadata.loadMetadata(sidecar, label:"排版", hasWriting:true, decode: { $0 }, warn: { _ in })
+        } catch { blocked = true }
+        try check(blocked && !fm.fileExists(atPath:sidecar.path), "opening a page warns without inventing a missing sidecar")
+        try fm.removeItem(at: relief)
+        let recovered = try metadata.reliefFolder(create: true).appendingPathComponent(sidecar.lastPathComponent)
+        try Data("[]".utf8).write(to: recovered)
+        try check(!metadata.missingMetadata(sidecar), "a deliberately cleared mirror is exempt from recovery")
         let staging = try dir("staging")
         LocalPaperStorage.beforeWrite = { url in
             if url.lastPathComponent == "Pages.json" { throw CocoaError(.fileWriteOutOfSpace) }

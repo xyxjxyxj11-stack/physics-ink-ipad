@@ -3,6 +3,7 @@
 import Foundation
 import UIKit
 import PencilKit
+import PDFKit
 
 @main struct PortraitEraserProbe {
     @available(iOS 27.0, *)
@@ -112,6 +113,68 @@ extension Paper {
                 abs(expected.width-actual.width) <= 1 && abs(expected.height-actual.height) <= 1
             print("CropBox + rotation",degrees,actual,ok ? "PASS":"FAIL")
             if !ok {exit(1)}
+        }
+        // PDFKit draws the crop/rotation itself. Applying it twice shifts
+        // annotations away from the original question or clips them off.
+        let red=CGRect(x:115,y:45,width:32,height:14),blue=CGRect(x:208,y:45,width:35,height:15)
+        func checks(_ image: CGImage,_ source: CGPDFPage,_ target: CGSize) -> Bool {
+            let w=Int(target.width),h=Int(target.height)
+            guard let c=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)
+            else {return false}
+            let rect=CGRect(origin:.zero,size:target)
+            c.setFillColor(gray:1,alpha:1)
+            c.fill(rect)
+            c.draw(image,in:rect)
+            let bytes=c.data!.assumingMemoryBound(to:UInt8.self)
+            var square=CGRect.null,line=CGRect.null
+            for y in 0..<h {for x in 0..<w {
+                let k=(y*w+x)*4,r=Int(bytes[k]),g=Int(bytes[k+1]),b=Int(bytes[k+2])
+                let point=CGRect(x:x,y:h-y-1,width:1,height:1)
+                if r>g+120 && r>b+120 {square=square.union(point)}
+                if b>g+120 && b>r+120 {line=line.union(point)}
+            }}
+            let tx=source.getDrawingTransform(.cropBox,rect:rect,rotate:0,preserveAspectRatio:false)
+            func matches(_ actual:CGRect,_ expected:CGRect)->Bool {
+                let goal=expected.applying(tx)
+                return !actual.isEmpty && goal.insetBy(dx:-2,dy:-2).contains(actual)
+                    && actual.insetBy(dx:-2,dy:-2).contains(goal)
+            }
+            return matches(square,red) && matches(line,blue)
+        }
+        for i in 0..<4 {
+            let angle=i*90
+            guard let source=PDFDocument(data:fixture(angle)),let first=source.page(at:0) else {exit(1)}
+            for visible in [true,false] {
+                let frame=visible ? red:red.offsetBy(dx:55,dy:0)
+                let box=PDFAnnotation(bounds:frame,forType:.square,withProperties:nil)
+                box.color = .red
+                box.interiorColor = .red
+                box.shouldDisplay=visible
+                box.shouldPrint=true
+                first.addAnnotation(box)
+            }
+            let ink=PDFAnnotation(bounds:blue,forType:.ink,withProperties:nil)
+            let stroke=UIBezierPath()
+            stroke.move(to:.zero)
+            stroke.addLine(to:CGPoint(x:33,y:12))
+            ink.color = .blue
+            let border=PDFBorder()
+            border.lineWidth=4
+            ink.border=border
+            ink.add(stroke)
+            first.addAnnotation(ink)
+            let url=folder.appendingPathComponent("annotated-\(angle).pdf")
+            guard source.write(to:url) else {exit(1)}
+            try paper.importPDF(url)
+            let data=try paper.exportPDF()
+            let target=i%2==0 ? CGSize(width:300,height:200):CGSize(width:200,height:300)
+            guard let original=paper.bgPage,let screen=paper.scroll.background.image?.cgImage,
+                  let provider=CGDataProvider(data:data as CFData),let doc=CGPDFDocument(provider),
+                  let output=doc.page(at:1),let exported=PDFSheet.raster(output,size:target) else {exit(1)}
+            let display=checks(screen,original,target),pdf=checks(exported,original,target)
+            print("PDF annotations",angle,"visible",display,"export",pdf)
+            guard display,pdf else {exit(1)}
         }
         // Simulate an older import that already carries handwriting. Its PDF
         // body must stay in the pre-upgrade position below the existing strokes.

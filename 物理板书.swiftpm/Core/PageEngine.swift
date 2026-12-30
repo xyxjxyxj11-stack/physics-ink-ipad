@@ -220,18 +220,52 @@ actor PageEngine {
         guard library.bonus(updated)==0 else {return nil}
         return updated
     }
+    /// Touching letters and rule can be read as a single Han glyph or
+    /// duplicate a variable. Reconsider only a ruled stack. Both independent
+    /// readers must agree on each isolated letter, including its case.
+    private func singleLetterRatio(_ image:Gray,_ box:Box) throws -> String? {
+        guard let pair=PageLayout.uprightRatio(image,box),let words=lines,let math=equations else {return nil}
+        var letters=[String]()
+        for part in [pair.top,pair.bottom] {
+            try Task.checkCancellation()
+            let crop=cut(image,part)
+            let line=try words.read(crop),letter=line.value.tight
+            guard line.score>0.96,letter.utf8.count==1,letter.first?.isLetter==true else {return nil}
+            let result=try math.read(crop)
+            let token=GridReader.shortMath(result.value).replacingRx(#"^\\mathsf\{([A-Za-z])\}$"#,"$1")
+            guard result.score>0.82,token==letter else {return nil}
+            letters.append(letter)
+        }
+        return "\\frac{"+letters[0]+"}{"+letters[1]+"}"
+    }
     private func vertical(_ im:Gray,box:Box) throws -> Fragment? {
         guard box.height*10>=box.width*15,box.width>11 else {return nil}
         let possibleRule=PageLayout.fractionStroke(im,box)
+        let measured=PageLayout.uprightLetterCount(im,box)
         var highest:Float = 0
         var chosen:Fragment?
         var uncertain=false
-        for (count,strip) in try CharacterLayout.columnStrips(im,box) {
+        for (count,strip) in try CharacterLayout.columnStrips(im,box,measuredCount:measured) {
             try Task.checkCancellation()
-            guard let read=try lines?.read(strip),read.value.tight.count==count else {continue}
+            guard var read=try lines?.read(strip) else {continue}
+            if measured==count,!read.value.hasHan,read.value.contains(where:{$0.isASCII && $0.isLetter}),
+               read.score<=0.93 || read.lowest<=0.78 || read.value.tight.count != count,
+               let packed=CharacterLayout.compactColumn(strip,count:count),
+               let retry=try lines?.read(packed),retry.value.tight.count==count,
+               retry.value.tight.allSatisfy({$0.isASCII && $0.isLetter}),
+               retry.score>read.score || read.value.tight.count != count {
+                read=retry
+            }
             let value=read.value.tight
+            guard value.count==count else {continue}
             let pureHan=value.allSatisfy{String($0).hasHan}
-            if possibleRule && !pureHan {continue}
+            if !pureHan {
+                let latin=value.contains{$0.isASCII && $0.isLetter}
+                if latin {
+                    guard measured==count,value.allSatisfy({$0.isASCII && ($0.isLetter || $0.isNumber) || String($0).hasHan}) else {continue}
+                    if count>=3,read.score>=0.74,read.lowest>=0.38 {uncertain=true}
+                } else if possibleRule {continue}
+            }
             if pureHan,count>=3,read.score>=0.74,read.lowest>=0.38,
                abs(Double(box.height)/Double(box.width)-Double(count))<1 {
                 uncertain=true
@@ -249,8 +283,8 @@ actor PageEngine {
         }
         return chosen
     }
-    /// Only group adjacent glyphs when column OCR finds Chinese. Protect
-    /// uncertain columns as ink. This does not depend on a particular grid.
+    /// Latin and bilingual columns need both independent glyph geometry
+    /// and column OCR. A stack of numbers alone is ambiguous with math.
     private func resolvedBands(_ page:Gray,rows:[Box],assist:Bool) throws -> [Box] {
         let candidates=PageLayout.uprightCandidates(page,rows)
         guard !candidates.isEmpty, candidates != rows else {return rows}
@@ -260,7 +294,8 @@ actor PageEngine {
             let key=Key(width:image.width,bytes:Data(image.pixels),assist:assist)
             guard let ink=image.inkBox(below:185),
                   let f=try results[key] ?? vertical(image,box:ink),f.vertical==true,
-                  f.kind == .ink || f.text.allSatisfy({String($0).hasHan}) else {continue}
+                  f.kind == .ink || f.text.allSatisfy({String($0).hasHan}) ||
+                    f.text.contains(where:{$0.isASCII && $0.isLetter}) else {continue}
             verified.append((key,f))
         }
         guard !verified.isEmpty else {return rows}
@@ -286,7 +321,9 @@ actor PageEngine {
         let shortScript=Physics.compactScript(text:raw,crop:im)
         let expression = raw.hasMath || shortScript != nil || raw.hasRx(#"[α-ωA-Za-z][₀-₉0-9]"#)
         var item=Fragment(kind:.text,text:raw,latex:"",note:"",source:im.png() ?? Data())
-        if isWord && (!raw.hasMath || (raw.hasHan && !raw.hasRx(#"[=≈+\^]"#))) && c.score>0.52 {
+        if raw.tight.count<=2,(!raw.hasHan || c.score<0.94),let fraction=try singleLetterRatio(im,ink) {
+            item.kind = .formula;item.latex=fraction;item.note="按分数线两侧的笔迹排版，请核对分子和分母"
+        } else if isWord && (!raw.hasMath || (raw.hasHan && !raw.hasRx(#"[=≈+\^]"#))) && c.score>0.52 {
             if c.score<0.82 || c.lowest<0.36 {item.note="核对文字"}
         } else if im.height>130 && im.width>135 && !expression && c.score<0.65 && !PageLayout.fractionStroke(im,ink) {
             item.kind = .ink;item.note="可能是图形，保留原笔迹"

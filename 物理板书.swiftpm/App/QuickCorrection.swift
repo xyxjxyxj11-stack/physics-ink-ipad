@@ -80,33 +80,50 @@ struct RecentTypefaces:View {
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
-            VStack(spacing:0){
-                ForEach(model.recentEnglish) { face in
-                    Button {model.chooseEnglish(face);dismiss()} label:{
-                        HStack(spacing:11){
-                            Text(face.code).font(.caption.monospaced().bold()).foregroundStyle(Color.pine)
-                            VStack(alignment:.leading,spacing:3) {
-                                Text(face.title).font(.caption).foregroundStyle(.secondary)
-                                EnglishSample(face,size:25)
-                                    .lineLimit(1).minimumScaleFactor(0.68)
-                            }
-                            Spacer(minLength:1)
-                            if model.englishFace==face {Image(systemName:"checkmark").foregroundStyle(Color.pine)}
-                        }.frame(maxWidth:.infinity,minHeight:70,alignment:.leading)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(face.title)
-                    Divider()
-                }
-                NavigationLink {EnglishChoices(model:model)} label:{
-                    HStack {
-                        Text("全部英文字体").font(.subheadline)
-                        Spacer()
-                        Image(systemName:"chevron.right").font(.footnote)
-                    }.frame(minHeight:48).contentShape(Rectangle())
-                }
-                Spacer(minLength:0)
-            }.padding(.horizontal,18).foregroundStyle(Color.ink)
+            ScrollView {
+                VStack(spacing:0){
+                    if let personal=model.recentPersonalEnglish {
+                        let active=model.renderer.usingPersonalEnglish
+                        Button {model.usePersonalFace(personal);dismiss()} label:{
+                            HStack(spacing:11) {
+                                Image(systemName:"textformat.abc").foregroundStyle(Color.pine)
+                                Text(personal.title).font(.subheadline).lineLimit(2)
+                                Spacer(minLength:1)
+                                if active {Image(systemName:"checkmark").foregroundStyle(Color.pine)}
+                            }.frame(maxWidth:.infinity,minHeight:54,alignment:.leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("个人字体，"+personal.title)
+                            .accessibilityAddTraits(active ? .isSelected:[])
+                        Divider()
+                    }
+                    ForEach(model.recentEnglish) { face in
+                        Button {model.chooseEnglish(face);dismiss()} label:{
+                            HStack(spacing:11){
+                                Text(face.code).font(.caption.monospaced().bold()).foregroundStyle(Color.pine)
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(face.title).font(.caption).foregroundStyle(.secondary)
+                                    EnglishSample(face,size:25)
+                                        .lineLimit(1).minimumScaleFactor(0.68)
+                                }
+                                Spacer(minLength:1)
+                                if !model.renderer.usingPersonalEnglish && model.englishFace==face {Image(systemName:"checkmark").foregroundStyle(Color.pine)}
+                            }.frame(maxWidth:.infinity,minHeight:70,alignment:.leading)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(face.title)
+                            .accessibilityAddTraits(!model.renderer.usingPersonalEnglish && model.englishFace==face ? .isSelected:[])
+                        Divider()
+                    }
+                    NavigationLink {EnglishChoices(model:model)} label:{
+                        HStack {
+                            Text("全部英文字体").font(.subheadline)
+                            Spacer()
+                            Image(systemName:"chevron.right").font(.footnote)
+                        }.frame(minHeight:48).contentShape(Rectangle())
+                    }
+                }.padding(.horizontal,18).foregroundStyle(Color.ink)
+            }.scrollBounceBehavior(.basedOnSize)
                 .navigationTitle("最近使用").navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Color.mist, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
         }.tint(Color.pine).presentationCompactAdaptation(.popover)
             .frame(idealWidth:360,idealHeight:634)
     }
@@ -117,33 +134,33 @@ enum TypefaceTab:String,Identifiable,CaseIterable {
     var id:String {rawValue}
 }
 
-/// Keep the language name visible even when the face name is too long to fit.
+/// Both languages remain a direct tap away, including in Split View.
 struct TypefaceButtons:View {
     @ObservedObject var model:BoardSession
     let width:CGFloat
     @Binding var selection:TypefaceTab?
     private func choice(_ tab:TypefaceTab,face:String)->some View {
-        Button {selection=tab} label:{
+        let compact=width<540
+        return Button {selection=tab} label:{
             HStack(spacing:4) {
-                Text(width>=540 ? tab.rawValue:"字体").font(.subheadline.weight(.semibold)).fixedSize()
+                Text(tab.rawValue).font(.subheadline.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.68).layoutPriority(1)
                 if width>1080 {
                     Text(face).lineLimit(1).font(.footnote).truncationMode(.middle)
                 }
-                Image(systemName:"chevron.up").font(.caption2)
-            }.padding(.horizontal,width>=540 ? 6:1)
-                .frame(minWidth:44,maxWidth:width>1080 ? (tab == .chinese ? 177:275):nil,minHeight:44)
-                .contentShape(Rectangle())
+                if !compact {Image(systemName:"chevron.up").font(.caption2)}
+            }.padding(.horizontal,compact ? 3:8)
+                .frame(minWidth:44,maxWidth:width>1080 ? (tab == .chinese ? 165:245):nil,minHeight:32)
+                .background(Color.pine.opacity(0.075),in:RoundedRectangle(cornerRadius:9))
+                .frame(minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(Color.pine)
-            .accessibilityLabel(width>=540 ? tab.rawValue:"中英文字体")
-            .accessibilityValue(width>=540 ? face:model.fontLabel+"、"+model.englishFace.title)
+            .accessibilityLabel(tab.rawValue).accessibilityValue(face)
+            .accessibilityIdentifier(tab == .chinese ? "font.chinese":"font.english")
     }
     var body:some View {
-        HStack(spacing:2) {
+        HStack(spacing:width<360 ? 3:6) {
             choice(.chinese,face:model.fontLabel)
-            if width>=540 {
-                Divider().frame(height:16)
-                choice(.english,face:model.englishFace.title)
-            }
+            choice(.english,face:model.englishLabel)
         }
     }
 }
@@ -151,6 +168,7 @@ struct TypefaceButtons:View {
 struct TypefaceSheet:View {
     @ObservedObject var model:BoardSession
     @State var tab:TypefaceTab
+    var importFont:()->Void = {}
     @State private var recent=false
     @Environment(\.dismiss) private var dismiss
     var body:some View {
@@ -163,6 +181,19 @@ struct TypefaceSheet:View {
                 case .chinese: ChineseChoices(model:model)
                 case .english: EnglishChoices(model:model)
                 }
+                Divider()
+                HStack(spacing:4) {
+                    AuthorizedFontImport(title:"导入字体") {importFont();dismiss()}
+                    Spacer(minLength:0)
+                    Menu {
+                        Picker("中英文排版字重",selection:Binding(get:{model.printWeight},set:model.chooseWeight)) {
+                            ForEach(PrintWeight.allCases,id:\.self) {Text($0.rawValue).tag($0)}
+                        }
+                    } label: {
+                        Label("字重 · "+model.printWeight.rawValue,systemImage:"bold").frame(minHeight:44)
+                    }.accessibilityLabel("中英文排版字重").accessibilityValue(model.printWeight.rawValue)
+                }.font(.subheadline.weight(.medium)).padding(.horizontal,18)
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
             .navigationTitle("字体").navigationBarTitleDisplayMode(.inline)
             .toolbar {

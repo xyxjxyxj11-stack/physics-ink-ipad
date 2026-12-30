@@ -8,16 +8,33 @@ struct UpdateNotice:Codable,Equatable,Sendable {
     let active:Bool
     let request:String
     let published:Double
-    init(build:Int,automatic:Bool,active:Bool,request:UUID?,date:Date) {
+    init(build:Int,automatic:Bool,active:Bool,request:UUID?,date:Date,requestedAt:Double?=nil) {
         self.schema=1;self.build=build;self.automatic=automatic;self.active=active
         self.request=request?.uuidString ?? ""
-        self.published=date.timeIntervalSince1970
+        // The v1 Mac reader uses published as the start of a one-shot grant.
+        // A new foreground/background notice must never extend that grant.
+        self.published = !automatic && request != nil ? (requestedAt ?? date.timeIntervalSince1970) : date.timeIntervalSince1970
     }
     func publish(in directory:URL)throws {
         let output=directory.appendingPathComponent("PhysicsInkUpdates.json")
         let encoder=JSONEncoder()
         encoder.outputFormatting=[.sortedKeys]
-        try encoder.encode(self).write(to:output,options:.atomic)
+        do {
+            try encoder.encode(self).write(to:output,options:.atomic)
+        } catch {
+            // An atomic-write failure leaves the previous notice in place.
+            // Revoke a still-authorizing notice if possible (e.g. disk full).
+            // Never remove a directory, link or unrelated document.
+            if let info = try? output.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+               info.isRegularFile == true, info.isSymbolicLink == false,
+               let size = info.fileSize, (1...4096).contains(size),
+               let data = try? Data(contentsOf:output),
+               let old = try? JSONDecoder().decode(Self.self,from:data),
+               old.schema == 1, !old.active, old.automatic || !old.request.isEmpty {
+                try? FileManager.default.removeItem(at:output)
+            }
+            throw error
+        }
     }
 }
 
@@ -44,16 +61,18 @@ enum FeedbackTopic:String,CaseIterable,Identifiable {
     var id:String {rawValue}
 }
 struct FeedbackText {
+    static let limit = 1600
     let topic:FeedbackTopic
     let text:String
     let version:ReleaseInfo
     var detail:String {text.trimmingCharacters(in:.whitespacesAndNewlines)}
-    var valid:Bool {!detail.isEmpty && detail.count<=1600}
+    var valid:Bool {!detail.isEmpty && detail.count <= Self.limit}
     var subject:String {"[书圣模拟器] "+topic.rawValue}
     var body:String {detail+"\n\n书圣模拟器 "+version.display+" · "+topic.rawValue}
     // Only the fixed topic goes in the URL. The user pastes the draft and
     // confirms publication in GitHub. No private content in browser history.
     var issueURL:URL? {
+        guard version.personal, valid else {return nil}
         var parts=URLComponents()
         parts.scheme="https";parts.host="github.com"
         parts.path="/xyxjxyxj11-stack/physics-ink-ipad/issues/new"

@@ -1,19 +1,25 @@
 'use strict';
-let chosen = null;
 let previousCells = new Map();
-let paintedGeneration=0, fontRevision=0;
-async function registerType(src){
-  // Only bytes the user has approved for this device. Never search local
-  // font names. Keep the current face in place if the new one fails.
-  const revision=++fontRevision;
-  const face = src ? await new FontFace('RequestedInk',
-    'url("data:font/ttf;base64,'+src+'")').load() : null;
-  if (revision!==fontRevision) return false;
+let paintedGeneration=0;
+const privateHan={family:'RequestedInk',face:null,revision:0};
+const privateLatin={family:'RequestedLatin',face:null,revision:0};
+async function replacePrivateType(slot,src) {
+  // Revisions belong to one language: a late English load may not cancel
+  // an unrelated Chinese choice or replace a newer English selection.
+  const revision=++slot.revision;
+  const mime=src && src.startsWith('T1RUTw') ? 'otf':'ttf';
+  const face=src ? await new FontFace(slot.family,
+    'url("data:font/'+mime+';base64,'+src+'")').load() : null;
+  if (revision!==slot.revision) return false;
+  ++generation;
   previousCells.clear();
-  if (chosen) {document.fonts.delete(chosen);chosen=null}
-  if (face) {document.fonts.add(face);chosen=face}
+  if (slot.face) document.fonts.delete(slot.face);
+  if (face) document.fonts.add(face);
+  slot.face=face;
   return true;
 }
+function registerType(src) {return replacePrivateType(privateHan,src)}
+function registerEnglishType(src) {return replacePrivateType(privateLatin,src)}
 function makeSpan(txt,style) {
   const v=document.createElement('span');v.className=style;v.textContent=txt;return v
 }
@@ -390,14 +396,17 @@ function localProjection(g,run,b,k,dx,dy) {
   for (let i=0;i<text.length;i++) if (text.data[i]!==' ') ink.push(edges[i],edges[i+1]);
   return ink;
 }
-async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false) {
+async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project=false,personalEnglish=false) {
   const ticket=++generation;
+  if ((personal && !privateHan.face) || (personalEnglish && !privateLatin.face))
+    throw Error('Selected font is not loaded');
   const main=document.querySelector('main');
-  const family='Note'+(/^[A-L]$/.test(face) ? face : 'A');
+  const fallback='Note'+(/^[A-L]$/.test(face) ? face : 'A');
+  const family=personalEnglish ? privateLatin.family+', '+fallback:fallback;
   main.style.setProperty('--english-note',family);
   const chinese='InkChinese'+(/^[LMCQSD]$/.test(hanChoice)?hanChoice:'');
   main.style.setProperty('--han-note',chinese);
-  main.style.setProperty('--han-front',personal && chosen?'RequestedInk':chinese);
+  main.style.setProperty('--han-front',personal ? privateHan.family:chinese);
   const cells=new Map();
   // Keep unchanged neighbours in the live tree. Reattaching hundreds of
   // identical glyphs causes WebKit to shape and lay out the whole page again.
@@ -489,10 +498,10 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
   if (main.querySelector('.cjk_fallback')) await document.fonts.load('100px InkChineseM','加热');
   if (!chineseFaces.has(chinese) && main.querySelector('.zh'))
     chineseFaces.set(chinese,document.fonts.load('108px '+chinese,'物理'));
-  if (!englishFaces.has(family) && main.querySelector('.latin')) {
-    englishFaces.set(family,document.fonts.load('100px '+family,'Physics').catch(()=>null));
+  if (!englishFaces.has(fallback) && main.querySelector('.latin')) {
+    englishFaces.set(fallback,document.fonts.load('100px '+fallback,'Physics').catch(()=>null));
   }
-  if (chineseFaces.has(chinese) || englishFaces.has(family)) await Promise.all([chineseFaces.get(chinese),englishFaces.get(family)]);
+  if (chineseFaces.has(chinese) || englishFaces.has(fallback)) await Promise.all([chineseFaces.get(chinese),englishFaces.get(fallback)]);
   await document.fonts.ready;
   if (ticket!==generation) return items.map(v=>v.id);
   const compress=[];

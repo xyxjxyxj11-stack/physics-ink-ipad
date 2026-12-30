@@ -11,46 +11,15 @@ private enum AtlasIndex {
     static let shortLabels = [
         "NOTE":"常用分式", "LAB":"实验", "EXT":"拓展", "IG":"IGCSE", "UK":"英国 A Level", "DATA":"常量"
     ]
-    static let symbols: [Character:String] = [
-        "α":"alpha","β":"beta","γ":"gamma","δ":"delta","ε":"epsilon","η":"eta",
-        "θ":"theta","κ":"kappa","λ":"lambda","μ":"mu","ν":"nu","ξ":"xi","π":"pi",
-        "ρ":"rho","σ":"sigma","τ":"tau","φ":"phi","χ":"chi","ψ":"psi","ω":"omega",
-        "−":"-","－":"-","×":"*","·":"*","√":"sqrt","∝":"propto","∞":"infty"
-    ]
-
-    static func key(_ text: String) -> String {
-        var key = ""
-        for c in text.precomposedStringWithCompatibilityMapping.lowercased() {
-            if c.isWhitespace || "\\{}_^,;~$".contains(c) { continue }
-            if let symbol = symbols[c] { key.append(symbol) } else { key.append(c) }
-        }
-        return key
-    }
-
-    struct Field {
-        let entry: EquationEntry
-        let words: String
-        let math: String
-        init(_ entry: EquationEntry) {
-            self.entry = entry
-            let parts = [entry.zh,entry.en,entry.topic,entry.unit,labels[entry.unit] ?? ""] + entry.aliases
-            words = parts.map(AtlasIndex.key).joined(separator:" ")
-            var expression = entry.tex
-            for command in ["\\mathrm","\\text","\\left","\\right","\\displaystyle","\\dfrac","\\tfrac"] {
-                expression = expression.replacingOccurrences(of:command,with:command.hasSuffix("frac") ? "\\frac" : "")
-            }
-            math = AtlasIndex.key(expression)
-        }
-        func contains(_ term: String) -> Bool {
-            math.contains(term) || words.contains(term)
-        }
+    static func field(_ entry:EquationEntry) -> FormulaSearch {
+        FormulaSearch(entry,unitLabel:labels[entry.unit] ?? "")
     }
 }
 
 @MainActor struct FormulaBrowser: View {
-    private let fields: [AtlasIndex.Field]
+    private let fields: [FormulaSearch]
     private let units: [String]
-    private static let allFields=InsertLibrary.entries.map(AtlasIndex.Field.init)
+    private static let allFields=InsertLibrary.entries.map(AtlasIndex.field)
     let inserting:Bool
     let choose: ((EquationEntry) -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -62,7 +31,7 @@ private enum AtlasIndex {
 
     init(items: [EquationEntry], inserting:Bool=false, choose: ((EquationEntry) -> Void)? = nil) {
         self.inserting=inserting
-        fields = inserting ? Self.allFields:items.map(AtlasIndex.Field.init)
+        fields = inserting ? Self.allFields:items.map(AtlasIndex.field)
         var found = Set<String>()
         units = [""] + items.map(\.unit).filter { !$0.isEmpty && found.insert($0).inserted }
         self.choose = choose
@@ -71,7 +40,7 @@ private enum AtlasIndex {
     }
 
     private var results: [EquationEntry] {
-        let terms = query.split(whereSeparator: { $0.isWhitespace }).map { AtlasIndex.key(String($0)) }.filter { !$0.isEmpty }
+        let terms = FormulaSearch.terms(query)
         let source=unit=="RECENT" ? recent.compactMap{ key in fields.first{$0.entry.id==key}}:fields
         return source.compactMap { field in
             guard unit.isEmpty || unit=="RECENT" || field.entry.unit == unit else { return nil }

@@ -176,7 +176,7 @@ def checked_notice(obj,now):
     if obj['published']>now+300 or obj['published']<now-7*86400:
         raise Stop(f"更新设置已过期，请打开{app_title(obj['build'])}后再退到主屏幕。")
     if obj['active']:raise Stop(f"{app_title(obj['build'])}正在使用。回到主屏幕后将继续。")
-    if not obj['automatic'] and (not obj['request'] or now-obj['published']>86400):
+    if not obj['automatic'] and (not obj['request'] or now-obj['published']>=86400):
         raise Stop('自动更新已关闭。可以在「更多 → 更新与反馈」请求一次更新。')
     return obj
 

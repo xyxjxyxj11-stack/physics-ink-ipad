@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
     let result: RenderResult?
     let text: String
     let caption: String
+    let incomplete: Bool
 
     init(source: Gray, output: RenderResult?, page: InkPage) throws {
         guard let bitmap = source.image() else { throw InkError.problem("无法读取原稿。") }
@@ -19,6 +20,7 @@ import UniformTypeIdentifiers
         let accepted = Set((output?.items ?? []).map(\.id))
         let warnings = page.rows.joined().filter { accepted.contains($0.id) && $0.showCheck }.count
         let retained = page.rows.joined().count - accepted.count
+        incomplete = retained>0 || page.truncated || (page.outsideGrid ?? 0)>0
         text = page.rows.map { row in
             row.filter {accepted.contains($0.id)}.map(\.copied).joined(separator:" ")
         }.filter {!$0.isEmpty}.joined(separator:"\n")
@@ -82,7 +84,21 @@ import UniformTypeIdentifiers
     @Published var busy = false
     @Published var error = ""
     private let engine = PageEngine(assets:Assets.root)
-    private let renderer = InkRenderer()
+    // A side-by-side reader lives for one presentation. Capture the
+    // same local type settings as the board once, before its first page.
+    private lazy var renderer:InkRenderer = {
+        let result=InkRenderer()
+        let prefs=UserDefaults.standard
+        result.weight=PrintWeight(rawValue:prefs.string(forKey:"typesetWeight") ?? "") ?? .regular
+        result.english=NoteFace.named(prefs.string(forKey:"englishNoteFace"))
+        if prefs.bool(forKey:"usePersonalEnglish"),let face=result.activeEnglishFace {
+            try? result.selectUserEnglishFace(face)
+        }
+        if let saved=prefs.string(forKey:"hanNoteFace") {
+            result.selectChinese(saved=="personal" && result.hasPersonalFont ? nil:HanFace.named(saved) ?? .standard)
+        } else if result.activeFace?.legacy == true {result.selectChinese(nil)}
+        return result
+    }()
     private var work: Task<Void,Never>?
     private var sequence = 0
 
@@ -127,7 +143,6 @@ import UniformTypeIdentifiers
                 try Task.checkCancellation()
                 var rendered: RenderResult?
                 if recognized.rows.joined().contains(where:{$0.kind != .ink}) {
-                    renderer.english=NoteFace.named(UserDefaults.standard.string(forKey:"englishNoteFace"))
                     rendered = try await renderer.render(recognized,size:CGSize(width:image.width,height:image.height))
                 }
                 try Task.checkCancellation()
@@ -185,6 +200,7 @@ struct Sidecar: View {
     @State private var importing = false
     @State private var share: ExportFile?
     @State private var loaded = false
+    @State private var partialText:String?
     private var region: SplitArea? {
         let geometry = measured ?? position
         return SplitArea.beside(window:geometry.app,screen:geometry.display)
@@ -252,7 +268,10 @@ struct Sidecar: View {
                                 copy(png,type:.png,message:"已复制排版图片，可在 Goodnotes 粘贴")
                             }
                             Button("复制文字和 LaTeX",systemImage:"doc.on.doc") {
-                                copy(page.text,type:.utf8PlainText,message:"已复制文字和公式")
+                                if page.incomplete {
+                                    stopForExport()
+                                    partialText=page.text
+                                } else {copy(page.text,type:.utf8PlainText,message:"已复制文字和公式")}
                             }
                         } label: {
                             Image(systemName:"square.and.arrow.up").accessibilityLabel("分享排版稿")
@@ -282,7 +301,7 @@ struct Sidecar: View {
                 reader.cancel(clear:true)
             }
         }
-        .onDisappear { leave() }
+        .onDisappear { partialText=nil;leave() }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.image]) { result in
             do {
                 let selected = try result.get()
@@ -294,6 +313,13 @@ struct Sidecar: View {
             }
         }
         .sheet(item:$share) { ShareItem(file:$0) }
+        .alert("这页还有手写内容",isPresented:Binding(get:{partialText != nil},set:{if !$0 {partialText=nil}}),
+               presenting:partialText){ text in
+            Button("取消",role:.cancel){}
+            Button("只复制已识别部分"){copy(text,type:.utf8PlainText,message:"已复制已识别的文字和公式")}
+        } message:{ _ in
+            Text("未排版的笔迹不会复制为文字，可能缺少上下标或积分限。复制排版图片可保留原样。")
+        }
         .alert("书圣模拟器",isPresented:Binding(get:{!reader.error.isEmpty},set:{if !$0 {reader.error = ""}})) {
             Button("知道了",role:.cancel) { }
         } message: { Text(reader.error) }

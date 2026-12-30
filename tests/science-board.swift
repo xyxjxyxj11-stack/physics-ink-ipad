@@ -15,6 +15,7 @@ final class SciencePreferences {
     static let shared=SciencePreferences()
     private var values:[String:Any]=["checkedBuild":"test-science"]
     func set(_ value:Any,forKey key:String){values[key]=value}
+    func removeObject(forKey key:String){values.removeValue(forKey:key)}
     func register(defaults:[String:Any]){values.merge(defaults){a,_ in a}}
     func string(forKey key:String)->String? {values[key] as? String}
     func double(forKey key:String)->Double {values[key] as? Double ?? 0}
@@ -1031,6 +1032,97 @@ private extension Gray {
         session.correct(collision)
         expect(session.page.parts==[a].compactMap{$0} && !session.pending,"stale action cannot overwrite a rewritten cell")
     }
+    func independentSwitches() async throws {
+        func mask()->Int {
+            (session.chineseEnabled ? 1:0) | (session.englishEnabled ? 2:0) |
+            (session.formulaSwitchOn ? 4:0) | (paper.integralEnabled ? 8:0)
+        }
+        let actions:[BoardSession.RecognitionSwitch]=[.chinese,.english,.formula,.integral]
+        for start in 0..<16 {
+            for bit in 0..<4 {
+                for k in 0..<4 where (mask() & (1<<k)) != (start & (1<<k)) {session.toggle(actions[k])}
+                guard mask()==start else {throw InkError.problem("failed to select switch combination \(start)")}
+                session.toggle(actions[bit])
+                let after=mask()
+                session.toggle(actions[bit])
+                expect(after==start ^ (1<<bit) && mask()==start,"independent switch \(start) / \(bit)")
+            }
+        }
+        for bit in 0..<4 where mask() & (1<<bit) != 0 {session.toggle(actions[bit])}
+        let sample=root.appendingPathComponent("single-formula.pdf")
+        try UIGraphicsPDFRenderer(bounds:CGRect(origin:.zero,size:ink.size)).writePDF(to:sample){$0.beginPage()}
+        let staged=try await InputReview.prepare([sample],kind:.pdf)
+        _=try await paper.appendExamsInBackground(staged)
+        try await settled()
+        expect(mask()==0 && session.drawingOnly && !paper.usesGrid && paper.isPDF,"PDF starts with all four off")
+        session.toggle(.formula)
+        expect(mask()==4 && paper.placement != nil && session.sketchOnly,"draft formula never enables unrelated languages")
+        paper.cancelPlacement()
+        expect(mask()==0 && paper.placement==nil && BoardSession().drawingOnly,"cancel leaves old switches untouched")
+        session.toggle(.formula)
+        session.toggle(.formula)
+        expect(mask()==0 && paper.placement==nil,"second tap cancels the draft without persistent changes")
+        session.select(.eraser)
+        session.toggle(.formula)
+        paper.cancelPlacement()
+        expect(session.eraser && paper.eraser && mask()==0,"cancel leaves the previous eraser active")
+        session.select(.marker)
+        session.toggle(.integral)
+        session.toggle(.integral)
+        expect(session.marker && paper.marker && mask()==0,"cancelling an integral leaves the marker active")
+        session.select(.lasso)
+        session.toggle(.formula)
+        try paper.place(at:CGPoint(x:130,y:130))
+        try await settled()
+        expect(!session.lasso && !session.eraser && !session.marker,"successful placement selects the writing tool")
+        expect(mask()==4 && session.cellMode == .physics && paper.hasLocalBands && !session.chineseEnabled && !session.englishEnabled,
+               "placing the actual template enables only formula recognition")
+        let sampleStrokes=PenFixture.gridSample().strokes
+        func sketch(_ source:PKStroke)->PKStroke {
+            var s=source
+            s.ink=PKInk(.monoline,color:.black)
+            return s
+        }
+        try await write(PKDrawing(strokes:[sketch(sampleStrokes[0])]))
+        expect(paper.handwriting.strokes.count==1 && !session.page.parts.isEmpty,"formula-only recognizes ink inside the local template")
+        let first=session.page.parts
+        try await write(PKDrawing(strokes:paper.canvas.drawing.strokes+[sketch(sampleStrokes[3])]))
+        expect(unchanged(first) && paper.handwriting.strokes.count==1 && paper.canvas.drawing.strokes.count==2,
+               "the margin of the PDF remains unrecognized sketch ink")
+        session.toggle(.english)
+        session.changed(immediate:true)
+        try await settled()
+        expect(paper.handwriting.strokes.count==1 && unchanged(first),"adding English cannot reinterpret a committed sketch")
+        // Real gestures in a formula-only margin begin as sketch ink.
+        // The prefix slots beside the fraction must still accept E and =.
+        session.toggle(.english)
+        let another=root.appendingPathComponent("local-prefix.pdf")
+        try UIGraphicsPDFRenderer(bounds:CGRect(origin:.zero,size:ink.size)).writePDF(to:another){$0.beginPage()}
+        try paper.importPDF(another)
+        try await settled()
+        try paper.insertBand(FractionPencil.equations[0])
+        let full=FractionPencil.sample(scriptWidth:2.5,leadOffset:0)
+        let label=full.strokes.dropFirst(FractionPencil.sample().strokes.count).prefix(6)
+        for pen in label {
+            let current=paper.canvas
+            paper.canvasViewDidBeginUsingTool(current)
+            current.drawing=PKDrawing(strokes:current.drawing.strokes+[sketch(pen)])
+            paper.canvasViewDrawingDidChange(current)
+            paper.canvasViewDidEndUsingTool(current)
+        }
+        try await settled()
+        expect(paper.handwriting.strokes.count==6 && Set(session.page.parts.map(\.value))==Set(["E","="]),
+               "formula-only PDF includes both prefix slots beside the fraction")
+        let inkOnly=Fragment(kind:.ink,text:"",latex:"",note:"",source:Data())
+        var failedFormula=inkOnly
+        failedFormula.kind = .formula
+        failedFormula.note = InkPage.layoutFailureNote
+        expect(InkPage(rows:[[failedFormula]]).incompleteTranscription,"copy warns when a manual formula failed to render")
+        expect(InkPage(rows:[[inkOnly]]).incompleteTranscription &&
+               InkPage(rows:[],truncated:true).incompleteTranscription &&
+               InkPage(rows:[],outsideGrid:1).incompleteTranscription &&
+               !InkPage(rows:[]).incompleteTranscription,"copy warns for partial equations, omitted ink and dense pages")
+    }
     func switches() async throws {
         session.toggle(.chinese)
         expect(session.englishEnabled && !session.chineseEnabled && !session.formulaEnabled,
@@ -1228,7 +1320,9 @@ private extension Gray {
                "restricted metadata rejected")
         expect(InkRenderer.embeddingFlags(Data(chinese.prefix(100)))==nil,"truncated font rejected")
         let latin=try Data(contentsOf:NoteFace.standard.url(in:Assets.root))
-        expect((try? InkRenderer.nameOfFont(latin))==nil,"non-Chinese input rejected")
+        let detectedLatin=try InkRenderer.inspectFont(latin)
+        let detectedHan=try InkRenderer.inspectFont(chinese)
+        expect(detectedLatin.english && !detectedHan.english,"authorized sources are classified into distinct font lists")
         do {
             _ = try await InputReview.prepare([file],kind:.font,authorized:false)
             expect(false,"missing confirmation")
@@ -1311,6 +1405,49 @@ private extension Gray {
         let back=try proof()
         expect(unchanged(locked) && session.englishFace==NoteFace.all[2] && initial.pixels==back.pixels,
                "latest choice wins, switching back restores the exact original PDF raster")
+        session.chooseChinese(.standard)
+        SciencePreferences.shared.removeObject(forKey:"hanNoteFace")
+        let combo=try await InputReview.prepare([NoteFace.all[10].url(in:Assets.root),file],kind:.font,authorized:true)
+        let beforeCN=session.renderer.chinese
+        try await session.importFonts(combo)
+        try await settled()
+        let personalResult=try proof()
+        guard let userEnglish=session.renderer.activeEnglishFace,let userHan=session.renderer.activeFace else {
+            throw InkError.problem("Missing imported language")
+        }
+        expect(session.renderer.usingPersonalEnglish && session.englishLabel==userEnglish.title &&
+               session.renderer.chinese==beforeCN && !session.renderer.usingPersonal && personalResult.pixels==script.pixels &&
+               unchanged(locked),"importing English first displays its exact letter without disturbing Chinese or original ink")
+        let firstRestart=BoardSession()
+        expect(!firstRestart.renderer.usingPersonal && firstRestart.renderer.chinese==beforeCN &&
+               firstRestart.renderer.usingPersonalEnglish,"first mixed import does not silently enable personal Chinese after restart")
+        session.usePersonalFace(userHan)
+        try await settled()
+        let reloaded=BoardSession()
+        expect(reloaded.renderer.usingPersonalEnglish && reloaded.renderer.usingPersonal &&
+               reloaded.englishLabel==userEnglish.title && reloaded.fontLabel==userHan.title,
+               "two personal languages reopen independently")
+        session.chooseEnglish(session.englishFace)
+        try await settled()
+        let resetLatin=try proof()
+        expect(!session.renderer.usingPersonalEnglish && session.renderer.usingPersonal &&
+               !BoardSession().renderer.usingPersonalEnglish && resetLatin.pixels==initial.pixels && unchanged(locked),
+               "choosing the previous built-in English style clears only personal English")
+        expect(session.recentPersonalEnglish==userEnglish && BoardSession().recentPersonalEnglish==userEnglish,
+               "last selected personal English remains available in Recent after returning to a built-in")
+        session.usePersonalFace(userEnglish)
+        try await settled()
+        session.removePersonalFont(userHan)
+        try await settled()
+        expect(session.renderer.usingPersonalEnglish && !session.renderer.usingPersonal &&
+               BoardSession().renderer.usingPersonalEnglish,"removing the selected Chinese face keeps personal English")
+        session.removePersonalFont(userEnglish)
+        try await settled()
+        expect(session.recentPersonalEnglish==nil && BoardSession().recentPersonalEnglish==nil,
+               "removed personal font disappears from Recent")
+        expect(!session.renderer.usingAnyPersonal && BoardSession().renderer.myFaces.isEmpty &&
+               session.englishLabel==NoteFace.all[2].title && unchanged(locked) && paper.canvas.drawing==original,
+               "removing both personal fonts leaves exact handwritten input and returns to built-ins")
     }
     func sizesAndLimits() async throws {
         for kind in InkWidth.allCases {
@@ -1437,14 +1574,84 @@ private extension Gray {
             expect(unchanged(final),"undo restores sign with both limits")
         }
     }
+    func continuedLimits() async throws {
+        let target=CellAddress(row:1,col:1)
+        for turn in 0...2 {
+            if turn>0 {paper.addPage();try await settled()}
+            paper.configureGrid(enabled:turn != 2)
+            let band=FormulaBand(start:target,kind:.integral)
+            try paper.insertBand(band)
+            try await settled()
+            var one=ink.groups[2].strokes[0]
+            one.transform=CGAffineTransform(translationX:-6,y:0)
+            let original=ink.groups[4].strokes[0]
+            let path=PKStrokePath(controlPoints:Array(original.path),creationDate:Date(timeIntervalSinceReferenceDate:77007))
+            var two=PKStroke(ink:original.ink,path:path,randomSeed:99915)
+            two.transform=CGAffineTransform(a:0.65,b:0,c:0,d:1,tx:97-145*0.65,ty:0)
+            let kept=ink.groups[0].strokes+ink.groups[1].strokes+ink.groups[3...6].flatMap(\.strokes)
+            let prefix=kept+[one]
+            if turn>0 {try await write(PKDrawing(strokes:prefix))}
+            let prior=session.page.parts
+            try await write(PKDrawing(strokes:prefix+[two]))
+            let bound=CellMark(at:target,slot:.upper)
+            func upper(_ page:InkPage)->Fragment? {page.parts.first(where:{$0.cell==bound})}
+            let complete=session.page.parts
+            let result=session.page.plain(bands:[band])
+            print("LIMIT",turn,result,session.page.outsideGrid ?? 0)
+            expect(result == #"$\int_{0}^{12}x^{2}\mathrm{d}x$"# && !session.page.incompleteTranscription,
+                   "one or two lifts display and copy the exact integral bound \(turn)")
+            if turn==0 {continue}
+            expect(unchanged(prior.filter{$0.cell != bound}) && upper(session.page)?.id==prior.first(where:{$0.cell==bound})?.id,
+                   "adding the second digit retains the first digit identity and all neighbours")
+            paper.save()
+            let again=BoardSession()
+            again.connect()
+            try await settled(again)
+            expect(upper(again.page)?.latex=="12" && unchanged(complete,in:again.page.parts),"both digits survive reopening")
+            session.select(.eraser)
+            try await write(PKDrawing(strokes:prefix))
+            expect(upper(session.page)?.latex=="1" && unchanged(prior),"only the second digit is erased")
+            paper.undo();try await settled()
+            expect(upper(session.page)?.latex=="12" && unchanged(complete),"undo restores both digits exactly")
+            try await write(PKDrawing(strokes:kept+[two]))
+            expect(upper(session.page)?.latex=="2" && unchanged(prior.filter{$0.cell != bound}),"only the first digit is erased")
+            paper.undo();try await settled()
+            expect(upper(session.page)?.latex=="12" && unchanged(complete),"undo restores both digits after deleting the first")
+            session.select(.writing)
+            let both=try proof()
+            expect(complete.allSatisfy{both.ink(in:session.visualFrame($0))>2},
+                   "composed limit is painted together with the integral and its lower bound")
+            if var bound=upper(session.page) {
+                bound.latex="15";bound.note=""
+                session.correct(bound);try await settled()
+                expect(upper(session.page)?.latex=="15","manual correction applies to the complete multi-digit upper bound")
+                let manual=BoardSession();manual.connect();try await settled(manual)
+                expect(upper(manual.page)?.latex=="15","manual correction of a composite bound persists on reopen")
+            }
+            if var base=session.page.parts.first(where:{$0.cell?.at.col==2 && $0.cell?.slot == .base}) {
+                base.latex = #"\unrenderableink"#
+                base.note=""
+                session.correct(base);try await settled()
+                expect(session.page.incompleteTranscription,"invalid LaTeX produces a warning before copying")
+            }
+        }
+    }
     func run()async throws {
         session.delay=0.45
         session.cellMode=flags.contains("--physics") ? .physics:.auto
         session.connect()
         expect(paper.gridStep==52 && paper.size==ink.size && !paper.hasInk && paper.usesGrid,
                "fresh empty 52-point paper")
-        if flags.contains("--bounds") {
-            try await sizesAndLimits()
+        if flags.contains("--independent") {
+            try await independentSwitches()
+            print("Independent checks",checks,"failures",failures.count)
+            if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+            return
+        }
+        if flags.contains("--continued-limits") || flags.contains("--bounds") {
+            if flags.contains("--bounds") {try await sizesAndLimits()}
+            if paper.hasInk {paper.addPage();try await settled()}
+            try await continuedLimits()
             print("Bounds and tool checks",checks,"failures",failures.count)
             if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
             return

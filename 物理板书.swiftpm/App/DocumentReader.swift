@@ -8,12 +8,15 @@ import Vision
 struct DocumentEntry: Identifiable, Sendable {
     let id: String
     let title: String
-    let page: Int
-    let depth: Int
+    var page: Int
+    var depth: Int
     /// Fraction of the rotated crop box, with the origin in the upper left.
     let area: CGRect?
     // String indices belong to the immutable, possibly excerpted display title.
     var highlight: Range<String.Index>? = nil
+    var folder = false
+    /// Offsets of hyphens ending actual PDF lines, never inline minus signs.
+    var lineHyphens = Set<Int>()
     var scanned: Bool { id.hasPrefix("scan/") }
 }
 
@@ -23,10 +26,15 @@ struct DocumentSearchBatch: Sendable {
     struct Cursor: Hashable, Sendable {
         var group = 0       // outline, then one group per page
         var entry = 0
+        var withoutText = 0
+        var partialPages = 0
+        var skipped = 0
     }
     var hits: [DocumentEntry] = []
     var visited = 0
     var withoutText = 0
+    var partialPages = 0
+    var restricted = false
     var skipped = 0
     var next: Cursor?
 }
@@ -115,8 +123,10 @@ actor DocumentReader {
     private var text = Cache<Int, [DocumentEntry]>(limit: 16, budget: 1_048_576)
     private var images = Cache<Preview, Data>(limit: 40, budget: 8_388_608)
     private var scans = Cache<Int, [DocumentEntry]>(limit: 32, budget: 2_097_152)
+    private var generation = 0
 
     func releaseCaches() {
+        generation &+= 1
         document = nil
         outline = nil
         text = Cache(limit: text.limit, budget: text.budget)
@@ -158,13 +168,40 @@ actor DocumentReader {
                 try visit(item, id, depth: depth + (title.isEmpty ? 0 : 1))
                 guard !title.isEmpty, let target = page ?? (position < results.count ? results[position].page : nil)
                 else { continue }
-                results.insert(DocumentEntry(id: id, title: title, page: target, depth: depth, area: nil), at: position)
+                results.insert(DocumentEntry(id: id, title: title, page: target, depth: depth, area: nil,
+                                             folder: page == nil), at: position)
             }
         }
         try visit(root, "c", depth: 0)
         try Task.checkCancellation()
         outline = results
         return results
+    }
+
+    /// A restored portion of a notebook may begin on page 38 or have gaps.
+    /// Preserve source numbers, omit absent destinations and rebind folders
+    /// only to a retained descendant of that same folder.
+    func chapters(in pages: Set<Int>) throws -> [DocumentEntry] {
+        let all = try chapters()
+        if all.allSatisfy({ pages.contains($0.page) }) { return all }
+        var kept = [DocumentEntry]()
+        for var item in all.reversed() {
+            try Task.checkCancellation()
+            if !pages.contains(item.page) {
+                guard item.folder, let child = kept.last, child.id.hasPrefix(item.id + "/") else { continue }
+                item.page = child.page
+            }
+            kept.append(item)
+        }
+        kept.reverse()
+        var ancestors = [String]()
+        for i in kept.indices {
+            let path = kept[i].id
+            while let last = ancestors.last, !path.hasPrefix(last + "/") { ancestors.removeLast() }
+            kept[i].depth = ancestors.count
+            ancestors.append(path)
+        }
+        return kept
     }
 
     /// Keep page selection bounds and preview drawing in exactly the same
@@ -237,24 +274,30 @@ actor DocumentReader {
             var entries: [DocumentEntry] = []
             var previous: Line?
             var paragraph = ""
+            var lineHyphens = Set<Int>()
             var bounds = CGRect.null
             func flush() {
                 if let area = geometry.area(bounds), !paragraph.isEmpty {
                     entries.append(DocumentEntry(id: "p/\(page)/\(entries.count)", title: paragraph,
-                                                 page: page, depth: 0, area: area))
+                                                 page: page, depth: 0, area: area, lineHyphens: lineHyphens))
                 }
                 paragraph = ""
+                lineHyphens.removeAll()
                 bounds = .null
             }
             for fragment in lines {
                 try Task.checkCancellation()
                 let box = fragment.bounds(for: original).intersection(geometry.crop)
                 guard !box.isEmpty else { continue }
-                let title = Self.clean(fragment.string ?? "", limit: 512)
+                let title = Self.clean(fragment.string ?? "", limit: .max)
                 guard !title.isEmpty else { continue }
                 let next = Line(title: title, box: box)
                 if let previous, paragraph.utf8.count >= 1024 || !next.continues(previous) {
                     flush()
+                }
+                if paragraph.last == "-", paragraph.dropLast().last?.isLetter == true,
+                   title.first?.isLetter == true {
+                    lineHyphens.insert(paragraph.count - 1)
                 }
                 paragraph = next.joined(to: paragraph)
                 bounds = bounds.union(box)
@@ -274,8 +317,9 @@ actor DocumentReader {
         if let data = images.get(key) { return data }
         guard (1...2048).contains(width) else { throw Failure.invalidPreview }
         let data = try autoreleasepool { () throws -> Data in
-            guard let ref = try source(page).pageRef else { throw Failure.invalidPage }
-            let image = try raster(ref, geometry: Geometry(ref), width: width)
+            let original = try source(page)
+            guard let ref = original.pageRef else { throw Failure.invalidPage }
+            let image = try raster(original, ref: ref, geometry: Geometry(ref), width: width)
             let bytes = NSMutableData()
             guard let dest = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)
             else { throw Failure.invalidPreview }
@@ -288,7 +332,7 @@ actor DocumentReader {
         return data
     }
 
-    private func raster(_ ref: CGPDFPage, geometry: Geometry, width: Int) throws -> CGImage {
+    private func raster(_ original: PDFPage, ref: CGPDFPage, geometry: Geometry, width: Int) throws -> CGImage {
         let size = geometry.size
         let rows = (CGFloat(width) * size.height / size.width).rounded()
         guard rows.isFinite, rows <= 8192, rows * CGFloat(width) <= 6_291_456 else { throw Failure.invalidPreview }
@@ -301,29 +345,70 @@ actor DocumentReader {
             c.setFillColor(gray: 1, alpha: 1)
             c.fill(CGRect(x: 0, y: 0, width: width, height: height))
             c.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
-            c.concatenate(geometry.transform)
             try Task.checkCancellation()
-            c.drawPDFPage(ref)
+            if original.annotations.contains(where: \.shouldDisplay) {
+                // PDFKit applies the crop and rotation itself, including to
+                // native annotations. Never composite the source page twice.
+                original.draw(with: .cropBox, to: c)
+            } else {
+                c.concatenate(geometry.transform)
+                c.drawPDFPage(ref)
+            }
             try Task.checkCancellation()
             guard let result = c.makeImage() else { throw Failure.invalidPreview }
             return result
         }
     }
 
+    /// Scanners sometimes add a real page number or header over an image.
+    /// Limit the extra offer to pages with just a few marginal text runs and
+    /// a substantial embedded image. Native body text remains authoritative.
+    private static func hasScannedBody(_ page: PDFPage, lines: [DocumentEntry]) -> Bool {
+        guard (1...3).contains(lines.count), lines.allSatisfy({ line in
+            guard !line.scanned, line.title.utf8.count <= 180, let r = line.area else { return false }
+            return r.maxY < 0.18 || r.minY > 0.82 || r.maxX < 0.18 || r.minX > 0.82
+        }), let ref = page.pageRef, let dict = ref.dictionary else { return false }
+        var resources: CGPDFDictionaryRef?, images: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(dict, "Resources", &resources), let resources,
+              CGPDFDictionaryGetDictionary(resources, "XObject", &images), let images else { return false }
+        var found = false
+        CGPDFDictionaryApplyBlock(images, { _, object, _ in
+            var stream: CGPDFStreamRef?
+            var name: UnsafePointer<CChar>?
+            var width: CGPDFInteger = 0, height: CGPDFInteger = 0
+            guard CGPDFObjectGetValue(object, .stream, &stream), let stream,
+                  let info = CGPDFStreamGetDictionary(stream),
+                  CGPDFDictionaryGetName(info, "Subtype", &name), let name, String(cString: name) == "Image",
+                  CGPDFDictionaryGetInteger(info, "Width", &width),
+                  CGPDFDictionaryGetInteger(info, "Height", &height),
+                  min(width, height) >= 160 else { return true }
+            found = true
+            return false
+        }, nil)
+        return found
+    }
+
+    func canScan(on page: Int) throws -> Bool {
+        let lines = try paragraphs(on: page)
+        let original = try source(page)
+        guard original.document?.allowsCopying == true else { throw Failure.restricted }
+        return lines.isEmpty || Self.hasScannedBody(original, lines: lines)
+    }
+
     /// Do not add a text layer to the PDF. The OCR cache lasts only for the
     /// lifetime of this sidebar and is separate from the native PDF text.
     func scan(page: Int) async throws -> [DocumentEntry] {
         let existing = try paragraphs(on: page)
-        guard existing.isEmpty else { return existing }
+        guard try canScan(on: page) else { return existing }
         let original = try source(page)
-        guard original.document?.allowsCopying == true else { throw Failure.restricted }
         guard let ref = original.pageRef else { throw Failure.invalidPage }
         let geometry = try Geometry(ref)
         let longSide = max(geometry.size.width, geometry.size.height)
         let width = max(1, Int((2048 * (geometry.size.width / longSide)).rounded()))
-        let image = try raster(ref, geometry: geometry, width: width)
+        let image = try raster(original, ref: ref, geometry: geometry, width: width)
+        let started = generation
         let rotation = (Int(ref.rotationAngle) % 360 + 360) % 360
-        let result: [DocumentEntry]
+        var result: [DocumentEntry]
         do {
             result = try await Self.recognize(image, page: page, rotation: rotation)
         } catch {
@@ -331,6 +416,18 @@ actor DocumentReader {
             throw error as? Failure ?? Failure.recognition
         }
         try Task.checkCancellation()
+        guard generation == started else { throw CancellationError() }
+        if !existing.isEmpty {
+            result.removeAll { line in
+                guard let box = line.area else { return true }
+                return existing.contains { native in
+                    guard let area = native.area else { return false }
+                    return area.insetBy(dx: -0.01, dy: -0.01).contains(CGPoint(x: box.midX, y: box.midY))
+                }
+            }
+            if result.isEmpty { return existing }
+            result.append(contentsOf: existing)
+        }
         if !result.isEmpty {
             scans.insert(page, result, cost: result.reduce(0) { $0 + $1.title.utf8.count + 128 })
         }
@@ -378,7 +475,7 @@ actor DocumentReader {
                     for observation in request.results ?? [] {
                         try Task.checkCancellation()
                         guard let best = observation.topCandidates(1).first, best.confidence >= 0.25 else { continue }
-                        let title = clean(best.string, limit: 512)
+                        let title = clean(best.string, limit: .max)
                         guard !title.isEmpty else { continue }
                         let b = observation.boundingBox
                         let rect: CGRect
@@ -408,13 +505,29 @@ actor DocumentReader {
     private static func match(_ entry: DocumentEntry, query: String) -> DocumentEntry? {
         let original = entry.title
         let options: String.CompareOptions = [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]
-        let text = original.filter { !$0.isWhitespace }
-        guard let match = text.range(of: query, options: options) else { return nil }
-        let visible = original.indices.filter { !original[$0].isWhitespace }
+        var text = original.filter { !$0.isWhitespace }
+        var found = text.range(of: query, options: options)
+        var ignored = Set<String.Index>()
+        if found == nil && !entry.lineHyphens.isEmpty {
+            for offset in entry.lineHyphens {
+                ignored.insert(original.index(original.startIndex, offsetBy: offset))
+            }
+            text = ""
+            for i in original.indices where !ignored.contains(i) && !original[i].isWhitespace {
+                text.append(original[i])
+            }
+            found = text.range(of: query, options: options)
+        }
+        guard let match = found else { return nil }
         let first = text.distance(from: text.startIndex, to: match.lowerBound)
         let limit = text.distance(from: text.startIndex, to: match.upperBound)
-        guard first < limit, first >= 0, limit <= visible.count else { return entry }
-        let anchor = visible[first], finish = original.index(after:visible[limit-1])
+        var index = 0, anchor = original.endIndex, finish = original.endIndex
+        for i in original.indices where !original[i].isWhitespace && !ignored.contains(i) {
+            if index == first { anchor = i }
+            index += 1
+            if index == limit { finish = original.index(after: i); break }
+        }
+        guard anchor < finish else { return entry }
         let start = original.count <= 120 ? original.startIndex :
             original.index(anchor, offsetBy: -26, limitedBy: original.startIndex) ?? original.startIndex
         let end = original.index(start, offsetBy: 120, limitedBy: original.endIndex) ?? original.endIndex
@@ -436,24 +549,36 @@ actor DocumentReader {
         guard !query.isEmpty, (0...pages.count).contains(cursor.group) else { return }
         let valid = Set(pages)
         var batch = DocumentSearchBatch()
+        batch.withoutText = cursor.withoutText
+        batch.partialPages = cursor.partialPages
+        batch.skipped = cursor.skipped
+        batch.restricted = try !open().allowsCopying
         var found = 0
         for group in cursor.group...pages.count {
             try Task.checkCancellation()
+            // Resuming re-reads this page, so carry forward only totals from
+            // completed pages even if a boundary falls on its first hit.
+            var resume = DocumentSearchBatch.Cursor(group: group, withoutText: batch.withoutText,
+                                                     partialPages: batch.partialPages, skipped: batch.skipped)
             let items: [DocumentEntry]
             var scanned = false
             if group == 0 {
-                items = try chapters().filter { valid.contains($0.page) }
+                items = try chapters(in: valid)
             } else {
                 let page = pages[group-1]
                 batch.visited = group
                 do {
                     var lines = try paragraphs(on: page)
-                    if lines.isEmpty && includeScans {
+                    let partial = try (1...3).contains(lines.count) && Self.hasScannedBody(source(page), lines: lines)
+                    if !batch.restricted && (lines.isEmpty || partial) && includeScans {
                         scanned = true
                         lines = try await scan(page: page)
                     }
-                    if lines.isEmpty { batch.withoutText += 1 }
+                    if lines.isEmpty && !batch.restricted { batch.withoutText += 1 }
+                    if partial && !lines.contains(where: \.scanned) { batch.partialPages += 1 }
                     items = lines
+                } catch is CancellationError {
+                    throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
                     batch.skipped += 1
@@ -465,7 +590,8 @@ actor DocumentReader {
                 try Task.checkCancellation()
                 guard let hit = Self.match(item, query: query) else { continue }
                 if found == 250 {
-                    batch.next = .init(group: group, entry: index)
+                    resume.entry = index
+                    batch.next = resume
                     await receive(batch)
                     return
                 }

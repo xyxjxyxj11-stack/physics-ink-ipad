@@ -1,5 +1,5 @@
-"""Exercise a real B6, B9, B10, B11 or B12 upgrade and editable archive recovery.
-Run with --baseline ipad-b6, ipad-b9, ipad-b10, ipad-b11 or ipad-b12 from a tagged Apple silicon clone.
+"""Exercise a real B6, B9, B10, B11, B12 or B13 upgrade and editable archive recovery.
+Run with --baseline ipad-b6, ipad-b9, ipad-b10, ipad-b11, ipad-b12 or ipad-b13 from a tagged Apple silicon clone.
 Only synthetic data is created in a temporary, verified app-support path.
 """
 from pathlib import Path
@@ -16,7 +16,8 @@ pinned={'ipad-b6':'339de93b5c50e1e78a38ac05479ce6d2f1755ed2',
         'ipad-b9':'3111fc93635a6df9a01a84fb283d5cfa241bdad0',
         'ipad-b10':'17eaecfa3538096c4ea3ff35c69133c08029fda5',
         'ipad-b11':'bb91c315b8c4b1b3f5d2f83b8c187d32363f72a7',
-        'ipad-b12':'3141535174ed8a65fc52296fc301e6e1ac425dad'}
+        'ipad-b12':'3141535174ed8a65fc52296fc301e6e1ac425dad',
+        'ipad-b13':'1ccf9b277846549bad0748bd650f2a139505c763'}
 parser=argparse.ArgumentParser()
 parser.add_argument('--baseline',choices=pinned.keys(),default='ipad-b6')
 tag=parser.parse_args().baseline
@@ -57,8 +58,8 @@ def compile_app(source: Path, folder: Path, home: Path, old: bool) -> Path:
     sp.run(['xcrun','--sdk','macosx','swiftc','-swift-version','5','-parse-as-library',
             '-module-name','UpgradeTest','-target','arm64-apple-ios18.0-macabi','-sdk',sdk,
             '-I',lib/'usr/include','-F',lib/'System/Library/Frameworks','-L',lib/'usr/lib',
-            *(['-DFRACTION_UPGRADE',folder/'formula-pencil.swift'] if tag in ('ipad-b10','ipad-b11','ipad-b12') else []),
-            *(['-DEQUATION_UPGRADE'] if tag in ('ipad-b11','ipad-b12') else []),
+            *(['-DFRACTION_UPGRADE',folder/'formula-pencil.swift'] if tag in ('ipad-b10','ipad-b11','ipad-b12','ipad-b13') else []),
+            *(['-DEQUATION_UPGRADE'] if tag in ('ipad-b11','ipad-b12','ipad-b13') else []),
             *(['-DBASELINE'] if old else []),'-o',exe,*files,folder/'science-fixture.swift',
             folder/'upgrade.swift'],check=True)
     return exe

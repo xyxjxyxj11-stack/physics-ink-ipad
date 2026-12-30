@@ -52,6 +52,9 @@ struct InkBinding:Codable,Sendable {
     typealias Source=InkSource
     var fragment:Fragment
     var paths:Set<Source>
+    // A multi-digit integral bound may have been written across pen lifts.
+    // Keep each recognized run and its Pencil paths independently erasable.
+    var limitSeries:UUID? = nil
 }
 
 struct StrokeMap {
@@ -94,7 +97,7 @@ struct StrokeMap {
             if unique.count==1 {result.rows[r][i].inkColor=unique.first;continue}
             var weights=[String:CGFloat]()
             let rect=v.originalFrame
-            let skip=v.cell != nil && !locked.contains(v.id) ? claimed:[]
+            let skip=locked.contains(v.id) ? []:claimed
             for key in paths(for:v,excluding:skip) {
                 guard let hex=colors[key],let sources=areas[key] else {continue}
                 for area in sources {
@@ -136,42 +139,67 @@ struct StrokeMap {
 struct LockedInk {
     private(set) var current=[InkBinding]()
     // Undo history exists only in memory. Only glyphs still on the page are written to disk.
-    private var past=[InkBinding]()
+    private var past=[[InkBinding]]()
+    // Undo may restore an earlier glyph while the later stroke that had
+    // replaced it is still present. Keep the latter available for redo but
+    // never save two competing readings in the same physical cell.
+    private var coveredBy=[UUID:UUID]()
     private var changed=false
     private let file:URL?
+    private struct Stamp: Hashable {
+        let time: Int64, seed: UInt32
+        init(_ key: InkSource) { time = key.time; seed = key.seed }
+    }
+    private var pendingLegacy = Set<Stamp>()
     init(file:URL?=nil) {
-        self.file=file
-        guard let file else {return}
-        if let bytes=try? Data(contentsOf:file),
-           let values=try? JSONDecoder().decode([InkBinding].self,from:bytes) {
-            current=values.filter{!$0.fragment.frame.isEmpty && !$0.paths.isEmpty}
-        }
+        let values=file.flatMap { try? Self.readValidated(file:$0).current }
+        self.init(destination:file,validated:values ?? [])
     }
     static func load(pageID:String)->Self {
         guard UUID(uuidString:pageID) != nil,let root=try? Assets.userFolder() else {return Self()}
         return Self(file:root.appendingPathComponent("fixed-"+pageID+".json"))
     }
-    private init(destination: URL, validated: [InkBinding]) {
+    private init(destination: URL?, validated: [InkBinding]) {
         file = destination
         current = validated
+        // Older runtimes already match the original time/seed pair.
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macCatalyst 27.0, *) {
+            for binding in validated {
+                for path in binding.paths where path.uuid == nil { pendingLegacy.insert(Stamp(path)) }
+            }
+        }
+        #endif
     }
-    // Keep init(file:) and load(pageID:) read-only for offscreen PDF
-    // composition, probes and callers that do not own the active notebook.
+    private static func decode(_ data: Data) throws -> [InkBinding] {
+        let decoded = try JSONDecoder().decode([InkBinding].self, from: data)
+        let safe = CGRect(x: -1, y: -1, width: 3, height: 3)
+        func valid(_ rect: CGRect) -> Bool {
+            rect.size.width > 0 && rect.size.height > 0 && safe.contains(rect)
+        }
+        guard Set(decoded.map { $0.fragment.id }).count == decoded.count,
+              decoded.allSatisfy({ binding in
+                  let f = binding.fragment
+                  if let at = f.cell?.at, !(0...128).contains(at.row) || !(0...128).contains(at.col) { return false }
+                  return !binding.paths.isEmpty && valid(f.frame) && valid(f.originalFrame)
+              })
+        else { throw InkError.problem("本页排版记录无效。") }
+        return decoded
+    }
+    /// Offscreen exports must distinguish unreadable metadata from an
+    /// intentionally empty page, without seeding or repairing a mirror.
+    static func readValidated(file: URL) throws -> Self {
+        guard let bytes = try LocalPaperStorage(root: file.deletingLastPathComponent()).bytes(file)
+        else { throw InkError.problem("本页排版记录缺失。") }
+        return Self(destination: nil, validated: try decode(bytes))
+    }
     @MainActor static func open(pageID: String, hasWriting: Bool, warn: (String) -> Void) -> Self {
         do {
             guard UUID(uuidString: pageID) != nil else { throw InkError.problem("页码无效。") }
             let root = try Assets.userFolder()
             let url = root.appendingPathComponent("fixed-" + pageID + ".json")
             let values = try LocalPaperStorage(root: root).loadMetadata(url, label: "本页排版记录", hasWriting: hasWriting,
-                decode: { data -> [InkBinding] in
-                    let decoded = try JSONDecoder().decode([InkBinding].self, from: data)
-                    let safe = CGRect(x: -1, y: -1, width: 3, height: 3)
-                    guard Set(decoded.map { $0.fragment.id }).count == decoded.count,
-                          decoded.allSatisfy({ !$0.fragment.frame.isEmpty && !$0.paths.isEmpty &&
-                              safe.contains($0.fragment.frame) && safe.contains($0.fragment.originalFrame) })
-                    else { throw InkError.problem("本页排版记录无效。") }
-                    return decoded
-                }, warn: warn)
+                decode: decode, warn: warn)
             return Self(destination: url, validated: values ?? [])
         } catch {
             // An unreadable original cannot be replaced by a new OCR result.
@@ -189,18 +217,64 @@ struct LockedInk {
     private mutating func collect(_ gone:[InkBinding]){
         guard !gone.isEmpty else{return}
         changed=true
-        past.append(contentsOf:gone)
-        if past.count>180 {past.removeFirst(past.count-180)}
+        past.append(gone)
+        // Match the canvas's 80-step history and one archive page's lock
+        // and image budgets. Discard whole older batches only. Even a very
+        // dense page must undo its most recent erasure in full.
+        var count=0,bytes=0
+        for index in past.indices.reversed() {
+            count+=past[index].count
+            for item in past[index] {bytes+=item.fragment.source.count}
+            if index<past.count-1 && (past.count-index>80 || count>4096 || bytes>16*1_048_576) {
+                past.removeFirst(index+1)
+                if !coveredBy.isEmpty {
+                    let retained=Set(past.joined().map{$0.fragment.id})
+                    coveredBy=coveredBy.filter{retained.contains($0.key)}
+                }
+                break
+            }
+        }
     }
     mutating func clear(){
         let old=current
         current.removeAll()
         collect(old)
     }
+    /// Clearing the canvas before the first render moves unexamined legacy
+    /// paths into undo history. Reconcile both lists when each path appears,
+    /// including after an intervening stroke. A collision stays ambiguous
+    /// even if a later erasure leaves just one of its candidates on paper.
+    private mutating func resolveLegacySources(_ strokes: StrokeMap) {
+        guard !pendingLegacy.isEmpty, !strokes.areas.isEmpty else { return }
+        var candidates = [Stamp:[InkSource]]()
+        // A bitmap cut may have multiple bounds, but only one source key.
+        for source in strokes.areas.keys where source.uuid != nil {
+            let stamp = Stamp(source)
+            if pendingLegacy.contains(stamp) { candidates[stamp, default: []].append(source) }
+        }
+        guard !candidates.isEmpty else { return }
+        pendingLegacy.subtract(candidates.keys)
+        var claimed = ownedPaths
+        for batch in past { for binding in batch { claimed.formUnion(binding.paths) } }
+        func reconcile(_ bindings: inout [InkBinding]) {
+            for index in bindings.indices {
+                let rect = bindings[index].fragment.originalFrame
+                bindings[index].paths = Set(bindings[index].paths.map { key in
+                    guard key.uuid == nil, let matches = candidates[Stamp(key)], matches.count == 1,
+                          let source = matches.first, !claimed.contains(source), strokes.touches(source, rect)
+                    else { return key }
+                    return source
+                })
+            }
+        }
+        reconcile(&current)
+        for i in past.indices { reconcile(&past[i]) }
+    }
     /// Every *surviving* stroke must go with the lasso. A deleted stroke
     /// stays in the binding for undo, but cannot pin a partly erased glyph.
     /// Count fragments too, as an eraser can split one path into two pieces.
     mutating func move(_ strokes:[PKStroke],by delta:CGPoint,grid:CellGrid,drawing:PKDrawing) {
+        if !pendingLegacy.isEmpty { resolveLegacySources(StrokeMap(drawing:drawing,size:grid.size)) }
         var counts=[InkBinding.Source:Int]()
         for stroke in strokes {counts[InkBinding.Source(stroke),default:0]+=1}
         guard !counts.isEmpty else {return}
@@ -250,27 +324,62 @@ struct LockedInk {
     /// Return only fresh ink to the recognizer, while retaining its original
     /// coordinate system. Original PKDrawing bytes are never modified.
     mutating func remaining(_ page:Gray,strokes:StrokeMap)->Gray {
+        resolveLegacySources(strokes)
         func exists(_ binding:InkBinding)->Bool {
             let rect=binding.fragment.originalFrame
             guard binding.paths.contains(where:{strokes.touches($0,rect)}) else {return false}
             return page.inkBox(Self.pixelBox(rect,in:page),below:235) != nil
         }
-        let revived=past.filter(exists)
+        var revived=past.flatMap{$0.filter(exists)}
+        if !revived.isEmpty && !coveredBy.isEmpty {
+            var present=Set(revived.map{$0.fragment.id})
+            for item in current where exists(item) {present.insert(item.fragment.id)}
+            revived.removeAll{item in coveredBy[item.fragment.id].map(present.contains) ?? false}
+        }
         if !revived.isEmpty {
             let keys=Set(revived.map{$0.fragment.id})
-            past.removeAll{keys.contains($0.fragment.id)}
+            for key in keys {coveredBy.removeValue(forKey:key)}
+            for i in past.indices {past[i].removeAll{keys.contains($0.fragment.id)}}
+            past.removeAll{$0.isEmpty}
             changed=true
         }
         var keep=[InkBinding](),removed=[InkBinding]()
         for binding in current {
             if exists(binding) {keep.append(binding)} else {removed.append(binding)}
         }
+        if !revived.isEmpty && !keep.isEmpty {
+            let returning=Dictionary(grouping:revived.filter{$0.fragment.cell != nil},by:{$0.fragment.cell?.at})
+            keep.removeAll { newer in
+                guard let mark=newer.fragment.cell,let choices=returning[mark.at],
+                      let original=choices.first(where:{old in
+                          guard let prior=old.fragment.cell,
+                                old.paths.isDisjoint(with:newer.paths),
+                                old.fragment.id != newer.fragment.id else {return false}
+                          // A base and its corner, or two independently
+                          // erasable runs in one integral limit, coexist.
+                          if let group=old.limitSeries,group==newer.limitSeries {return false}
+                          return mark.slot == .whole || prior.slot == .whole || mark.slot==prior.slot
+                      }) else {return false}
+                coveredBy[newer.fragment.id]=original.fragment.id
+                removed.append(newer)
+                return true
+            }
+        }
         collect(removed)
-        // A resurrected fragment must not compete with a newer manual edit.
-        for r in revived where !keep.contains(where: {
-            $0.fragment.id==r.fragment.id ||
-            (!$0.paths.isDisjoint(with:r.paths) && $0.fragment.frame.intersects(r.fragment.frame))
-        }) {keep.append(r)}
+        // Avoid comparing every pair of letters when restoring a whole
+        // page. A revived letter cannot compete with a newer manual edit.
+        if !revived.isEmpty {
+            var ids=Set(keep.map{$0.fragment.id})
+            var placed=[InkSource:[CGRect]]()
+            for v in keep {for key in v.paths {placed[key,default:[]].append(v.fragment.frame)}}
+            for v in revived where !ids.contains(v.fragment.id) {
+                let rect=v.fragment.frame
+                guard !v.paths.contains(where:{placed[$0]?.contains(where:rect.intersects)==true}) else {continue}
+                keep.append(v)
+                ids.insert(v.fragment.id)
+                for key in v.paths {placed[key,default:[]].append(rect)}
+            }
+        }
         current=keep
         var fresh=page
         func hide(_ area:CGRect) {
@@ -286,25 +395,101 @@ struct LockedInk {
         for v in current {
             let original=v.fragment.originalFrame
             hide(original)
-            // A lasso can detach one stroke from a locked character. Keep it
-            // visible as raw ink, but don't manufacture a second character
-            // while the rest of its original owner still survives.
-            if v.paths.count>1 {
-                for source in v.paths where !strokes.touches(source,original) {
-                    for area in strokes.areas[source] ?? [] {
-                        let isolated = !strokes.areas.contains { key,other in
-                            !v.paths.contains(key) && other.contains(where:{$0.intersects(area)})
-                        }
-                        if isolated {hide(area)}
+            // Both fragments of a split PencilKit stroke share a source.
+            // A lasso may move just one fragment. Keep the detached ink
+            // visible on paper, without sending it back for recognition.
+            for source in v.paths {
+                for area in strokes.areas[source] ?? [] where !area.intersects(original) {
+                    let isolated = !strokes.areas.contains { key,other in
+                        !v.paths.contains(key) && other.contains(where:{$0.intersects(area)})
                     }
+                    if isolated {hide(area)}
                 }
             }
         }
         return fresh
     }
+    // A new digit must lie strictly beside, never over, an existing limit.
+    // Coordinates are in paper space. Ordinary letters, formula bases and
+    // manually corrected bounds never enter this path.
+    func openLimitTails(on page:Gray, grid:CellGrid, corrected:Set<UUID>) -> Set<CellMark> {
+        var result=Set<CellMark>()
+        for binding in combinedLimits {
+            let f=binding.fragment
+            guard f.role == .integral,f.kind == .formula,let mark=f.cell,mark.slot.isScript,
+                  grid.role(mark.at) == .integral,!corrected.contains(f.id),
+                  f.latex.hasRx(#"^[+-]?[0-9]{1,2}$"#) else {continue}
+            let cell=grid.box(mark.at,in:page)
+            let lane=mark.slot == .upper ? Box(cell.l,cell.t,cell.r,cell.cy):Box(cell.l,cell.cy,cell.r,cell.b)
+            guard let next=page.inkBox(lane,below:185) else {continue}
+            let previous=Self.pixelBox(f.originalFrame,in:page)
+            let overlap=min(previous.b,next.b)-max(previous.t,next.t)
+            guard next.l>=previous.r-1, next.cx>previous.r, next.r<cell.r,
+                  next.l-previous.r<=cell.width/4, overlap*2>=min(previous.height,next.height),
+                  next.height*2>=previous.height, next.height<=previous.height*2 else {continue}
+            result.insert(mark)
+        }
+        return result
+    }
+    /// Only the new, independently owned ink was sent to the reader. If the
+    /// answer isn't a digit, preserve it as raw ink and flag partial copying.
+    mutating func appendLimitTails(_ marks:Set<CellMark>, to page:inout InkPage, strokes:StrokeMap) {
+        guard !marks.isEmpty else {return}
+        let claimed=ownedPaths
+        let locks=combinedLimits
+        for i in page.rows.indices {
+            var rest=[Fragment]()
+            for f in page.rows[i] {
+                guard let mark=f.cell,marks.contains(mark) else {rest.append(f);continue}
+                guard let prior=locks.first(where:{$0.fragment.cell==mark}),
+                      f.kind == .formula,f.role == .integral,f.latex.hasRx(#"^[0-9]{1,2}$"#),
+                      (prior.fragment.latex+f.latex).hasRx(#"^[+-]?[0-9]{2,3}$"#),
+                      let index=current.firstIndex(where:{$0.fragment.id==prior.fragment.id})
+                else {page.outsideGrid=(page.outsideGrid ?? 0)+1;continue}
+                let sources=strokes.paths(for:f,excluding:claimed)
+                guard !sources.isEmpty, sources.allSatisfy({key in
+                    strokes.areas[key]?.allSatisfy({$0.midX>prior.fragment.originalFrame.maxX}) == true
+                }) else {page.outsideGrid=(page.outsideGrid ?? 0)+1;continue}
+                let group=current[index].limitSeries ?? prior.fragment.id
+                current[index].limitSeries=group
+                var tail=f
+                if tail.inkColor==nil {tail.inkColor=sources.compactMap{strokes.colors[$0]}.sorted().first}
+                current.append(InkBinding(fragment:tail,paths:sources,limitSeries:group))
+                changed=true
+            }
+            page.rows[i]=rest
+        }
+        page.rows.removeAll{$0.isEmpty}
+    }
+    // The renderer, copier, and offscreen PDF export all see exactly one
+    // fragment for each slot. Erasure and undo retain the individual IDs.
+    private var combinedLimits:[InkBinding] {
+        guard current.contains(where:{$0.limitSeries != nil}) else {return current}
+        let series=Dictionary(grouping:current.filter{$0.limitSeries != nil},by:{$0.limitSeries})
+        var completed=Set<UUID>(),result=[InkBinding]()
+        for item in current {
+            guard let group=item.limitSeries,let all=series[group],all.count>1,all.count<=3,
+                  item.fragment.cell?.slot.isScript==true,
+                  all.allSatisfy({$0.fragment.role == .integral && $0.fragment.kind == .formula &&
+                      $0.fragment.cell==item.fragment.cell && $0.fragment.latex.utf8.count<=4}) else {
+                result.append(item);continue
+            }
+            guard completed.insert(group).inserted else {continue}
+            let parts=all.sorted{$0.fragment.originalFrame.minX<$1.fragment.originalFrame.minX}
+            var joined=parts[0]
+            for next in parts.dropFirst() {
+                joined.paths.formUnion(next.paths)
+                joined.fragment.inkFrame=joined.fragment.originalFrame.union(next.fragment.originalFrame)
+                joined.fragment.latex+=next.fragment.latex
+                if joined.fragment.note.isEmpty {joined.fragment.note=next.fragment.note}
+            }
+            result.append(joined)
+        }
+        return result
+    }
     func merge(_ novel:InkPage,source:Gray)->InkPage {
         if novel.rows.joined().contains(where:{$0.cell != nil}) || current.contains(where:{$0.fragment.cell != nil}) {
-            let locked=current.map(\.fragment)
+            let locked=combinedLimits.map(\.fragment)
             let parts=Array(novel.rows.joined())+locked
             if parts.allSatisfy({$0.cell != nil}) {
                 return InkPage.gridded(parts,skipped:novel.outsideGrid ?? 0,truncated:novel.truncated)
@@ -337,26 +522,41 @@ struct LockedInk {
     var ownedPaths:Set<InkSource> {Set(current.flatMap(\.paths))}
     func paintedPaths(_ items:[Fragment])->Set<InkSource> {
         let ids=Set(items.map(\.id))
-        return Set(current.lazy.filter{ids.contains($0.fragment.id)}.flatMap(\.paths))
+        return Set(combinedLimits.lazy.filter{ids.contains($0.fragment.id)}.flatMap(\.paths))
     }
     mutating func accept(_ fragments:[Fragment],strokes:StrokeMap) {
         // Never transfer the sign's stroke to a later limit merely because
         // their bounding rectangles overlap. A past binding has precedence.
         let claimed=ownedPaths
+        // Only explicit corrections replace a composed bound as one unit.
+        // Repainting a page or choosing a font must not collapse its digits.
+        let joined=combinedLimits.filter{$0.limitSeries != nil}
+        var collapsed=Set<UUID>()
         var positions=Dictionary(uniqueKeysWithValues:current.enumerated().map{($0.element.fragment.id,$0.offset)})
         for item in fragments {
             if let n=positions[item.id] {
                 let original=current[n].fragment
+                if let group=current[n].limitSeries,let bound=joined.first(where:{$0.fragment.id==item.id}) {
+                    if item.cell==bound.fragment.cell && item.kind==bound.fragment.kind &&
+                       item.latex==bound.fragment.latex {continue}
+                    current[n].paths=bound.paths
+                    current[n].limitSeries=nil
+                    collapsed.insert(group)
+                    changed=true
+                }
                 if item != original {
                     current[n].fragment=item;changed=true
                 }
                 continue
             }
-            let sources=strokes.paths(for:item,excluding:item.cell == nil ? []:claimed)
+            let sources=strokes.paths(for:item,excluding:claimed)
             guard !sources.isEmpty else {continue}
             current.append(InkBinding(fragment:item,paths:sources))
             positions[item.id]=current.count-1
             changed=true
+        }
+        if !collapsed.isEmpty {
+            current.removeAll{binding in binding.limitSeries.map{collapsed.contains($0)} ?? false}
         }
     }
 }

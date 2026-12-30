@@ -77,23 +77,33 @@ struct RenderResult {
     private let root:URL
     private var initialized=false
     private var scriptsReady=false
-    private var loadedFont=""
+    // A font is identified by its verified bytes, never its display name.
+    // Keep the two channels independent across swaps and WebKit restarts.
+    private enum FontSlot:CaseIterable {case chinese,english}
+    private struct PersonalType {let id:String,data:Data}
+    private var selectedFonts=[FontSlot:PersonalType]()
+    private var loadedFonts=[FontSlot:String]()
     private var installingFace=false
     private var stamp=0
     private var failedLoad:String?
     // A new file navigation can start while the previous document still
     // reports readyState == complete, particularly after removing a font.
     private var pendingNavigation:WKNavigation?
-    private(set) var fontLabel="志莽行"
-    private var dataFont:Data?
+    private(set) var fontLabel=HanFace.standard.title
     private(set) var chinese:HanFace? = .standard
-    var usingPersonal:Bool {chinese==nil && dataFont != nil}
+    var usingPersonal:Bool {selectedFonts[.chinese] != nil}
+    var usingPersonalEnglish:Bool {selectedFonts[.english] != nil}
+    var usingAnyPersonal:Bool {!selectedFonts.isEmpty}
     #if os(iOS)
     private var shelf=FaceShelf()
     private var shelfReadable=true
     var myFaces:[UserFace] {shelf.faces}
+    var chineseFaces:[UserFace] {myFaces.filter{$0.english != true}}
+    var englishFaces:[UserFace] {myFaces.filter{$0.english == true}}
     var activeFace:UserFace? {myFaces.first{$0.id==shelf.active}}
-    var hasPersonalFont:Bool {!myFaces.isEmpty}
+    var activeEnglishFace:UserFace? {myFaces.first{$0.id==shelf.activeEnglish}}
+    var hasPersonalFont:Bool {activeFace != nil}
+    var hasPersonalEnglishFont:Bool {activeEnglishFace != nil}
     #endif
 
     func selectChinese(_ choice:HanFace?) {
@@ -104,11 +114,9 @@ struct RenderResult {
             return
         }
         guard HanFace.all.contains(choice),choice != chinese else {return}
-        stamp+=1;chinese=choice;fontKey=choice.id;fontLabel=choice.title;dataFont=nil
+        stamp+=1;chinese=choice;fontLabel=choice.title;selectedFonts[.chinese]=nil
     }
     nonisolated static let approvedCopy="UserAuthorizedChinese-v1.font"
-    // Process scope only. The web renderer separately loads the same OFL
-    // bytes by URL, never a system face selected by family name.
     var naturalEnglish=false {
         didSet {if oldValue != naturalEnglish {stamp+=1}}
     }
@@ -116,9 +124,13 @@ struct RenderResult {
         didSet {if oldValue != weight {stamp+=1}}
     }
     var english=NoteFace.standard {
-        didSet {if oldValue != english {stamp += 1}}
+        didSet {
+            // Selecting the same bundled fallback also exits a personal face.
+            if oldValue != english || usingPersonalEnglish {
+                selectedFonts[.english]=nil;stamp+=1
+            }
+        }
     }
-    private var fontKey="standard"
     init(assets:URL=Assets.root){
         root=assets.appendingPathComponent("Web",isDirectory:true)
         let cfg=WKWebViewConfiguration()
@@ -137,7 +149,7 @@ struct RenderResult {
         restoreApprovedFont()
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
-        initialized=false;scriptsReady=false;loadedFont="";pendingNavigation=nil;failedLoad="本地排版进程已中断，请重试。"
+        stamp+=1;initialized=false;scriptsReady=false;loadedFonts.removeAll();pendingNavigation=nil;failedLoad="本地排版进程已中断，请重试。"
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
         if let navigation,navigation === pendingNavigation {pendingNavigation=nil}
@@ -184,6 +196,12 @@ struct RenderResult {
         }
     }
     nonisolated static func nameOfFont(_ d:Data) throws -> String {
+        try inspectFont(d).title
+    }
+    // Inspect the selected bytes directly. A system fallback would make an
+    // English-only file appear to support Chinese. Preserve the old Chinese
+    // classification for previously approved bilingual fonts.
+    nonisolated static func inspectFont(_ d:Data) throws -> (title:String,english:Bool) {
         guard d.count<36_000_000,let flags=embeddingFlags(d),permitsLocalFont(flags) else {
             throw InkError.problem("此字体的嵌入设置受限或无法核对。请使用默认行书，或另选已获授权的单一 TTF 或 OTF 文件。")
         }
@@ -192,64 +210,117 @@ struct RenderResult {
             throw InkError.problem("字体无法读取，请使用获授权的单一 TTF 或 OTF 字体文件。")
         }
         let ct=CTFontCreateWithGraphicsFont(font,20,nil,nil)
-        var chars=Array("物理力速度".utf16),glyphs=[CGGlyph](repeating:0,count:5)
-        _=CTFontGetGlyphsForCharacters(ct,&chars,&glyphs,5)
-        guard glyphs.contains(where:{$0>0}) else {throw InkError.problem("这份字体不含常用的中文物理用字。")}
-        return name
+        func covers(_ sample:String,any:Bool=false)->Bool {
+            var chars=Array(sample.utf16),glyphs=[CGGlyph](repeating:0,count:chars.count)
+            let count=chars.count
+            let all=CTFontGetGlyphsForCharacters(ct,&chars,&glyphs,count)
+            return any ? glyphs.contains(where:{$0>0}):all && !glyphs.contains(0)
+        }
+        if covers("物理力速度",any:true) {return (name,false)}
+        guard covers("ABCDEFGHIJKLMNOPQRSTUVWXYZ") || covers("abcdefghijklmnopqrstuvwxyz") else {
+            throw InkError.problem("这份字体缺少常用中文物理用字和完整的英文大写或小写字母。")
+        }
+        return (name,true)
     }
     #if os(iOS)
-    func selectUserFace(_ face: UserFace) throws {
-        guard myFaces.contains(face) else { throw FaceShelf.badData }
+    func selectUserFace(_ face:UserFace) throws {
+        try select(face,slot:.chinese)
+    }
+    func selectUserEnglishFace(_ face:UserFace) throws {
+        try select(face,slot:.english)
+    }
+    private func select(_ face:UserFace,slot:FontSlot) throws {
+        guard !installingFace else {throw InkError.problem("正在导入字体，请稍候。")}
+        guard (face.english == true) == (slot == .english),myFaces.contains(face) else {throw FaceShelf.badData}
         let folder=try Assets.userFolder()
         let data=try face.read(in:folder)
-        if shelf.active != face.id {
-            var next=shelf;next.active=face.id
+        if (slot == .english ? shelf.activeEnglish:shelf.active) != face.id {
+            var next=shelf
+            if slot == .english {next.activeEnglish=face.id} else {next.active=face.id}
             try next.write(folder)
             shelf=next
         }
-        stamp+=1;dataFont=data;chinese=nil;fontLabel=face.title;fontKey="personal";loadedFont=""
+        activate(slot,id:face.id,title:face.title,data:data)
+    }
+    private func activate(_ slot:FontSlot,id:String,title:String,data:Data) {
+        stamp+=1
+        selectedFonts[slot]=PersonalType(id:id,data:data)
+        if slot == .chinese {chinese=nil;fontLabel=title}
     }
     func installFonts(_ batch:InputReview) async throws {
         guard shelfReadable else { throw InkError.problem("暂时无法读取个人字体目录，已保留原文件。") }
         guard batch.kind == .font,let item=batch.accepted.first else { throw FaceShelf.badData }
         guard !installingFace else {throw InkError.problem("正在导入字体，请稍候。")}
         let local=try Assets.userFolder(),before=shelf
+        let slot:FontSlot=item.english ? .english:.chinese
         let prepared=Task.detached(priority:.userInitiated) {
-            let data=try Data(contentsOf:batch.folder.url(item.id),options:.mappedIfSafe)
-            guard try Self.nameOfFont(data)==item.title,UserFace.digest(data)==item.digest else {throw FaceShelf.badData}
+            let data=try UserFace.data(at:batch.folder.url(item.id))
+            let info=try Self.inspectFont(data)
+            guard info.title==item.title,info.english==item.english,UserFace.digest(data)==item.digest else {throw FaceShelf.badData}
             try Task.checkCancellation()
             return (data,data.base64EncodedString())
         }
         let (first,encoded)=try await withTaskCancellationHandler(operation:{try await prepared.value},
                                                                  onCancel:{prepared.cancel()})
         try Task.checkCancellation()
-        guard !installingFace, before.faces==shelf.faces,before.active==shelf.active else {throw FaceShelf.badData}
+        guard !installingFace,before.faces==shelf.faces,before.active==shelf.active,
+              before.activeEnglish==shelf.activeEnglish else {throw FaceShelf.badData}
         installingFace=true
         defer {installingFace=false}
         stamp+=1
         try await ready()
         do {
-            let ok=try await web.callAsyncJavaScript("return await registerType(data);",arguments:["data":encoded],in:nil,contentWorld:.page)
-            guard (ok as? Bool)==true else {throw InkError.problem("排版引擎无法加载这款字体。")}
+            try await register(slot,encoded:encoded,id:item.digest,ticket:stamp)
             try Task.checkCancellation()
             let worker=Task.detached(priority:.userInitiated) {try before.installing(batch,in:local)}
             shelf=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
         } catch {
-            stamp+=1;initialized=false;scriptsReady=false;loadedFont=""
+            stamp+=1;initialized=false;scriptsReady=false;loadedFonts.removeAll()
             throw error
         }
-        stamp+=1;chinese=nil;fontKey="personal";loadedFont=fontKey;dataFont=first;fontLabel=item.title
+        activate(slot,id:item.digest,title:item.title,data:first)
     }
-    func removePersonalFont(_ face: UserFace?=nil) throws {
-        guard let face=face ?? activeFace else {return}
-        let reset=usingPersonal && face==activeFace
+    func removePersonalFont(_ face:UserFace?=nil) throws {
+        guard !installingFace else {throw InkError.problem("正在导入字体，请稍候。")}
+        guard let face=face ?? activeFace ?? activeEnglishFace else {return}
+        let slot:FontSlot=face.english == true ? .english:.chinese
+        let reset=selectedFonts[slot]?.id==face.id
         try shelf.remove(face,in:Assets.userFolder())
         if reset {
-            selectChinese(.standard)
-            initialized=false;scriptsReady=false;loadedFont=""
+            if slot == .english {english = .standard} else {selectChinese(.standard)}
+            // Drop the entire document so no removed face can survive in a
+            // previous cell. The other language reloads from its own bytes.
+            initialized=false;scriptsReady=false;loadedFonts.removeAll()
         }
     }
     #endif
+    private func register(_ slot:FontSlot,encoded:String?,id:String?,ticket:Int) async throws {
+        try Task.checkCancellation()
+        guard stamp==ticket else {throw CancellationError()}
+        // Even on a cancelled load, the web process might already have
+        // switched faces. Force the next request to explicitly set or clear it.
+        loadedFonts[slot]=""
+        let script=slot == .english ? "return await registerEnglishType(data);":"return await registerType(data);"
+        let payload:Any=encoded as Any? ?? NSNull()
+        let ok=try await web.callAsyncJavaScript(script,arguments:["data":payload],in:nil,contentWorld:.page)
+        guard stamp==ticket else {throw CancellationError()}
+        guard (ok as? Bool)==true else {throw InkError.problem("排版引擎无法加载这款字体。")}
+        loadedFonts[slot]=id
+    }
+    private func prepareFonts(ticket:Int) async throws {
+        for slot in FontSlot.allCases {
+            let font=selectedFonts[slot]
+            guard loadedFonts[slot] != font?.id else {continue}
+            do {
+                var encoded:String?
+                if let font {
+                    encoded=await Task.detached(priority:.userInitiated){font.data.base64EncodedString()}.value
+                }
+                try await register(slot,encoded:encoded,id:font?.id,ticket:ticket)
+            } catch is CancellationError {throw CancellationError()}
+            catch {throw InkError.problem("个人字体加载失败，原笔迹已保留。请换用内置字体。")}
+        }
+    }
     func prepareForWriting() async {
         guard !Task.isCancelled else {return}
         try? await ready()
@@ -259,7 +330,7 @@ struct RenderResult {
         if !initialized {
             guard FileManager.default.fileExists(atPath:root.appendingPathComponent("index.html").path)
             else {throw InkError.problem("未找到离线排版资源，请使用完整安装包。")}
-            initialized=true;scriptsReady=false;failedLoad=nil;loadedFont=""
+            initialized=true;scriptsReady=false;failedLoad=nil;loadedFonts.removeAll()
             pendingNavigation=web.loadFileURL(root.appendingPathComponent("index.html"),allowingReadAccessTo:root)
             if pendingNavigation==nil {initialized=false;throw InkError.problem("本地排版页无法打开。")}
         }
@@ -279,30 +350,23 @@ struct RenderResult {
     }
     func render(_ page:InkPage,size:CGSize,individual:Bool=false,bands:[FormulaBand]=[],separate:Set<UUID>=[]) async throws -> RenderResult {
         guard !installingFace else {throw CancellationError()}
+        // A transient zero-sized view or invalid imported crop cannot be
+        // converted to an integer PDF rectangle. Fail before disturbing
+        // a valid render already in progress.
+        guard size.width.isFinite,size.height.isFinite,size.width>0,size.height>0 else {
+            throw InkError.problem("页面尺寸无效，原稿已保留。")
+        }
+        let w=Int(max(480,min(1600,size.width.rounded())))
+        let height=(CGFloat(w)*size.height/max(1,size.width)).rounded()
+        guard height>=64,height<=4800 else {throw InkError.problem("页面过长，请先裁切需要排版的范围。")}
+        let h=Int(height)
         stamp+=1;let ownStamp=stamp
         try await ready()
         try Task.checkCancellation()
         guard ownStamp==stamp else {throw CancellationError()}
-        if loadedFont != fontKey {
-            if usingPersonal,let dataFont {
-                do {
-                    let encoded=await Task.detached(priority:.userInitiated){dataFont.base64EncodedString()}.value
-                    try Task.checkCancellation()
-                    guard ownStamp==stamp else {throw CancellationError()}
-                    loadedFont="loading"
-                    let ok=try await web.callAsyncJavaScript("return await registerType(data);",
-                        arguments:["data":encoded],in:nil,contentWorld:.page)
-                    guard (ok as? Bool)==true else {throw CancellationError()}
-                } catch is CancellationError {throw CancellationError()}
-                catch {throw InkError.problem("个人字体加载失败，原笔迹已保留。请换用内置字体。")}
-            } else if loadedFont=="personal" || loadedFont=="loading" {
-                _=try await web.callAsyncJavaScript("return await registerType(null);",arguments:[:],in:nil,contentWorld:.page)
-            }
-            guard ownStamp==stamp else {throw CancellationError()}
-            loadedFont=fontKey
-        }
-        let w=Int(max(480,min(1600,size.width.rounded()))),h=Int((Double(w)*size.height/max(1,size.width)).rounded())
-        guard h>=64,h<=4800 else {throw InkError.problem("页面过长，请先裁切需要排版的范围。")}
+        try await prepareFonts(ticket:ownStamp)
+        try Task.checkCancellation()
+        guard ownStamp==stamp else {throw CancellationError()}
         web.frame=CGRect(x:0,y:0,width:w,height:h)
         let layout=PrintLayout(page,natural:naturalEnglish,individual:individual,bands:bands,separate:separate)
         let items=layout.items,data=layout.spans.map { span in
@@ -310,8 +374,8 @@ struct RenderResult {
             if !span.math && weight != .regular {object["strokeEm"]=weight.strokeEm}
             return object
         }
-        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true);",
-                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal],in:nil,contentWorld:.page)
+        let value=try await web.callAsyncJavaScript("return await layoutInk(items, width, height, face, han, personal, true, personalEnglish);",
+                                                    arguments:["items":data,"width":w,"height":h,"face":english.code,"han":chinese?.code ?? "Z","personal":usingPersonal,"personalEnglish":usingPersonalEnglish],in:nil,contentWorld:.page)
         guard ownStamp==stamp else {throw CancellationError()}
         guard let response=value as? [String:Any],let layoutErrors=response["failed"] as? [String],
               let boxes=response["projections"] as? [String:[Double]] else {
@@ -369,7 +433,7 @@ struct RenderResult {
                     return try await render(page,size:size,bands:bands,separate:retry)
                 }
                 return RenderResult(pdf:pdf,items:items.filter{!failed.contains($0.id.uuidString)},failed:failed,
-                                    personalTypeface:usingPersonal || (chinese?.previewOnly==true && items.contains(where:{$0.kind == .text && $0.text.unicodeScalars.contains(where:{(0x3400...0x9fff).contains($0.value)})})),projected:projected,composites:composites)
+                                    personalTypeface:usingAnyPersonal || (chinese?.previewOnly==true && items.contains(where:{$0.kind == .text && $0.text.unicodeScalars.contains(where:{(0x3400...0x9fff).contains($0.value)})})),projected:projected,composites:composites)
             }
         }
         throw InkError.problem("无法核对排版层，原笔画已保留。")

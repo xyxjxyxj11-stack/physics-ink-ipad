@@ -18,29 +18,65 @@ struct ImportPanel: View {
     private var summary: String {
         isPDF ? "已选 \(total) 份 · \(input.totalPages) 页" : "已选 \(total) 款"
     }
-    private var largeBook: Bool {
-        isPDF && (input.totalPages + existingPages > 2048 ||
-            input.accepted.reduce(0){$0 + $1.bytes} > 256 * 1_048_576 - existingBytes)
+    private var backupSummary: String? {
+        switch input.backupNotice(existingPages:existingPages, existingBytes:Int64(existingBytes)) {
+        case .originals(let separate, let unavailable):
+            // A single item's detailed notice appears directly under its name.
+            guard input.files.count > 1 else { return nil }
+            var notes = [String]()
+            if separate > 0 { notes.append("\(separate) 份需单独备份") }
+            if unavailable > 0 { notes.append("\(unavailable) 份无法做可编辑备份") }
+            return notes.joined(separator:"，") + "。请查看卷名下方的提示。"
+        case .pageCount:
+            return "整本将超过 2,048 页。可减少勾选，或用「按页备份」分卷保存。"
+        case .combinedSize:
+            return "原 PDF 合计达到 255 MiB，目录和笔迹还要占用空间。常规备份上限为 256 MiB，可用「按页备份」分卷保存。"
+        case nil: return nil
+        }
+    }
+    private var warningColor: Color { Color(red:0.60,green:0.26,blue:0.02) }
+    private var summaryLabel: some View {
+        Text(summary).font(.subheadline.weight(.semibold)).foregroundStyle(Color.pine)
+    }
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Menu {
+                Button("按名称排列",systemImage:"textformat.abc") {
+                    input.files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                }
+                Button("全选可用项",systemImage:"checkmark.circle") { chooseAll(true) }
+                Button("全部不选",systemImage:"circle") { chooseAll(false) }
+            } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }
+            .accessibilityLabel("排序与多选")
+            Button(sorting ? "完成":"调整顺序") { sorting.toggle() }.font(.subheadline)
+                .frame(minWidth:44,minHeight:44)
+        }
     }
     var body: some View {
         NavigationStack {
             VStack(spacing:0) {
-                HStack {
-                    Text(summary).font(.subheadline.weight(.semibold)).foregroundStyle(Color.pine)
-                    Spacer()
+                VStack(alignment:.leading, spacing:4) {
                     if input.files.count > 1 {
-                        Menu {
-                            Button("按名称排列",systemImage:"textformat.abc") {
-                                input.files.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                        ViewThatFits(in:.horizontal) {
+                            HStack {
+                                summaryLabel.fixedSize()
+                                Spacer(minLength:8)
+                                actions.fixedSize()
                             }
-                            Button("全选可用项",systemImage:"checkmark.circle") { chooseAll(true) }
-                            Button("全部不选",systemImage:"circle") { chooseAll(false) }
-                        } label: { Image(systemName:"ellipsis.circle").frame(width:44,height:44) }
-                        .accessibilityLabel("排序与多选")
-                        Button(sorting ? "完成":"调整顺序") { sorting.toggle() }.font(.subheadline)
-                            .frame(minHeight:44)
+                            VStack(alignment:.leading, spacing:0) {
+                                summaryLabel
+                                actions
+                            }
+                        }
+                    } else {
+                        summaryLabel.frame(minHeight:44)
                     }
-                }.padding(.horizontal,20)
+                    if let backupSummary {
+                        Label(backupSummary,systemImage:"exclamationmark.triangle.fill")
+                            .font(.footnote).foregroundStyle(warningColor)
+                            .fixedSize(horizontal:false,vertical:true)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,20)
                 List {
                     Section {
                         ForEach(input.files) { entry in
@@ -54,12 +90,11 @@ struct ImportPanel: View {
                             } else { line(entry) }
                         }.onMove { input.files.move(fromOffsets:$0,toOffset:$1) }
                     } footer: {
-                        VStack(alignment:.leading,spacing:8) {
-                            Text(isPDF ? "每份试卷单独保留页码和目录。点底部页码可以换卷。重复的试卷可勾选再做一遍。":"个人字体只保存在这台设备上。导入后可在「中文字体」中切换。")
-                            if largeBook {Text("导入后整本将超过可编辑备份限制（2,048 页或 256 MB）。请留好已有备份，或减少勾选。").foregroundStyle(.orange)}
-                        }.foregroundStyle(Color.ink.opacity(0.71))
+                        Text(isPDF ? "每份试卷单独保留页码和目录。点底部页码可以换卷。重复的试卷可勾选再做一遍。":"个人字体只保存在这台设备上。导入后启用第一款勾选的字体，其他字体可在「中文字体」或「英文字体」中切换。")
+                            .foregroundStyle(Color.ink.opacity(0.71))
                     }
                 }.listStyle(.insetGrouped)
+                    .contentMargins(.top,12,for:.scrollContent)
                     .environment(\.editMode,.constant(sorting ? .active : .inactive))
                     .scrollContentBackground(.hidden)
                 if working { ProgressView("正在保存").padding(.bottom,16) }
@@ -67,7 +102,7 @@ struct ImportPanel: View {
                 .navigationTitle(isPDF ? "导入试卷":"导入个人字体")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement:.cancellationAction) {Button("取消"){dismiss()}}
+                    ToolbarItem(placement:.cancellationAction) {Button("取消"){dismiss()}.disabled(working)}
                     ToolbarItem(placement:.topBarTrailing) {
                         Button("导入") {
                             guard !working else {return}
@@ -77,7 +112,7 @@ struct ImportPanel: View {
                                 do {try await commit(input);dismiss()}
                                 catch {self.error=error.localizedDescription}
                             }
-                        }.fontWeight(.semibold).tint(.pine).disabled(total==0)
+                        }.fontWeight(.semibold).tint(.pine).disabled(working || total==0)
                     }
                 }.disabled(working)
                 .interactiveDismissDisabled(working)
@@ -90,6 +125,33 @@ struct ImportPanel: View {
         for i in input.files.indices where input.files[i].valid {input.files[i].selected=enabled}
     }
     private func line(_ item: InputFile) -> some View {
+        VStack(alignment:.leading,spacing:8) {
+            fileSummary(item)
+            if isPDF, let advice=item.backupAdvice {
+                VStack(alignment:.leading,spacing:4) {
+                    Label(advice == .separate ? "需单独备份" : "超过 512 MiB，无法做可编辑备份",
+                          systemImage:"exclamationmark.triangle.fill")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(warningColor)
+                    Text(advice == .separate
+                         ? "单独选择这份试卷或其中几页备份。备份仍附整份原 PDF，其他内容最多 64 MiB。请用新版恢复。"
+                         : "只备一页也会附上整份原 PDF。请保留原件，建议先拆分再导入。若继续导入，写完可按页导出 PDF。")
+                        .font(.footnote).foregroundStyle(Color.ink)
+                }.fixedSize(horizontal:false,vertical:true)
+            }
+        }.contentShape(Rectangle()).padding(.vertical,4)
+    }
+    private func fileSize(_ item: InputFile) -> String {
+        guard item.bytes >= 1_048_576 else {
+            return ByteCountFormatter.string(fromByteCount:Int64(item.bytes),countStyle:.file)
+        }
+        // Do not round a PDF one byte over the maximum down to "512.0 MiB".
+        let mib = Double(item.bytes) / 1_048_576
+        let shown = (mib * 10).rounded() / 10
+        if item.bytes > PDFBackupAdvice.originalLimit, shown == 512 { return "> 512 MiB" }
+        if item.bytes < PDFBackupAdvice.reviewBytes, shown == 255 { return "< 255 MiB" }
+        return String(format:"%.1f MiB",shown)
+    }
+    private func fileSummary(_ item: InputFile) -> some View {
         HStack(spacing:12) {
             if !sorting {
                 Image(systemName:item.valid ? (item.selected ? "checkmark.circle.fill":"circle"):"exclamationmark.triangle")
@@ -100,18 +162,21 @@ struct ImportPanel: View {
                     .overlay(RoundedRectangle(cornerRadius:3).stroke(Color.ink.opacity(0.12))).accessibilityHidden(true)
             }
             VStack(alignment:.leading,spacing:5) {
-                Text(isPDF || item.title.isEmpty ? item.name:item.title).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
-                    .lineLimit(2).truncationMode(.middle)
+                Text(isPDF || !item.valid || item.title.isEmpty ? item.name:item.title).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink)
+                    .fixedSize(horizontal:false,vertical:true)
                 if !isPDF,let data=item.preview,let picture=UIImage(data:data) {
-                    Image(uiImage:picture).resizable().scaledToFit().frame(maxWidth:134,maxHeight:36).accessibilityHidden(true)
+                    HStack(spacing:6) {
+                        Text(item.english ? "英文":"中文").font(.caption.weight(.medium)).foregroundStyle(Color.pine).fixedSize()
+                        Image(uiImage:picture).resizable().scaledToFit().frame(maxWidth:134,maxHeight:36).accessibilityHidden(true)
+                    }
                 }
-                if let reason=item.issue {Text(reason).font(.caption).foregroundStyle(Color.ink.opacity(0.78))}
+                if let reason=item.issue {Text(reason).font(.caption).foregroundStyle(Color.ink.opacity(0.78)).fixedSize(horizontal:false,vertical:true)}
                 else if isPDF {
-                    Text("\(item.pages) 页 · "+ByteCountFormatter.string(fromByteCount:Int64(item.bytes),countStyle:.file)+(item.repeated ? " · 重复试卷":""))
+                    Text("\(item.pages) 页 · "+fileSize(item)+(item.repeated ? " · 重复试卷":""))
                         .font(.caption).foregroundStyle(Color.ink.opacity(0.71))
-                } else {Text(item.name).font(.caption).foregroundStyle(Color.ink.opacity(0.71)).lineLimit(1).truncationMode(.middle)}
-            }
-            Spacer(minLength:0)
-        }.contentShape(Rectangle()).padding(.vertical,4)
+                        .fixedSize(horizontal:false,vertical:true)
+                } else {Text(item.name).font(.caption).foregroundStyle(Color.ink.opacity(0.71)).fixedSize(horizontal:false,vertical:true)}
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }
     }
 }

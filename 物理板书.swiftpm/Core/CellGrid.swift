@@ -41,6 +41,9 @@ struct CellGrid:Sendable {
     let step:CGFloat
     private var placement:[CellAddress:FormulaRole]
     var mixedScripts=false
+    /// Context for a new adjacent numeral, never an instruction to reread
+    /// or move handwriting already placed on this sheet.
+    var fixedHan=Set<CellAddress>()
     /// Transient evidence for a fresh, faint subscript. Never restore a base
     /// from this set or use it without its surviving .base lock.
     var fixedVelocityBases=Set<CellAddress>()
@@ -52,7 +55,7 @@ struct CellGrid:Sendable {
     private let fractionBands:[FormulaBand]
     private let equationBands:[FormulaBand]
     // Stored ink is masked out before each OCR pass. Preserve only geometry
-    // for an actual sign or an already locked free-paper variable nearby.
+    // for an actual sign or an already locked variable nearby.
     var lockedSigns=[CellAddress:CGFloat]()
     var freeLetters=[CGPoint]()
     var hasQuotient:Bool {!equationBands.isEmpty}
@@ -127,20 +130,20 @@ struct CellGrid:Sendable {
     // Populated only for ambiguous, simultaneously written PencilKit paths.
     // Persisting viewport- or raster-specific samples would break zoom.
     var integralSamples=[CellAddress:[Sample]]()
-    private func touchesEdge(_ g:Gray,_ b:Box)->Bool {
+    private func touchesEdge(_ g:Gray,_ b:Box,below cutoff:UInt8=185)->Bool {
         // A one-pixel diagonal can cross a corner without sharing a horizontal
         // or vertical edge. Check all eight neighbours at grid boundaries.
         func vertical(_ x:Int,_ outside:Int)->Bool {
             guard outside>=0, outside<g.width else {return false}
-            for y in b.t..<b.b where g.pixels[y*g.width+x]<185 {
-                for j in max(0,y-1)...min(g.height-1,y+1) where g.pixels[j*g.width+outside]<185 {return true}
+            for y in b.t..<b.b where g.pixels[y*g.width+x]<cutoff {
+                for j in max(0,y-1)...min(g.height-1,y+1) where g.pixels[j*g.width+outside]<cutoff {return true}
             }
             return false
         }
         func horizontal(_ y:Int,_ outside:Int)->Bool {
             guard outside>=0,outside<g.height else {return false}
-            for x in b.l..<b.r where g.pixels[y*g.width+x]<185 {
-                for i in max(0,x-1)...min(g.width-1,x+1) where g.pixels[outside*g.width+i]<185 {return true}
+            for x in b.l..<b.r where g.pixels[y*g.width+x]<cutoff {
+                for i in max(0,x-1)...min(g.width-1,x+1) where g.pixels[outside*g.width+i]<cutoff {return true}
             }
             return false
         }
@@ -173,6 +176,66 @@ struct CellGrid:Sendable {
         let at:CellAddress,box:Box
         let centered:Bool
         var pending=false
+        var pairedAbove=false
+    }
+    /// A tall variable can straddle the physical row boundary and also
+    /// extend beyond the fixed half-row window. Follow a real equals sign
+    /// for the crop only. Keep the output baseline on the grid and reject
+    /// unrelated ink in either of the two physical squares.
+    private func shiftedLabel(_ g:Gray,upper:CellAddress,locked:Set<CellAddress>)->[EquationField]? {
+        let lower=CellAddress(row:upper.row+1,col:upper.col)
+        let first=CellAddress(row:upper.row,col:upper.col-1)
+        let last=CellAddress(row:lower.row,col:first.col)
+        guard role(lower)==nil,role(first)==nil,role(last)==nil,
+              !locked.contains(first),!locked.contains(last) else {return nil}
+        let top=box(first,in:g),axis=top.b,h=top.height
+        let left=top.joined(box(last,in:g))
+        guard let letter=g.inkBox(left,below:185),letter.height*10<=h*9,
+              !touchesEdge(g,left) else {return nil}
+        let clipped=letter.t<axis && letter.b>axis &&
+            (letter.t<=axis-h/2 || letter.b>=axis+h/2) &&
+            g.inkBox(Box(left.l,axis-1,left.r,axis+1),below:185) != nil
+        let right=box(upper,in:g).joined(box(lower,in:g))
+        let sign=g.inkBox(right,below:185),existing=[upper,lower].filter{locked.contains($0)}
+        let y:Int,at:CellAddress,pending:Bool
+        if let held=existing.first {
+            guard clipped,existing.count==1,sign==nil,let position=lockedSigns[held] else {return nil}
+            y=Int((position*CGFloat(g.height)).rounded())
+            at=held
+            pending=false
+        } else {
+            guard let sign,sign.width*4>=right.width,!touchesEdge(g,right),
+                  let op=GridReader.operatorSign(g,sign) else {return nil}
+            if op=="-" {
+                // Either bar may be written first. Measure it against the
+                // actual letter, since the pair can sit between grid rows.
+                // Reserve both crops during the pause, including on free
+                // paper. A centred minus has no such displacement.
+                let offset=abs(sign.cy-letter.cy)
+                guard letter.height*3>=h,offset*4<=h,
+                      abs(letter.cy-axis)*2<=h+4 else {return nil}
+                if offset*24<=h {return []}
+                y=min(left.b-(h+1)/2,max(left.t+h/2,letter.cy))
+                pending=true
+            } else {
+                guard clipped,op=="=" else {return nil}
+                y=sign.cy
+                pending=false
+            }
+            // Use the same row that a later isolated '=' will land in if
+            // only that sign is erased and rewritten beside the locked E.
+            at=(y-axis)*4>h ? lower:upper
+        }
+        guard pending || abs(y-axis)*2<h,abs(letter.cy-y)*5<h else {return nil}
+        let variable=Box(left.l,y-h/2,left.r,y+(h+1)/2)
+        let bars=Box(right.l,variable.t,right.r,variable.b)
+        guard left.shared(variable)==variable,right.shared(bars)==bars,
+              variable.shared(letter)==letter,!touchesEdge(g,variable) else {return nil}
+        let below=at==lower
+        let label=EquationField(at:below ? last:first,box:variable,centered:!below,pending:pending,pairedAbove:below)
+        guard let sign else {return [label]}
+        guard bars.shared(sign)==sign,!touchesEdge(g,bars) else {return nil}
+        return [EquationField(at:at,box:bars,centered:!below,pending:pending,pairedAbove:below),label]
     }
     func equationFields(_ g:Gray,fixed:Set<CellMark>)->[EquationField] {
         guard !equationBands.isEmpty,!placement.isEmpty else {return []}
@@ -185,6 +248,10 @@ struct CellGrid:Sendable {
             guard row>=0,col<cols,row+(stacked ? 1:0)<rows,role(upper)==nil else {continue}
             let q=box(upper,in:g)
             guard q.height>8,q.width>8 else {continue}
+            if stacked,let shifted=shiftedLabel(g,upper:upper,locked:locked) {
+                result+=shifted
+                continue
+            }
             let axis=stacked ? q.b:q.cy
             let center=Box(q.l,axis-q.height/2,q.r,axis+(q.height+1)/2)
             var slots=[(upper,q,false)]
@@ -195,21 +262,35 @@ struct CellGrid:Sendable {
                     slots.append((upper,center,true))
                 }
             }
+            let first=CellAddress(row:row,col:col-1)
+            let prior=box(first,in:g)
+            let anchors=freeLetters.map{CGPoint(x:$0.x*CGFloat(g.width),y:$0.y*CGFloat(g.height))}
+                .filter{$0.x>=CGFloat(prior.l) && $0.x<CGFloat(prior.r)}
             var matches=[EquationField]()
             for (at,window,centered) in slots {
-                if let y=lockedSigns[at],abs(Int((y*CGFloat(g.height)).rounded())-window.cy)*4<window.height {
+                // Give the exact quarter-row tie to the half-row window.
+                func aligned(_ y:Int)->Bool {
+                    let distance=abs(y-window.cy)*4
+                    return distance<window.height || (centered && distance==window.height)
+                }
+                if let y=lockedSigns[at],aligned(Int((y*CGFloat(g.height)).rounded())) {
                     matches.append(EquationField(at:at,box:window,centered:centered))
                     continue
                 }
                 guard !locked.contains(at),let ink=g.inkBox(window,below:185),
                       ink.width*4>=window.width,!touchesEdge(g,window),
-                      abs(ink.cy-window.cy)*4<window.height,
-                      let op=GridReader.operatorSign(g,ink),
-                      op=="=" || (op=="-" && abs(ink.cy-window.cy)*24>window.height) else {continue}
+                      aligned(ink.cy),
+                      let op=GridReader.operatorSign(g,ink),op=="=" || op=="-" else {continue}
+                if op=="-" {
+                    // After the variable has locked, its original midline
+                    // is still more precise than a nominal row centre.
+                    let nearby=anchors.filter{$0.y>=CGFloat(window.t) && $0.y<CGFloat(window.b)}
+                    let baseline=nearby.count==1 ? Int(nearby[0].y.rounded()):window.cy
+                    let offset=abs(ink.cy-baseline)
+                    guard offset*24>window.height,offset*4<=window.height else {continue}
+                }
                 matches.append(EquationField(at:at,box:window,centered:centered,pending:op=="-"))
             }
-            let first=CellAddress(row:row,col:col-1)
-            let prior=box(first,in:g)
             let mid=Box(prior.l,center.t,prior.r,center.b)
             let complete=matches.filter{!$0.pending}
             if !complete.isEmpty {matches=complete}
@@ -218,7 +299,7 @@ struct CellGrid:Sendable {
             let variable=sign.centered ? mid:box(at,in:g)
             guard role(at)==nil || role(at) == .math else {continue}
             let ink=g.inkBox(variable,below:185)
-            let priorFree=freeLetters.contains{variable.rect.contains(CGPoint(x:$0.x*CGFloat(g.width),y:$0.y*CGFloat(g.height)))}
+            let priorFree=anchors.contains{variable.rect.contains($0)}
             guard locked.contains(at) || ink != nil || priorFree || (sign.centered && !sign.pending) else {continue}
             if sign.centered {
                 // Don't hide an unrelated symbol in the other half of
@@ -252,7 +333,11 @@ struct CellGrid:Sendable {
         for field in fields {
             reserved.insert(field.at)
             if field.centered {reserved.insert(CellAddress(row:field.at.row+1,col:field.at.col))}
-            if !field.pending,let ink=g.inkBox(field.box,below:185) {
+            if field.pairedAbove {reserved.insert(CellAddress(row:field.at.row-1,col:field.at.col))}
+            if let ink=g.inkBox(field.box,below:185) {
+                // A half-written equality remains visible as original ink.
+                // It is omitted from text, so warn before a partial copy.
+                if field.pending {rejected+=1;continue}
                 found.append(Tile(at:field.at,box:field.box,ink:ink,fixed:[]))
             }
         }
@@ -264,9 +349,12 @@ struct CellGrid:Sendable {
                 let at=CellAddress(row:row,col:col)
                 if reserved.contains(at) {continue}
                 let region=box(at,in:g)
-                guard let ink=g.inkBox(region,below:role(at) == .numbers ? 235:185) else {continue}
+                // A faint nuclear index has the same threshold at its border
+                // as inside the cell. Never read part of a crossing stroke.
+                let cutoff:UInt8 = role(at) == .numbers ? 235:185
+                guard let ink=g.inkBox(region,below:cutoff) else {continue}
                 let locked=Set((prior[at] ?? []).map(\.slot))
-                guard !locked.contains(.whole), !touchesEdge(g,region),
+                guard !locked.contains(.whole), !touchesEdge(g,region,below:cutoff),
                       max(ink.width,ink.height)>=max(4,region.width/12) else {rejected+=1;continue}
                 found.append(Tile(at:at,box:region,ink:ink,fixed:locked))
                 if role(at)==nil {occupied.insert(at)}
@@ -374,7 +462,9 @@ struct CellGrid:Sendable {
         // A surviving script reserves the right edge, even after changing
         // languages. Do not let a full-cell character cover a locked index.
         if replacingBase {
-            guard p.l<x(0.54) else {return []}
+            // An index may be written first and the other index second.
+            // Respect the surviving lock even if the language has changed.
+            if p.l>=x(0.54) {return laterScripts(tile,on:page,integral:false)}
             if p.r<=x(0.65) {return [Sample(slot:.base,box:p)]}
         }
         if p.r<x(0.64) || p.l>x(0.54) {return whole}

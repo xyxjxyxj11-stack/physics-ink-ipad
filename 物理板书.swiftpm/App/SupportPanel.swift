@@ -15,14 +15,12 @@ import UniformTypeIdentifiers
         self.release=release
         self.store=store
         self.root=root
-        automatic=store.object(forKey:"usbAutomatic") as? Bool ?? true
-        if store.integer(forKey:"requestedBuild")==release.build {
+        automatic=store.object(forKey:"usbAutomatic") == nil || store.bool(forKey:"usbAutomatic")
+        if release.personal, release.build > 0, store.integer(forKey:"requestedBuild")==release.build {
             request=UUID(uuidString:store.string(forKey:"updateRequest") ?? "")
             lastRequest=store.double(forKey:"requestedAt")
-        } else {
-            store.removeObject(forKey:"updateRequest")
-            store.removeObject(forKey:"requestedAt")
         }
+        if !requestValid(at:Date()) {clearRequest()}
     }
     func activate(_ inUse:Bool) {
         busy=inUse
@@ -35,6 +33,7 @@ import UniformTypeIdentifiers
         publish()
     }
     func checkOnce() {
+        guard release.personal, release.build > 0 else {return}
         request=UUID();lastRequest=Date().timeIntervalSince1970
         store.set(request?.uuidString,forKey:"updateRequest")
         store.set(lastRequest,forKey:"requestedAt")
@@ -42,20 +41,26 @@ import UniformTypeIdentifiers
         publish()
     }
     func cancel() {clearRequest();publish()}
+    private func requestValid(at date:Date)->Bool {
+        request != nil && lastRequest.isFinite && lastRequest > 0 &&
+            (0..<86400).contains(date.timeIntervalSince1970-lastRequest)
+    }
     private func clearRequest() {
         request=nil;lastRequest=0
         store.removeObject(forKey:"updateRequest")
         store.removeObject(forKey:"requestedAt")
+        store.removeObject(forKey:"requestedBuild")
     }
     private func publish() {
         guard release.personal,release.build>0 else {return}
         let now=Date()
-        if request != nil && !(0...86400).contains(now.timeIntervalSince1970-lastRequest) {clearRequest()}
+        if request != nil && !requestValid(at:now) {clearRequest()}
         do {
-            try UpdateNotice(build:release.build,automatic:automatic,active:busy,request:request,date:now).publish(in:root)
+            try UpdateNotice(build:release.build,automatic:automatic,active:busy,request:request,date:now,
+                             requestedAt:lastRequest).publish(in:root)
             warning=nil
         } catch {
-            warning="未能保存更新状态。请检查可用空间后重试。"
+            warning="未能保存更新状态。请先关闭 Mac 更新器，检查可用空间后重试。"
         }
     }
 }
@@ -84,12 +89,15 @@ struct SupportPanel:View {
                     Section {
                         Toggle("连接 Mac 后自动更新",isOn:Binding(get:{updates.automatic},set:updates.change))
                         if updates.request != nil {
-                            Label("已请求检查，等待 Mac 处理",systemImage:"clock")
+                            Label(updates.warning == nil ? "已请求检查，等待 Mac 处理":"更新请求待保存",systemImage:"clock")
                             Button("取消本次请求"){updates.cancel()}
                         } else {
                             Button("请求检查并安装新版",systemImage:"arrow.down.circle"){updates.checkOnce()}
                         }
-                        if let warning=updates.warning {Text(warning).foregroundStyle(.red).font(.footnote)}
+                        if let warning=updates.warning {
+                            Text(warning).foregroundStyle(.red).font(.footnote)
+                            Button("重试保存更新状态"){updates.activate(updates.busy)}
+                        }
                     } header:{Text("应用更新")}
                     footer:{
                         Text("打开 Mac 上的「书圣模拟器更新器」，连接并解锁 iPad，回到主屏幕。更新器仅在应用退到后台后安装已发布的新版本。单次请求 24 小时内有效。写字时无需 Mac 或网络。")
@@ -128,12 +136,12 @@ private struct FeedbackView:View {
                     .lineLimit(5...12).textInputAutocapitalization(.never)
                     .onChange(of:text){_,value in
                         state=""
-                        if value.count>1600 {text=String(value.prefix(1600))}
+                        if value.count>FeedbackText.limit {text=String(value.prefix(FeedbackText.limit))}
                     }
                 HStack{
                     Text("已保存在本机").foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(text.count) / 1600").foregroundStyle(.secondary).monospacedDigit()
+                    Text("\(text.count) / \(FeedbackText.limit)").foregroundStyle(.secondary).monospacedDigit()
                 }.font(.footnote)
             } header:{Text("描述问题或建议")}
             footer:{Text("仅包含你写下的文字、问题类型和应用版本。不会附上截图、笔记或设备标识。请省略学生姓名和其他个人信息。")}
@@ -164,6 +172,7 @@ private struct FeedbackView:View {
                     }
             }
         }.navigationTitle("意见反馈").navigationBarTitleDisplayMode(.inline)
+            .onChange(of:topic){_,_ in state=""}
     }
     private func copy(){
         UIPasteboard.general.setItems([[UTType.plainText.identifier:message.body]],
@@ -175,13 +184,13 @@ private struct WritingGuide:View {
     var body:some View {
         List {
             Section("字体与粗细"){
-                Text("点画布底部的「中文字体」或「英文字体」，看样字并点选。窄屏下点「字体」即可切换语言。右上角「更多」也有两个入口。")
-                Text("再点一下已选中的笔、记号笔或橡皮，选择需要的粗细或大小。书写用笔还可以调中英文排版字重。")
+                Text("点画布底部的「中文字体」或「英文字体」，看样字并点选。面板底部可以调整字重、导入已授权的字体。右上角「更多」也有两个字体入口。")
+                Text("点工具栏的「粗细」或「大小」，也可以再点一次已选中的工具。橡皮的五个圆从左到右逐渐增大。")
             }
             Section("方格笔记"){
                 Text("一格一个字，从左到右或从上到下书写。斜排或穿过格线的部分会保留手写。格线只在书写时辅助定位。")
                 Text("主符号稍靠左。把 2 写在右上，把 0 写在右下，就能排出 v₀²。已经排好的格子也能补角标。")
-                Text("点九宫格可展开中文、英文、公式和 ∫。开 ∫ 后，点空格放一个积分号，右上写上限、右下写下限。等积分号排好再补上下限也可以。需要微分或化学式时点「模板」。")
+                Text("点九宫格可展开中文、英文、公式和 ∫。分屏很窄时，九宫格在左下角。开 ∫ 后，点空格放一个积分号，右上写上限、右下写下限。等积分号排好再补上下限也可以。需要微分或化学式时点「模板」。")
                 Text("写 ν、ρ、ω 时可在「方格」里勾选「优先识别希腊字母」。写完后关闭。手指点排好的字可核对或替换。")
             }
             Section("写公式和英文"){

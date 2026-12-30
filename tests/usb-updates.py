@@ -62,7 +62,8 @@ class UpdateTests(unittest.TestCase):
         for invalid in (dict(automatic=False),dict(active=True),dict(request='!!!'),dict(schema=2),
                 dict(build=0),dict(build=True),dict(automatic='true'),dict(active=0),dict(published=True),
                 dict(schema=True),dict(published=float('nan')),dict(published=NOW-8*86400),
-                dict(published=NOW+301),dict(automatic=False,request=REQUEST,published=NOW-86401),
+                dict(published=NOW+301),dict(automatic=False,request=REQUEST,published=NOW-86400),
+                dict(automatic=False,request=REQUEST,published=NOW-86401),
                 dict(extra='sample')):
             with self.subTest(change=invalid),self.assertRaises(u.Stop):
                 u.checked_notice(dict(SAMPLE,**invalid),NOW)

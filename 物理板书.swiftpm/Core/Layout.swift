@@ -369,6 +369,65 @@ enum PageLayout {
         }
         return false
     }
+    /// A genuine central rule can touch one or both letters. Find the
+    /// actual solid rows, not the union of several disconnected strokes.
+    /// The two resulting crops are hypotheses until both readers agree.
+    static func uprightRatio(_ g:Gray,_ box:Box)->(top:Box,bottom:Box)? {
+        guard box.width>=24,box.height>=42,box.height*10>=box.width*11,
+              box.height<=box.width*3,g.bounds.shared(box)==box else {return nil}
+        let upper=box.cy-box.height/9,lower=box.cy+box.height/9
+        var start:Int?,end=0
+        for y in upper...lower {
+            var longest=0,run=0
+            for x in box.l..<box.r {
+                run=g.pixels[y*g.width+x]<185 ? run+1:0
+                longest=max(longest,run)
+            }
+            if longest*20>=box.width*19 {
+                if start != nil && y != end {return nil}
+                if start==nil {start=y}
+                end=y+1
+            }
+        }
+        guard let start,end-start<=max(3,box.height/12),
+              let top=g.inkBox(Box(box.l,box.t,box.r,start),below:185),
+              let bottom=g.inkBox(Box(box.l,end,box.r,box.b),below:185),
+              min(top.height,bottom.height)*3>=box.height,
+              min(top.width,bottom.width)*4>=box.width,
+              abs(top.cx-box.cx)*6<=box.width,abs(bottom.cx-box.cx)*6<=box.width else {return nil}
+        return (top,bottom)
+    }
+    /// A wide projection strip can make parts of several upright letters
+    /// look like a fraction rule. Require one separately visible, aligned
+    /// glyph per letter before accepting Latin or mixed vertical text.
+    static func uprightLetterCount(_ g:Gray,_ box:Box)->Int? {
+        guard box.width>=12,box.height>=22,g.bounds.shared(box)==box else {return nil}
+        let bands=runs(spans(g,box,horizontal:true),limit:1,bridge:min(2,box.width/22))
+        guard (2...48).contains(bands.count) else {return nil}
+        var marks=[Box]()
+        for band in bands {
+            guard let mark=g.inkBox(Box(box.l,box.t+band.lowerBound,box.r,box.t+band.upperBound),below:185) else {return nil}
+            // The dot and stem of i / j are one letter. A full-width rule
+            // may never be absorbed into the denominator by this exception.
+            if let dot=marks.last,dot.width*4<=box.width,dot.height*4<=box.width,
+               mark.width*3<=box.width,mark.height>dot.height*2,mark.t-dot.b<=box.width/4,
+               abs(mark.cx-dot.cx)<=max(2,box.width/9) {
+                marks[marks.count-1]=dot.joined(mark)
+            } else {marks.append(mark)}
+        }
+        guard (2...24).contains(marks.count) else {return nil}
+        if marks.count==2,uprightRatio(g,box) != nil {return nil}
+        let pitch=Double(box.height)/Double(marks.count)
+        guard pitch>=0.66*Double(box.width),pitch<=1.75*Double(box.width) else {return nil}
+        for (index,mark) in marks.enumerated() {
+            // A separate fraction rule, detached accent or raised index is
+            // not a glyph. Its presence invalidates this hypothesis.
+            guard Double(mark.height)>pitch*0.42,Double(mark.height)<pitch*1.30,
+                  mark.width>=max(2,box.width/13),abs(mark.cx-box.cx)*4<=box.width,
+                  abs(Double(mark.cy-box.t)-(Double(index)+0.5)*pitch)<pitch*0.28 else {return nil}
+        }
+        return marks.count
+    }
     /// Hypotheses only. The caller must confirm them with reading-order OCR
     /// before replacing ordinary horizontal bands. A horizontal stroke in 量,
     /// for example, can superficially resemble a fraction rule.

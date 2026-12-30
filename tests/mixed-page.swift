@@ -42,6 +42,12 @@ private struct Paper {
                       w:size,h:size,face:"PingFangSC-Regular")
         }
     }
+    mutating func column(_ text:String,size:Int=44) throws {
+        for (i,ch) in text.enumerated() {
+            try glyph(String(ch),x:108,y:48+i*(size+6),w:size,h:size,
+                      face:String(ch).hasHan ? "PingFangSC-Regular":"HelveticaNeue")
+        }
+    }
     mutating func write(_ text:String,_ at:CellAddress=origin,_ slot:CellSlot = .base) throws {
         let area=grid.frame(at,slot:slot).applying(.init(scaleX:CGFloat(ink.width),y:CGFloat(ink.height)))
         try glyph(text,x:Int(area.midX),y:Int(area.midY),w:Int(area.width*0.84),h:Int(area.height*0.8))
@@ -142,6 +148,50 @@ private struct Checks {
         if !correction.isEmpty {correction[0].latex="2"}
         let edited=InkPage.mixed(bounds.rows,cells:correction,skipped:0,truncated:false)
         check.expect(edited.fields.count==3 && edited.plain == #"积分 $\int_{2}^{1}$"#,"last correction wins once")
+
+        // The synthetic rows are close enough that projecting a wide
+        // horizontal strip through A and B can resemble a fraction.
+        for (word,size) in [("AB",44),("HEAT",54),("FORCE",32),("MILE",44),("Time",44),("动能E",44),("物理A",54)] {
+            var letters=Paper()
+            try letters.column(word,size:size)
+            try letters.write("d")
+            try letters.write("x",second)
+            let p=try await letters.read(engine)
+            p.report("upright "+word)
+            check.expect(p.free.count==1 && p.free.first?.value==word && p.free.first?.vertical==true,
+                         "Latin and bilingual upright "+word)
+            let split=p.free.flatMap{CharacterLayout.glyphs($0,on:letters.ink)}
+            check.expect(split.map(\.value).joined()==word && split.count==word.count &&
+                         split.enumerated().allSatisfy { i,part in
+                             let expected=CGPoint(x:108,y:48+i*(size+6))
+                             return part.frame.applying(.init(scaleX:960,y:640)).contains(expected)
+                         },"one in-place correction target for each upright letter "+word)
+        }
+        for gap in [0,1,3,5,9] {
+            for width in [40,50,60,78] {
+                for touch in (gap==0 ? [true]:[true,false]) {
+                    var ratio=Paper([])
+                    try ratio.glyph("A",x:108,y:52,w:44,h:44)
+                    let bar=ratio.ink.inkBox()!.b+gap
+                    try ratio.glyph("B",x:108,y:bar+25+(touch ? 0:gap),w:44,h:44)
+                    for y in bar...(bar+2) {ratio.stroke(108-width/2,y,1,0,width)}
+                    let boundsOfRatio=ratio.ink.inkBox()!
+                    let actualRatio=try await engine.parse(ratio.ink)
+                    let part=actualRatio.free.first
+                    let normalized=part?.latex.replacingRx(#"\\mathrm\{~?([A-Za-z])~?\}"#,"$1")
+                    let ok=PageLayout.uprightLetterCount(ratio.ink,boundsOfRatio)==nil &&
+                        actualRatio.free.count==1 && part?.vertical != true && part?.kind == .formula &&
+                        normalized == #"\frac{A}{B}"#
+                    if !ok {actualRatio.report("ruled A over B")}
+                    check.expect(ok,"fraction gap \(gap) width \(width) touches denominator \(touch)")
+                }
+            }
+        }
+        var hanControl=Paper([])
+        try hanControl.han("合",x:108,y:90,size:66)
+        let hanResult=try await engine.parse(hanControl.ink)
+        check.expect(hanResult.free.map(\.value)==["合"] && hanResult.free.first?.kind == .text,
+                     "a real Han glyph with a crossbar remains text")
 
         var columns=Paper()
         try columns.han("动量守恒",x:155,y:88,size:55,vertical:true)

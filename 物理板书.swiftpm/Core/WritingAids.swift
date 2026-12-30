@@ -56,8 +56,11 @@ struct QuickChoice:Identifiable,Sendable {
         let single=display(chosen.value)
         var list=[Self]()
         if single.count==1,!single.hasHan && (role==nil || role == .math || role == .variable || mark?.slot.isScript==true) {
-            let basic=groups.first{$0.contains(single)} ??
-                (single.first?.isASCII==true && single.first?.isLetter==true ? single.lowercased()+single.uppercased():"")
+            // Some symbols occur in several groups. Show all direct choices
+            // without inferring relationships through a shared neighbour.
+            let matching=groups.filter{$0.contains(single)}.joined()
+            let basic=matching.isEmpty && single.first?.isASCII==true && single.first?.isLetter==true ?
+                single.lowercased()+single.uppercased():matching
             var seen=Set<String>()
             for ch in basic {
                 let label=String(ch),value=code(label)

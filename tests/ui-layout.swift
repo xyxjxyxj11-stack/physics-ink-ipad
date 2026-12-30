@@ -70,7 +70,7 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             let more=ink(Box(w-64,top,w,top+60))
             let add=ink(Box(w-68,footer-46,w,footer))
             let drawn=ink(Box(0,top+64,w,footer-50))
-            let hits=[CGPoint(x:w-(w>865 ? 36:26),y:top+30),CGPoint(x:w-(w>865 ? 40:28),y:footer-23)]
+            let hits=[CGPoint(x:w-(w>=900 ? 36:26),y:top+30),CGPoint(x:w-(w>=900 ? 40:28),y:footer-23)]
             let targets=hits.compactMap{view.hitTest($0,with:nil)}
             // These are routing checks, not synthesized touches. SwiftUI handles
             // the lower (+) action through the hosting view in compact layouts.
@@ -140,6 +140,39 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
                 throw InkError.problem("Wrong fraction after returning to the first paper")
             }
             print("PASS both restored exercises, all handwritten fractions, editable examples and page turn")
+            return
+        }
+        if ProcessInfo.processInfo.environment["EDGE_UI"]=="1" {
+            let sample=dir.appendingPathComponent("120-pages.pdf")
+            try UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:590,height:830)).writePDF(to:sample){ctx in
+                for index in 1...120 {
+                    ctx.beginPage()
+                    ("Practice \(index)" as NSString).draw(at:CGPoint(x:42,y:42),withAttributes:[.font:UIFont.systemFont(ofSize:24)])
+                }
+            }
+            let batch=try await InputReview.prepare([sample],kind:.pdf)
+            guard try await paper.appendExamsInBackground(batch)==120 else {throw InkError.problem("PDF not loaded")}
+            paper.go(100)
+            guard paper.index==100,paper.count==121,paper.document?.page==100 else {throw InkError.problem("PDF not selected")}
+            model.controlsExpanded=true
+            for width in [320,354,359,360,394,395,419,420,439,440,499,500,519,520,539,540,569,570,619,620,
+                          659,660,680,681,740,741,899,900,989,990,1049,1050,1081,1139,1140,1194] {
+                try await capture("edge-\(width)",width,550)
+            }
+            model.select(.lasso)
+            try await capture("edge-lasso",320,550)
+            model.select(.writing)
+            model.toggle(.formula)
+            guard paper.placement != nil,model.formulaSwitchOn else {throw InkError.problem("Local formula draft not visible")}
+            try await capture("edge-placement",320,550)
+            paper.cancelPlacement()
+            model.select(.eraser)
+            try await capture("edge-eraser",320,550)
+            try await options(TypefaceSheet(model:model,tab:.chinese),"edge-han",width:320,height:468)
+            try await options(TypefaceSheet(model:model,tab:.english),"edge-en",width:320,height:468)
+            try await options(WidthSettings(model:model,paper:paper,kind:.pen),"edge-pen-size",width:264,height:386)
+            try await options(WidthSettings(model:model,paper:paper,kind:.eraser),"edge-eraser-size",width:264,height:124)
+            print("PASS 43 narrow and boundary scenes, including 120-page PDF placement and lasso")
             return
         }
         if ProcessInfo.processInfo.environment["ADDITIONS_UI"]=="1" {
@@ -276,7 +309,7 @@ final class TestScene:NSObject,UIWindowSceneDelegate {
             try await options(TypefaceSheet(model:model,tab:tab),"font-"+tab.rawValue,width:500,height:690)
         }
         for kind in InkWidth.allCases {
-            try await options(WidthSettings(model:model,paper:paper,kind:kind),"width-"+kind.rawValue,width:300,height:kind == .pen ? 288:160)
+            try await options(WidthSettings(model:model,paper:paper,kind:kind),"width-"+kind.rawValue,width:300,height:kind == .pen ? 288:kind == .eraser ? 124:160)
         }
         for kind in [FormulaBand.Kind.integral,.decay,.fraction,.summation,.condition] {
             try await options(FormulaOptions(paper:paper,model:model,kind:.constant(kind),variable:.constant(.x),

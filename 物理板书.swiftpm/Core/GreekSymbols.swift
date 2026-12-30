@@ -186,6 +186,14 @@ enum GreekSymbols {
         guard let big=costs["O"],let small=costs["o"],let zero=costs["0"] else {return false}
         return min(big,small)<0.16 && min(big,small)+0.04<zero
     }
+    /// Only used for an explicitly handwritten differential when the
+    /// formula model reports a wedge. Keep capitals and close ties unchanged.
+    static func lowercaseV(_ g:Gray,_ box:Box)->Bool {
+        guard min(box.width,box.height)>=Shape.n else {return false}
+        let costs=scores(g,box)
+        guard let lower=costs["v"],let upper=costs["V"] else {return false}
+        return lower<0.30 && lower+0.09<upper
+    }
     /// Keeping an already recognized capital needs less evidence than
     /// changing a student's spelling to a different letter.
     static func supportsCapital(_ g:Gray,_ box:Box,_ letter:String)->Bool {

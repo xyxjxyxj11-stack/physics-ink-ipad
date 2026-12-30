@@ -17,9 +17,12 @@ struct DocumentSidebar: View {
     @State private var includeScans = false
     @State private var scanPage: Int?
     @State private var scanAttempt = 0
+    @State private var canScan = false
     @State private var progress = DocumentSearchBatch()
     @State private var cursor = DocumentSearchBatch.Cursor()
     @State private var stopped = false
+    @State private var loaded: Load?
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var editing: Bool
 
     private var keyword: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -52,8 +55,12 @@ struct DocumentSidebar: View {
             HStack {
                 Text(document.title).font(.headline).lineLimit(1).truncationMode(.middle).accessibilityLabel("PDF 浏览，"+document.title)
                 Spacer()
-                Text("\(document.page) / \(document.rows.count)").font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("第 \(document.page) 页")
+                    Text("可用 \(document.rows.count) 页").font(.caption)
+                }.font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    .fixedSize().accessibilityElement(children: .ignore)
+                    .accessibilityLabel("原 PDF 第 \(document.page) 页，当前可用 \(document.rows.count) 页")
                 Button(action: close) { Image(systemName: "xmark").frame(width: 44, height: 44) }
                     .accessibilityLabel("收起 PDF 浏览")
             }.padding(.leading, 16).padding(.trailing, 3).padding(.top, 4)
@@ -68,7 +75,7 @@ struct DocumentSidebar: View {
             Divider()
             if !searching && tab == .thumbnails {
                 thumbnails
-            } else if busy && entries.isEmpty {
+            } else if (!stopped && loaded != token) || (busy && entries.isEmpty) {
                 VStack(spacing: 10) {
                     ProgressView()
                     if !searching, scanPage != nil {
@@ -88,9 +95,11 @@ struct DocumentSidebar: View {
             if !searching { chosen = nil; scanPage = nil; stopped = false }
         }
         .onChange(of: tab) { _, _ in scanPage = nil; stopped = false; editing = false }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { releaseReader() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            if busy { stop() }
-            Task { await reader.releaseCaches() }
+            releaseReader()
         }
     }
 
@@ -132,7 +141,7 @@ struct DocumentSidebar: View {
             if busy {
                 Button("停止", action: stop).frame(minHeight: 44)
             } else if stopped {
-                Button("重新搜索") { stopped = false }.frame(minHeight: 44)
+                Button("重新搜索") { cursor = .init(); stopped = false }.frame(minHeight: 44)
             } else if cursor != .init() {
                 Button("返回首批") { cursor = .init() }.frame(minHeight: 44)
             }
@@ -144,21 +153,29 @@ struct DocumentSidebar: View {
         busy = false
     }
 
+    private func releaseReader() {
+        if busy && (searching || scanPage != nil) { stop() }
+        Task { await reader.releaseCaches() }
+    }
+
     @ViewBuilder private var searchFooter: some View {
         if searching && !busy && !stopped {
             VStack(spacing: 6) {
                 if let more = progress.next {
                     Button("下一批结果") { cursor = more }.frame(minHeight: 44)
                 }
-                if progress.withoutText > 0 && !includeScans {
-                    Text("有 \(progress.withoutText) 页没有文字层")
+                if progress.restricted {
+                    Text("此 PDF 不允许提取正文，可搜索章节或查看原页。")
+                } else if (progress.withoutText > 0 || progress.partialPages > 0) && !includeScans {
+                    if progress.withoutText > 0 { Text("有 \(progress.withoutText) 页没有文字层") }
+                    if progress.partialPages > 0 { Text("有 \(progress.partialPages) 页可能只有页眉或页码") }
                     Button("在本机识别扫描页并搜索") {
                         includeScans = true
                         cursor = .init()
                         editing = false
                     }.frame(minHeight: 44)
-                } else if includeScans && progress.withoutText > 0 {
-                    Text("\(progress.withoutText) 页未识别到文字")
+                } else if includeScans && progress.withoutText + progress.partialPages > 0 {
+                    Text("\(progress.withoutText + progress.partialPages) 页未识别到更多文字")
                 }
                 if progress.skipped > 0 { Text("有 \(progress.skipped) 页无法读取，可查看原页") }
             }.font(.footnote).multilineTextAlignment(.center).foregroundStyle(.secondary)
@@ -201,14 +218,8 @@ struct DocumentSidebar: View {
                 if searching {
                     searchFooter
                 } else {
-                    if tab == .paragraphs {
-                        Button {
-                            scanPage = document.page
-                            scanAttempt += 1
-                            stopped = false
-                        } label: {
-                            Label("在本机识别本页", systemImage: "text.viewfinder")
-                        }.frame(minHeight: 44)
+                    if tab == .paragraphs && (canScan || stopped) {
+                        scanButton
                         Text("只读本页，不修改原件").font(.footnote).foregroundStyle(.secondary)
                     }
                     Button("查看缩略图") { tab = .thumbnails }.frame(minHeight: 44).foregroundStyle(Color.pine)
@@ -216,6 +227,16 @@ struct DocumentSidebar: View {
             }.padding(.horizontal, 16).padding(.vertical, 28).frame(maxWidth: .infinity)
         }.scrollDismissesKeyboard(.interactively)
     }
+    private var scanButton: some View {
+        Button {
+            scanPage = document.page
+            scanAttempt += 1
+            stopped = false
+        } label: {
+            Label("在本机识别本页", systemImage: "text.viewfinder")
+        }.frame(minHeight: 44)
+    }
+
     private var emptyMessage: String {
         if let failure { return failure }
         if stopped { return "已停止" }
@@ -231,6 +252,13 @@ struct DocumentSidebar: View {
                     Text("第 \(document.page) 页" + (entries.first?.scanned == true ? " · 本机识别" : ""))
                         .font(.footnote).foregroundStyle(.secondary)
                         .padding(.horizontal, 12).padding(.top, 6)
+                    if canScan {
+                        VStack(spacing: 2) {
+                            Text(scanPage == document.page ? "未识别到更多文字" : "本页还可能包含扫描的正文")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            scanButton
+                        }.frame(maxWidth: .infinity)
+                    }
                 }
                 ForEach(entries) { entry in
                     row(entry)
@@ -238,7 +266,8 @@ struct DocumentSidebar: View {
                 }
                 searchFooter
             }.padding(8)
-        }.scrollDismissesKeyboard(.interactively).id([keyword, String(cursor.group), String(cursor.entry)])
+        }.scrollDismissesKeyboard(.interactively)
+            .id([keyword, tab.id, String(token.page), String(cursor.group), String(cursor.entry)])
     }
     private func title(_ entry:DocumentEntry) -> Text {
         guard searching,let hit=entry.highlight else {return Text(entry.title)}
@@ -252,7 +281,7 @@ struct DocumentSidebar: View {
     }
     private func row(_ entry: DocumentEntry) -> some View {
         let chapter = entry.area == nil
-        let active = chosen == entry.id || (chosen == nil && !searching && chapter && entry.page == document.page)
+        let active = entry.page == document.page && (chosen == entry.id || (chosen == nil && !searching && chapter))
         return Button {
             editing = false
             chosen = entry.id
@@ -280,7 +309,9 @@ struct DocumentSidebar: View {
     }
     @MainActor private func load(_ key: Load) async {
         guard !Task.isCancelled, !key.stopped, key == token else { return }
+        loaded = key
         entries = []
+        canScan = key.scan && key.query.isEmpty
         failure = nil
         chosen = nil
         progress = .init()
@@ -297,12 +328,19 @@ struct DocumentSidebar: View {
                 }
             } else {
                 let items: [DocumentEntry]
-                if tab == .chapters { items = try await reader.chapters() }
-                else if key.scan { items = try await reader.scan(page: key.page) }
-                else { items = try await reader.paragraphs(on: key.page) }
+                let offerScan: Bool
+                if tab == .chapters {
+                    items = try await reader.chapters(in: Set(document.rows.keys))
+                    offerScan = false
+                } else {
+                    if key.scan { items = try await reader.scan(page: key.page) }
+                    else { items = try await reader.paragraphs(on: key.page) }
+                    offerScan = try await reader.canScan(on: key.page)
+                }
                 try Task.checkCancellation()
                 guard token == key else { return }
-                entries = items.filter { document.rows[$0.page] != nil }
+                canScan = offerScan
+                entries = items
             }
         } catch {
             guard !Task.isCancelled, token == key else { return }
@@ -315,6 +353,7 @@ struct DocumentSidebar: View {
 private struct DocumentThumbnail: View {
     let reader: DocumentReader
     let page: Int
+    @Environment(\.scenePhase) private var scenePhase
     @State private var preview: UIImage?
     @State private var unavailable = false
     var body: some View {
@@ -324,13 +363,17 @@ private struct DocumentThumbnail: View {
             } else if unavailable {
                 Image(systemName:"doc").foregroundStyle(.secondary)
             } else { ProgressView().controlSize(.small) }
-        }.task(id:page) {
+        }.task(id: scenePhase == .background ? nil : page) {
+            guard scenePhase != .background else { preview = nil; return }
             guard preview == nil else {return}
+            unavailable = false
             do {
                 let bytes=try await reader.thumbnail(on:page,width:270)
                 try Task.checkCancellation()
-                preview=UIImage(data:bytes)
-                unavailable=preview==nil
+                guard let image = UIImage(data: bytes) else { unavailable = true; return }
+                let decoded = await image.byPreparingForDisplay()
+                try Task.checkCancellation()
+                preview = decoded ?? image
             } catch { if !Task.isCancelled {unavailable=true} }
         }.onDisappear {preview=nil}
     }

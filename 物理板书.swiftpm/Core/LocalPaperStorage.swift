@@ -45,9 +45,16 @@ struct LocalPaperStorage {
 
     func isRegular(_ url: URL) throws -> Bool { try type(url) == .typeRegular }
 
-    func bytes(_ url: URL) throws -> Data? {
-        guard let kind = try type(url) else { return nil }
+    // fileExists follows symlinks and reports both a dangling link and an
+    // unreadable path as absent. Treat only ENOENT as an optional record.
+    func regularFileIfPresent(_ url: URL) throws -> Bool {
+        guard let kind = try type(url) else { return false }
         guard kind == .typeRegular else { throw InkError.problem("本机笔记文件类型异常，未覆盖原件。") }
+        return true
+    }
+
+    func bytes(_ url: URL) throws -> Data? {
+        guard try regularFileIfPresent(url) else { return nil }
         return try Data(contentsOf: url)
     }
 
@@ -127,14 +134,21 @@ struct LocalPaperStorage {
     // Only consult recovery data when a sidecar is actually missing. The
     // canonical empty records written after erasure convey no user content.
     func missingMetadata(_ file: URL) -> Bool {
-        if fm.fileExists(atPath: file.path) { return (try? isRegular(file)) != true }
-        guard let copy = try? reliefFolder(create: false).appendingPathComponent(file.lastPathComponent),
-              let info = try? fm.attributesOfItem(atPath: copy.path) else { return false }
-        let blank = [Data("[]".utf8), Data(#"{"values":[]}"#.utf8)]
-        // Never read a large page's mirror merely to preflight an export.
-        guard info[.type] as? FileAttributeType == .typeRegular, let size = info[.size] as? NSNumber,
-              blank.contains(where: { $0.count == size.intValue }), let data = try? bytes(copy) else { return true }
-        return !blank.contains(data)
+        do {
+            if try regularFileIfPresent(file) { return false }
+            let copy = try reliefFolder(create: false).appendingPathComponent(file.lastPathComponent)
+            guard try regularFileIfPresent(copy) else { return false }
+            let info = try fm.attributesOfItem(atPath: copy.path)
+            let blank = [Data("[]".utf8), Data(#"{"values":[]}"#.utf8)]
+            // Never read a large page's mirror merely to preflight an export.
+            guard let size = info[.size] as? NSNumber, blank.contains(where: { $0.count == size.intValue }),
+                  let data = try bytes(copy) else { return true }
+            return !blank.contains(data)
+        } catch {
+            // An inaccessible mirror cannot establish that a sidecar was
+            // never saved. Let the caller report it instead of omitting it.
+            return true
+        }
     }
 
     /// Older sheets may never have had a layout or corrections file. Only

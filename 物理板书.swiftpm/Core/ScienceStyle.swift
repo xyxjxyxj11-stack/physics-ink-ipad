@@ -28,11 +28,11 @@ enum ScienceStyle {
         Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og
         """.split(whereSeparator: \.isWhitespace).map(String.init)
 
-    // Convert only explicitly written raised/lowered digits. The resulting
-    // string is used only if a full scientific construction matches.
+    // Group consecutive raised or lowered digits for display and search.
+    // Recognition still requires a complete scientific construction.
     private static let raised = Dictionary(uniqueKeysWithValues: zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+"))
     private static let lowered = Dictionary(uniqueKeysWithValues: zip("₀₁₂₃₄₅₆₇₈₉₋₊", "0123456789-+"))
-    private static func scripts(_ raw: String) -> String {
+    static func scripts(_ raw: String) -> String {
         guard raw.contains(where: { raised[$0] != nil || lowered[$0] != nil }) else { return raw }
         var result = "", slot = "", digits = ""
         func close() {
@@ -129,7 +129,8 @@ enum ScienceStyle {
         if rest.hasPrefix("{}") { rest.removeFirst(2) }
         var mass: String?, atomic: String?
         for _ in 0..<2 {
-            guard let token = consume(#"[_^](?:\{-?[0-9]{1,3}\}|-?[0-9]{1,3})"#, &rest) else { return nil }
+            // A positron may explicitly carry the signed lower index +1.
+            guard let token = consume(#"[_^](?:\{[+-]?[0-9]{1,3}\}|[+-]?[0-9]{1,3})"#, &rest) else { return nil }
             let n = String(token.dropFirst().filter { !"{}".contains($0) })
             if token.first == "^" { mass = n } else { atomic = n }
         }

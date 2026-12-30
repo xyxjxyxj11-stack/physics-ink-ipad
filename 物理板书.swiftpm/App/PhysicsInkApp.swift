@@ -14,7 +14,6 @@ extension Color {
         WindowGroup {
             BoardHome(model:session,paper:session.paper)
                 .preferredColorScheme(.light).tint(.pine)
-                .onOpenURL{file in if file.pathExtension.lowercased()=="pdf" {session.acceptPDF(file)}}
                 .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in session.memoryPressure() }
         }
     }
@@ -54,8 +53,8 @@ struct RoundTool:View {
         Button(action:action){
             Image(systemName:symbol).font(.system(size:19,weight:.medium)).frame(width:44,height:44)
                 .foregroundStyle(selected ? Color.white:.ink)
-                .background(selected ? Color.pine:.clear,in:Circle()).contentShape(Circle())
-        }.buttonStyle(.plain).accessibilityLabel(name).help(name)
+                .background(selected ? Color.pine:.clear,in:Circle()).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected:[]).help(name)
     }
 }
 enum ImportWhat {case font,pdf,archive}
@@ -107,6 +106,8 @@ struct BoardHome:View {
     @State private var importing=false
     @State private var selection:InputReview?
     @State private var fontRightsConfirmed=false
+    @State private var backupRangePicker=false
+    @State private var backupRange:Range<Int>?
     @State private var kind=ImportWhat.pdf
     @State private var share:ExportFile?
     @State private var choosingPDFPages = false
@@ -130,7 +131,7 @@ struct BoardHome:View {
                     Text(model.pencilOnly ? "用 Apple Pencil 直接写":"用手指或 Apple Pencil 直接写").font(.headline.weight(.medium))
                     Text(model.drawingOnly ? "纯手写，重新打开识别也会保留图形":
                             paper.usesGrid ? "一格一字，横写竖写都可以":"停笔后在原处排版，双指缩放").font(.subheadline)
-                }.foregroundStyle(Color.ink.opacity(0.38)).allowsHitTesting(false)
+                }.foregroundStyle(Color.ink.opacity(0.68)).allowsHitTesting(false)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .overlay {
@@ -159,7 +160,7 @@ struct BoardHome:View {
             if model.checking {ProgressView().controlSize(.small)}
             else if width>455 {Image(systemName:model.raw ? "pencil.and.outline":"checkmark.circle").foregroundStyle(Color.pine)}
             if width>390 {
-                Text(model.editingOriginal ? "擦除原笔迹，切回书写恢复排版":model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status)
+                Text(model.editingOriginal ? "擦原笔迹，换笔恢复排版":model.raw ? "原笔迹":model.drawingOnly ? "纯手写，保留图形":model.status)
                     .lineLimit(1).font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -167,10 +168,10 @@ struct BoardHome:View {
     private var board:some View {
         GeometryReader { proxy in
             let wide=proxy.size.width>=1140
-            let regular=proxy.size.width>865
+            let regular=proxy.size.width>=900
             let compact=proxy.size.width<760
             VStack(spacing:0){
-                HStack(spacing:proxy.size.width<=354 ? 0:4) {
+                HStack(spacing:proxy.size.width<=394 ? 0:4) {
                     if wide {
                         HStack(spacing:9){
                             Text("v₀").font(.custom(Assets.latinPostScript,size:28)).foregroundStyle(Color.pine)
@@ -178,15 +179,17 @@ struct BoardHome:View {
                         }.padding(.trailing,12)
                     }
                     InkTools(model:model,paper:paper,panel:$sizePanel,width:proxy.size.width)
-                    if proxy.size.width>442 {Divider().frame(height:22).padding(.horizontal,4)}
-                    if proxy.size.width>394 {
+                    if proxy.size.width>=500 {Divider().frame(height:22).padding(.horizontal,4)}
+                    if proxy.size.width>=440 {
                         RoundTool(name:"撤销",symbol:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo).opacity(paper.canUndo ? 1:0.3)
                     }
-                    if proxy.size.width>539 {
+                    if proxy.size.width>=570 {
                         RoundTool(name:"重做",symbol:"arrow.uturn.forward"){paper.redo()}.disabled(!paper.canRedo).opacity(paper.canRedo ? 1:0.3)
                     }
                     Spacer(minLength:0)
-                    GridButton(model:model,paper:paper,title:proxy.size.width>740 && (!regular || proxy.size.width>=940))
+                    if proxy.size.width>=360 {
+                        GridButton(model:model,paper:paper,title:proxy.size.width>740 && (!regular || proxy.size.width>=990))
+                    }
                     if regular {
                         Picker("显示方式",selection:Binding(get:{model.showingOriginal},set:{
                             if model.editingOriginal {model.select(.writing)}
@@ -196,7 +199,7 @@ struct BoardHome:View {
                             Text("原笔迹").tag(true)
                         }.pickerStyle(.segmented).frame(width:proxy.size.width<980 ? 165:195)
                         Spacer(minLength:0)
-                    } else if proxy.size.width>463 {
+                    } else if proxy.size.width>=520 {
                         RoundTool(name:model.showingOriginal ? "显示排版":"显示原笔迹",symbol:model.showingOriginal ? "textformat":"pencil.and.outline",selected:model.showingOriginal){
                             if model.editingOriginal {model.select(.writing);model.raw=false} else {model.raw.toggle()}
                         }
@@ -207,10 +210,10 @@ struct BoardHome:View {
                                 .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal,8).frame(height:42)
                         }.disabled(model.page.empty || model.pending)
                     }
-                    if proxy.size.width>990 {
+                    if proxy.size.width>=1050 {
                         RoundTool(name:"爱德思公式库",symbol:"function"){formulas=true}
                     }
-                    if proxy.size.width>630 {
+                    if proxy.size.width>=660 {
                         RoundTool(name:paper.document == nil ? "导出本页 PDF" : "导出 PDF",symbol:"square.and.arrow.up"){export()}.disabled(model.pending)
                     }
                     Menu {
@@ -218,13 +221,16 @@ struct BoardHome:View {
                         Button("英文字体",systemImage:"textformat.abc"){fontPanel = .english}
                         Menu("笔画粗细与橡皮",systemImage:"slider.horizontal.3"){
                             ForEach(InkWidth.allCases){kind in
-                                Button(kind.title){sizePanel=kind}
+                                Button(kind.title){
+                                    model.select(kind.tool)
+                                    sizePanel=kind
+                                }
                             }
                         }
-                        if proxy.size.width<=394 {
+                        if proxy.size.width<440 {
                             Button("撤销",systemImage:"arrow.uturn.backward"){paper.undo()}.disabled(!paper.canUndo)
                         }
-                        if proxy.size.width<=394 {
+                        if proxy.size.width<440 {
                             Button("方格与识别",systemImage:"square.grid.3x3"){smallGrid=true}
                         }
                         Button("插入物理公式",systemImage:"function"){formulas=true}
@@ -245,7 +251,7 @@ struct BoardHome:View {
                             catch {model.errorMessage=error.localizedDescription}
                         }.disabled(model.pending)
                         Button(paper.document == nil ? "导出本页 PDF" : "导出 PDF",systemImage:"square.and.arrow.up"){export()}.disabled(model.pending)
-                        if proxy.size.width<=463 {
+                        if proxy.size.width<520 {
                             Button(model.showingOriginal ? "显示排版":"显示原笔迹",systemImage:"textformat"){
                                 if model.editingOriginal {model.select(.writing);model.raw=false} else {model.raw.toggle()}
                             }
@@ -262,12 +268,14 @@ struct BoardHome:View {
                         Button("书写与字体",systemImage:"slider.horizontal.3"){prefs=true}
                         Menu("备份与恢复",systemImage:"externaldrive"){
                             Button("备份全部笔记",systemImage:"arrow.up.doc"){archive(nil)}
+                            Button("按页备份",systemImage:"doc.on.doc"){backupRangePicker=true}
                             Button("从备份添加副本",systemImage:"arrow.down.doc"){pick(.archive)}
                         }.disabled(model.pending)
                         Button("更新与反馈",systemImage:"bubble.left.and.text.bubble.right"){support=true}
                     } label:{Image(systemName:"ellipsis.circle").font(.title2).foregroundStyle(Color.ink).frame(width:44,height:44)}
                     .accessibilityLabel("更多")
                 }.foregroundStyle(Color.ink).padding(.horizontal,regular ? 14:4).frame(height:60)
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 Divider()
                 if model.controlsExpanded {
                     RecognitionStrip(model:model,paper:paper,width:proxy.size.width)
@@ -289,46 +297,80 @@ struct BoardHome:View {
                     }
                 }
                 Divider()
-                HStack(spacing:5) {
-                    if paper.document != nil {
-                        Button {model.browsingPDF.toggle()} label:{
-                            HStack(spacing:6) {
-                                Image(systemName:"sidebar.left")
-                                if proxy.size.width>560 {Text("PDF 浏览").font(.subheadline.weight(.medium))}
-                            }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44)
-                        }.accessibilityLabel(model.browsingPDF ? "收起 PDF 浏览":"浏览和搜索 PDF")
-                    }
-                    indicator(width:proxy.size.width)
-                    Spacer(minLength:0)
-                    TypefaceButtons(model:model,width:proxy.size.width,selection:$fontPanel)
-                    Spacer(minLength:0)
-                    Button {paper.go(paper.index-1)}label:{Image(systemName:"chevron.left").frame(width:36,height:42)}.disabled(paper.index<=0).accessibilityLabel("上一页")
-                    Menu {
-                        if !paper.exams.isEmpty {
-                            Section("切换试卷") {
-                                ForEach(paper.exams) { exam in
-                                    Button {
-                                        paper.go(exam.start)
-                                    } label: {
-                                        let title="\(exam.title) · \(exam.length) 页"
-                                        if exam.id==paper.document?.id {Label(title,systemImage:"checkmark")}
-                                        else {Text(title)}
-                                    }
-                                }
-                            }
-                            if let current=paper.document {
-                                Menu("本卷页码") {
-                                    PageJumpLinks(count:current.rows.count,exam:current.rows,go:paper.go)
-                                }
-                            }
-                            Menu("全部页码") {pageLinks}
-                        } else {pageLinks}
-                    }label:{Text("\(paper.index+1) / \(paper.count)").font(.subheadline.monospacedDigit()).fixedSize().frame(minHeight:42)}
-                    Button {paper.go(paper.index+1)}label:{Image(systemName:"chevron.right").frame(width:36,height:42)}.disabled(paper.index+1>=paper.count).accessibilityLabel("下一页")
-                    Button {paper.addPage()}label:{Image(systemName:"plus").font(.headline).frame(width:40,height:42)}.accessibilityLabel("新建空白页")
-                }.padding(.horizontal,regular ? 20:8).frame(height:46)
+                if paper.placement != nil || model.lasso {
+                    HStack(spacing:8) {
+                        indicator(width:proxy.size.width)
+                        Spacer(minLength:0)
+                    }.padding(.horizontal,10).frame(minHeight:44)
+                        .background(Color.mist)
+                }
+                footer(width:proxy.size.width)
             }.background(.white)
         }
+    }
+    private func footer(width:CGFloat)->some View {
+        let tight=width<420
+        return HStack(spacing:width<540 ? 0:4) {
+            if width<360 {GridButton(model:model,paper:paper,title:false)}
+            if paper.document != nil {
+                Button {model.browsingPDF.toggle()} label:{
+                    HStack(spacing:6) {
+                        Image(systemName:"sidebar.left")
+                        if width>680 {Text("PDF 浏览").font(.subheadline.weight(.medium)).lineLimit(1)}
+                    }.foregroundStyle(Color.pine).frame(minWidth:44,minHeight:44)
+                }.accessibilityLabel(model.browsingPDF ? "收起 PDF 浏览":"浏览和搜索 PDF")
+            }
+            if width>=620 && paper.placement==nil && !model.lasso {
+                indicator(width:width)
+            }
+            Spacer(minLength:0)
+            TypefaceButtons(model:model,width:width,selection:$fontPanel)
+                .frame(maxWidth:width<540 ? (width<360 ? 136:166):width<=1080 ? 214:428)
+                .layoutPriority(1)
+            Spacer(minLength:0)
+            if !tight {pageButton(back:true)}
+            Menu {
+                if tight {
+                    Button("上一页",systemImage:"chevron.left"){paper.go(paper.index-1)}.disabled(paper.index<=0)
+                    Button("下一页",systemImage:"chevron.right"){paper.go(paper.index+1)}.disabled(paper.index+1>=paper.count)
+                    Divider()
+                }
+                if !paper.exams.isEmpty {
+                    Section("切换试卷") {
+                        ForEach(paper.exams) { exam in
+                            Button {paper.go(exam.start)} label:{
+                                let title="\(exam.title) · \(exam.length) 页"
+                                if exam.id==paper.document?.id {Label(title,systemImage:"checkmark")}
+                                else {Text(title)}
+                            }
+                        }
+                    }
+                    if let current=paper.document {
+                        Menu("本卷页码") {PageJumpLinks(count:current.rows.count,exam:current.rows,go:paper.go)}
+                    }
+                    Menu("全部页码") {pageLinks}
+                } else {pageLinks}
+            } label:{
+                ViewThatFits(in:.horizontal) {
+                    Text("\(paper.index+1) / \(paper.count)").fixedSize()
+                    VStack(spacing:1) {
+                        Text("\(paper.index+1)").fixedSize()
+                        Image(systemName:"chevron.down").font(.system(size:9,weight:.semibold))
+                    }
+                    Image(systemName:"doc.text")
+                }.font(.subheadline.monospacedDigit()).frame(minWidth:44,maxWidth:width<360 ? 44:width<540 ? 68:104,minHeight:44)
+            }.accessibilityLabel("第 \(paper.index+1) 页，共 \(paper.count) 页，跳转页面")
+            if !tight {pageButton(back:false)}
+            Button {paper.addPage()}label:{Image(systemName:"plus").font(.headline).frame(width:44,height:44)}
+                .accessibilityLabel("新建空白页")
+        }.padding(.horizontal,width>=900 ? 20:4).frame(height:46)
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    }
+    private func pageButton(back:Bool)->some View {
+        Button {paper.go(paper.index+(back ? -1:1))} label:{
+            Image(systemName:back ? "chevron.left":"chevron.right").frame(width:44,height:44)
+        }.disabled(back ? paper.index<=0:paper.index+1>=paper.count)
+            .accessibilityLabel(back ? "上一页":"下一页")
     }
     private var pageLinks:some View {
         PageJumpLinks(count:paper.count,go:paper.go)
@@ -336,6 +378,14 @@ struct BoardHome:View {
     var body:some View {
         board
         .background(TrackWindow{position=$0})
+        .onOpenURL { file in
+            guard file.pathExtension.lowercased()=="pdf" else {return}
+            guard archiveWork == nil,!importing,selection==nil,share==nil else {
+                model.errorMessage="正在处理其他文件，请稍后重新打开这份 PDF。"
+                return
+            }
+            stageSelection([file],kind:.pdf,authorized:false)
+        }
         .disabled(archiveWork != nil)
         .overlay {
             if archiveWork != nil {
@@ -356,16 +406,26 @@ struct BoardHome:View {
         .onChange(of:paper.document?.id){_,_ in model.documentTab = .thumbnails}
         .onChange(of:phase){_,next in
             if next != .active {model.inactive()}
-            let idle = next == .background && archiveWork==nil && model.quickEdit==nil && detailed==nil && fontPanel==nil && sizePanel==nil &&
+            let idle = next == .background && !backupRangePicker && !fontRightsConfirmed && archiveWork==nil && model.quickEdit==nil && detailed==nil && fontPanel==nil && sizePanel==nil &&
                 !review && !goodnotes && !importing && selection==nil && paper.formulaSelection==nil && !formulas && !choosingPDFPages && share==nil && paper.safeForUpdate()
             updates.activate(!idle)
         }
-        .sheet(item:$fontPanel){tab in TypefaceSheet(model:model,tab:tab)}
+        .sheet(item:$fontPanel,onDismiss:beginFontImportIfAuthorized){tab in
+            TypefaceSheet(model:model,tab:tab,importFont:{fontRightsConfirmed=true})
+        }
+        .sheet(isPresented:$backupRangePicker,onDismiss:{
+            guard let chosen=backupRange else {return}
+            backupRange=nil
+            archive(nil,pages:chosen)
+        }){
+            BackupRangePicker(paper:paper){backupRange=$0}
+                .presentationDetents([.medium,.large])
+        }
         .sheet(isPresented:$support){SupportPanel(updates:updates)}
         .sheet(isPresented:$smallGrid){GridOptions(model:model,paper:paper)}
         .sheet(isPresented:$formulas) {
             FormulaBrowser(items:InsertLibrary.entries,inserting:true) {entry in
-                model.select(.writing)
+                model.prepareTemplate()
                 do {try paper.prepareFormula(entry)}
                 catch {model.errorMessage=error.localizedDescription}
             }
@@ -374,9 +434,9 @@ struct BoardHome:View {
             FormulaInspector(paper:paper,mark:mark)
                 .presentationDetents([.height(500),.large])
         }
-        .sheet(isPresented:$prefs) { Preferences(model:model){ confirmed in
-            if confirmed {fontRightsConfirmed=true;pick(.font)}
-        } }
+        .sheet(isPresented:$prefs,onDismiss:beginFontImportIfAuthorized) {
+            Preferences(model:model){fontRightsConfirmed=$0}
+        }
         .sheet(isPresented:$review) {ReviewList(model:model)}
         .sheet(item:$detailed){ chosen in
             NavigationStack {
@@ -395,7 +455,7 @@ struct BoardHome:View {
         .sheet(item:$selection) { staged in
             ImportPanel(input:staged,existingPages:paper.count,existingBytes:paper.totalPDFBytes) { batch in
                 if batch.kind == .font {try await model.importFonts(batch)}
-                else {try saveExams(batch)}
+                else {try await saveExams(batch)}
             }
         }
         .fileImporter(isPresented:$importing,allowedContentTypes:importTypes,allowsMultipleSelection:kind != .archive,
@@ -411,8 +471,12 @@ struct BoardHome:View {
         case .font:return [.font,UTType(filenameExtension:"ttf") ?? .font,UTType(filenameExtension:"otf") ?? .font]
         }
     }
-    @MainActor private func saveExams(_ batch:InputReview)throws {
-        let count = try paper.appendExams(batch)
+    private func beginFontImportIfAuthorized() {
+        guard fontRightsConfirmed else {return}
+        pick(.font)
+    }
+    @MainActor private func saveExams(_ batch:InputReview) async throws {
+        let count = try await paper.appendExamsInBackground(batch)
         model.status="已添加 \(batch.accepted.count) 份试卷，共 \(count) 页"
     }
     @MainActor private func stageSelection(_ urls:[URL],kind:LocalInput,authorized:Bool){
@@ -426,8 +490,10 @@ struct BoardHome:View {
                     await MainActor.run { archiveText="正在读取 \(n) / \(total)" }
                 }
                 try Task.checkCancellation()
-                if batch.canSkipReview {try saveExams(batch)}
-                else {selection=batch}
+                if batch.canSkipReview && !batch.exceedsBackupLimit(existingPages:paper.count,existingBytes:Int64(paper.totalPDFBytes)) {
+                    archiveText="正在核对并保存试卷"
+                    try await saveExams(batch)
+                } else {selection=batch}
             } catch is CancellationError {model.status="已取消，原笔记已保留"}
             catch {model.errorMessage=error.localizedDescription}
         }
@@ -447,7 +513,7 @@ struct BoardHome:View {
         }
     }
     func pick(_ type:ImportWhat){kind=type;importing=true}
-    @MainActor private func archive(_ input:URL?){
+    @MainActor private func archive(_ input:URL?,pages:Range<Int>?=nil){
         guard archiveWork==nil else {return}
         archiveText=input==nil ? "准备本地备份":"验证备份并追加副本"
         archiveWork=Task { @MainActor in
@@ -466,8 +532,9 @@ struct BoardHome:View {
                         let date=DateFormatter()
                         date.locale=Locale(identifier:"en_US_POSIX")
                         date.dateFormat="yyyyMMdd-HHmmss"
-                        let file=folder.appendingPathComponent("书圣模拟器-"+date.string(from:Date())+".physicsink")
-                        try await paper.backupInBackground(to:file)
+                        let part=pages.map { "-第\($0.lowerBound+1)-\($0.upperBound)页" } ?? ""
+                        let file=folder.appendingPathComponent("书圣模拟器-"+date.string(from:Date())+part+".physicsink")
+                        try await paper.backupInBackground(to:file,pages:pages)
                         try Task.checkCancellation()
                         share=ExportFile(location:file)
                     } catch {try? FileManager.default.removeItem(at:folder);throw error}
@@ -521,6 +588,57 @@ struct BoardHome:View {
     }
 }
 
+private struct BackupRangePicker:View {
+    @ObservedObject var paper:Paper
+    let submit:(Range<Int>)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var start=""
+    @State private var end=""
+
+    private var range:Range<Int>? {
+        guard let first=Int(start),let last=Int(end),first>=1,first<=last,last<=paper.count,last-first<2048 else {return nil}
+        return (first-1)..<last
+    }
+    var body:some View {
+        NavigationStack {
+            Form {
+                Section("按底部笔记页码选取，整本共 \(paper.count) 页") {
+                    HStack {
+                        Text("起始页")
+                        TextField("起始页",text:$start).multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                    }
+                    HStack {
+                        Text("结束页")
+                        TextField("结束页",text:$end).multilineTextAlignment(.trailing).keyboardType(.numberPad)
+                    }
+                    if let doc=paper.document,let first=doc.rows.values.min(),let last=doc.rows.values.max() {
+                        Button("选择当前试卷所在的第 \(first+1)–\(last+1) 页"){
+                            start=String(first+1);end=String(last+1)
+                        }
+                    }
+                    if range == nil {
+                        Text("请填写有效的连续页码，每份最多 2,048 页。").foregroundStyle(Color.red)
+                    }
+                }
+                Section {
+                    Text("仅保留所选页的手写和校对。选中试卷中的任意一页，都会附上整份原 PDF。分段备份请用第 14 版或更新版本恢复。")
+                    Text("常规备份上限为 256 MiB。单独备份一卷时，原 PDF 最大 512 MiB，另留至少 64 MiB 给笔迹、校对和目录等内容。")
+                    Text("只想把选定题目发给别人时，请使用「导出 PDF」。")
+                }.font(.subheadline).foregroundStyle(.secondary)
+            }
+            .navigationTitle("按页备份").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("取消"){dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("备份"){if let range {submit(range);dismiss()}}.disabled(range==nil)
+                }
+            }
+        }.tint(Color.pine).onAppear {
+            if start.isEmpty && end.isEmpty {start=String(paper.index+1);end=start}
+        }
+    }
+}
+
 private struct PDFExportRequest {
     let document: PaperDocument
     let pages: [Int]
@@ -550,7 +668,7 @@ private struct PDFExportPicker: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("第 \(document.page) 页，共 \(document.rows.count) 页")
+                    Text("原 PDF 第 \(document.page) 页 · 已收录 \(document.rows.count) 页")
                         .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     Picker("导出范围", selection: $scope) {
                         ForEach(Scope.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }

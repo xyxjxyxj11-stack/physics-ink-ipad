@@ -1,9 +1,25 @@
 import SwiftUI
 
+struct AuthorizedFontImport:View {
+    let title:String
+    let confirm:()->Void
+    @State private var asking=false
+    var body:some View {
+        Button {asking=true} label:{
+            Label(title,systemImage:"plus.circle").frame(minHeight:44)
+        }
+        .alert("确认字体使用范围",isPresented:$asking) {
+            Button("我有授权，选择文件",action:confirm)
+            Button("取消",role:.cancel){}
+        } message:{
+            Text("可多选中文和英文的 TTF、OTF 文件。请确认每款字体均获准在本应用中加载、排版和导出。授课、公开分享或商用也需要相应授权。")
+        }
+    }
+}
+
 struct Preferences:View {
     @ObservedObject var model:BoardSession
     var importFont:(Bool)->Void
-    @State private var confirmRights=false
     @State private var confirmClear=false
     @Environment(\.dismiss) private var dismiss
     var body:some View {
@@ -36,21 +52,15 @@ struct Preferences:View {
                         EnglishChoices(model:model)
                     } label:{
                         LabeledContent("英文字体"){
-                            Text(model.englishFace.title).foregroundStyle(Color.pine).lineLimit(1).minimumScaleFactor(0.74)
+                            Text(model.englishLabel).foregroundStyle(Color.pine).lineLimit(1).minimumScaleFactor(0.74)
                         }
                     }
                     WeightChoice(model:model)
                     LabeledContent("物理公式",value:"KaTeX 数学字体")
-                    Button("导入已授权的中文字体（可多选）",systemImage:"textformat"){confirmRights=true}
-                        .alert("确认字体使用范围",isPresented:$confirmRights){
-                            Button("我有授权，选择文件"){
-                                dismiss()
-                                Task {try? await Task.sleep(nanoseconds:440_000_000);importFont(true)}
-                            }
-                            Button("取消",role:.cancel){}
-                        } message:{
-                            Text("请确认每款字体的许可覆盖在本应用中加载字体、排版和导出文档。用于授课、公开分享或商业用途时，也需有相应授权。仅安装或购买字体并不能说明获准全部用途。")
-                        }
+                    AuthorizedFontImport(title:"导入已授权的中英文字体（可多选）") {
+                        importFont(true)
+                        dismiss()
+                    }
                 } header:{Text("排版字体")}
                 footer:{Text("\(HanFace.all.count) 款中文和 \(NoteFace.all.count) 款英文字体可免费离线使用。个人字体不进备份。使用灵飞、瘦金、东坡或个人字体的排版层导出为图像。")}
                 Section {
@@ -64,10 +74,10 @@ struct Preferences:View {
                 footer:{Text("同类易混字有至少三次一致的改字记录后，新笔迹才会参考你的写法，并标记供核对。仅在本机存少量笔形统计，不存原图或整词，不进备份。关闭后停止学习和使用记录。")}
                 Section("上课时使用"){
                     Text("每格只写一个字或主符号。右上放指数，右下放下标。擦掉最后一笔才会删除对应的字或角标。")
-                    Text("点顶部方格按钮，勾选中文、英文、公式或 ∫。只开 ∫ 时点纸面放一个积分号格。完整积分、微分、化学式和核衰变在“模板”中。提示不会导出。")
+                    Text("点九宫格，勾选中文、英文、公式或 ∫。分屏很窄时，九宫格在左下角。只开 ∫ 时点纸面放一个积分号格。完整积分、微分、化学式和核衰变在“模板”中。提示不会导出。")
                     Text("用套索圈选原笔迹并拖动，点“完成”回到排版。")
                     Text("记号笔只作标注。书写和记号笔的颜色分别保存。")
-                    Text("用 Apple Pencil 写完后，手指点一下排版结果就能改字、改角标或保留原笔迹。开启手指书写时，从顶部“校对”进入。")
+                    Text("用 Apple Pencil 写完后，手指点一下排版结果就能改字、改角标或保留原笔迹。开启手指书写时，点「校对」，窄屏时从「更多」进入。")
                     Text("从「更多」可一次导入多份 PDF 试卷。只识别新增的手写，原题保持原样。选“原笔迹”可以随时对照。")
                     Text("本机自动保存原笔迹。需要在 Goodnotes 查看时，点分享导出当前页的 PDF。")
                     Text("识别模型和排版字体随应用提供，笔记不会被上传。请定期导出重要笔记，卸载会删除本地数据。")
@@ -79,6 +89,11 @@ struct Preferences:View {
 }
 struct ReviewList:View {
     @ObservedObject var model:BoardSession
+    @State private var copyingPartial=false
+    private func copyText(){
+        let text=model.page.plain(bands:model.paper.bands)
+        if !text.isEmpty {UIPasteboard.general.string=text}
+    }
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
@@ -90,7 +105,18 @@ struct ReviewList:View {
             }.navigationTitle("校对本页").navigationBarTitleDisplayMode(.inline)
                 .toolbar{
                     ToolbarItem(placement:.cancellationAction){Button("完成"){dismiss()}}
-                    ToolbarItem(placement:.primaryAction){Button("复制文字与 LaTeX"){UIPasteboard.general.string=model.page.plain(bands:model.paper.bands)}.disabled(model.page.plain.isEmpty)}
+                    ToolbarItem(placement:.primaryAction){
+                        Button("复制文字与 LaTeX"){
+                            if model.page.incompleteTranscription {copyingPartial=true}
+                            else {copyText()}
+                        }.disabled(model.page.plain.isEmpty || model.pending)
+                    }
+                }
+                .alert("这页有内容需要核对",isPresented:$copyingPartial){
+                    Button("返回核对",role:.cancel){}
+                    Button("只复制已识别部分"){copyText()}
+                } message:{
+                    Text("部分笔迹或公式未能排版。复制的文字和 LaTeX 可能缺少上下标、积分限或含有无效指令。请先核对，或导出 PDF 保留原样。")
                 }
         }
     }

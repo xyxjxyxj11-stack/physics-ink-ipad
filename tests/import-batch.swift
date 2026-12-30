@@ -2,6 +2,7 @@
 import Foundation
 import UIKit
 import PencilKit
+import PDFKit
 
 extension Paper {
     static func checkBatches(_ root: URL) async throws {
@@ -57,8 +58,124 @@ extension Paper {
         try check(!batch.files[1].valid && !batch.files[3].valid && batch.hasFailures,"corrupt and empty identified per item")
         try check(batch.accepted.allSatisfy{$0.preview != nil && $0.digest.count==64},"page one previews, content identifiers")
         try check(!batch.canSkipReview,"multi-file selection always reviewed")
+        let secondInvalid=root.appendingPathComponent("broken-page.pdf")
+        try UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:612,height:792)).writePDF(to:secondInvalid) { ctx in
+            ctx.beginPage()
+            ctx.beginPage(withBounds:CGRect(x:0,y:0,width:1500,height:100),pageInfo:[:])
+        }
+        let directoryPDF=try dir("folder.pdf")
+        let link=root.appendingPathComponent("linked.pdf")
+        try fm.createSymbolicLink(at:link,withDestinationURL:fileA)
+        let mixedFiles=try await InputReview.prepare([fileC,link,directoryPDF,secondInvalid,fileA],kind:.pdf)
+        try check(mixedFiles.files.map(\.name)==[fileC,link,directoryPDF,secondInvalid,fileA].map(\.lastPathComponent),
+                  "picker order survives unavailable and unsupported items")
+        try check(mixedFiles.files[3].issue?.contains("第 2 页")==true &&
+                  !mixedFiles.files[1].valid && !mixedFiles.files[2].valid &&
+                  mixedFiles.accepted.map(\.pages)==[4,3] && mixedFiles.files.last?.selected==true,
+                  "links, folders and bad later pages do not consume valid selections")
+        try check(try fm.contentsOfDirectory(atPath:mixedFiles.folder.root.path).count==2,
+                  "only valid private copies remain after inspection")
+        let blankPage=UIGraphicsPDFRenderer(bounds:CGRect(x:0,y:0,width:600,height:800)).pdfData {
+            $0.beginPage()
+        }
+        for angle in [0,90,180,270] {
+            let source=PDFDocument(data:blankPage)!,first=source.page(at:0)!
+            first.setBounds(CGRect(x:70,y:80,width:400,height:600),for:.cropBox)
+            first.rotation=angle
+            let visible=CGRect(x:110,y:160,width:100,height:100)
+            let hidden=CGRect(x:300,y:500,width:100,height:100)
+            for (rect,display) in [(visible,true),(hidden,false)] {
+                let box=PDFAnnotation(bounds:rect,forType:.square,withProperties:nil)
+                box.color=display ? .blue:.red
+                box.interiorColor=box.color
+                box.shouldDisplay=display
+                first.addAnnotation(box)
+            }
+            let url=root.appendingPathComponent("marked-\(angle).pdf")
+            try source.dataRepresentation()!.write(to:url)
+            let marked=try await InputReview.prepare([url],kind:.pdf)
+            guard let bytes=marked.accepted.first?.preview, let image=UIImage(data:bytes)?.cgImage,
+                  let document=CGPDFDocument(url as CFURL), let original=document.page(at:1) else {
+                throw InkError.problem("No annotated cover")
+            }
+            let bounds=CGRect(x:0,y:0,width:image.width,height:image.height)
+            let transform=original.getDrawingTransform(.cropBox,rect:bounds,rotate:0,preserveAspectRatio:true)
+            func pixel(_ rect:CGRect)->[UInt8] {
+                let point=CGPoint(x:rect.midX,y:rect.midY).applying(transform)
+                var rgba=[UInt8](repeating:0,count:4)
+                rgba.withUnsafeMutableBytes {
+                    let c=CGContext(data:$0.baseAddress,width:1,height:1,bitsPerComponent:8,bytesPerRow:4,
+                                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    c.translateBy(x:-point.x,y:-point.y)
+                    c.draw(image,in:bounds)
+                }
+                return rgba
+            }
+            let blue=pixel(visible),white=pixel(hidden)
+            try check(blue[0]<80 && blue[1]<100 && blue[2]>170 && white.prefix(3).allSatisfy{$0>230},
+                      "cover preview positions visible annotations and omits hidden marks, rotation \(angle)")
+        }
         let individual=try await InputReview.prepare([fileC],kind:.pdf)
         try check(individual.canSkipReview,"one new valid PDF remains one action")
+        let mib=1_048_576
+        let maxBytes=Int64(256*mib)
+        let extraBytes=Int64(individual.accepted[0].bytes)
+        try check(!individual.exceedsBackupLimit(existingPages:2044,existingBytes:Int64(255*mib)-extraBytes-1) &&
+                  individual.backupNotice(existingPages:2044,existingBytes:Int64(255*mib)-extraBytes) == .combinedSize &&
+                  individual.exceedsBackupLimit(existingPages:2045,existingBytes:0) &&
+                  individual.exceedsBackupLimit(existingPages:0,existingBytes:maxBytes-extraBytes-1) &&
+                  individual.exceedsBackupLimit(existingPages:0,existingBytes:maxBytes-extraBytes) &&
+                  individual.exceedsBackupLimit(existingPages:0,existingBytes:maxBytes-extraBytes+1) &&
+                  individual.exceedsBackupLimit(existingPages:Int.max,existingBytes:Int64.max),
+                  "single file and large existing catalogs use the same overflow-safe backup warning")
+        // Only change the byte counts seen by the review, without allocating
+        // a half-gigabyte test fixture or passing altered inputs to the writer.
+        for size in [255*mib-1,255*mib,255*mib+1,256*mib-1,256*mib,256*mib+1,512*mib-1,512*mib,512*mib+1] {
+            var review=individual
+            review.files[0].bytes=size
+            let expected:PDFBackupAdvice? = size < 255*mib ? nil : (size > 512*mib ? .unavailable : .separate)
+            try check(review.files[0].backupAdvice==expected && review.canSkipReview==(expected == nil) &&
+                      review.exceedsBackupLimit(existingPages:0,existingBytes:0)==(expected != nil) &&
+                      review.accepted.count==1 && review.accepted[0].preview != nil,
+                      "backup review at \(size) bytes retains the cover and explicit import")
+        }
+        var aggregate=batch
+        for i in aggregate.files.indices { aggregate.files[i].selected=false }
+        aggregate.files[0].bytes=128*mib
+        aggregate.files[0].selected=true
+        aggregate.files[2].bytes=127*mib
+        aggregate.files[2].selected=true
+        aggregate.files[4].bytes=512*mib+1
+        try check(aggregate.backupNotice(existingPages:0,existingBytes:0) == .combinedSize &&
+                  aggregate.accepted.allSatisfy { $0.backupAdvice == nil },
+                  "combined large selection differs from a single large original, ignoring unchecked duplicates")
+        aggregate.files[2].bytes=255*mib
+        aggregate.files[4].selected=true
+        try check(aggregate.backupNotice(existingPages:0,existingBytes:0) == .originals(separate:1,unavailable:1) &&
+                  aggregate.accepted.map(\.backupAdvice)==[nil,.separate,.unavailable],
+                  "mixed large originals show per-file advice for both formats, including opted-in repeats")
+        aggregate.files[2].selected=false
+        aggregate.files[4].selected=false
+        try check(aggregate.backupNotice(existingPages:0,existingBytes:0) == nil &&
+                  aggregate.backupNotice(existingPages:2046,existingBytes:0) == .pageCount,
+                  "deselecting affected files clears the warning while the page limit still applies")
+        let spaces=try makePaper(root,"     ",1,8)
+        let longPrefix=String(repeating:"X",count:150)
+        let longFirst=try makePaper(root,longPrefix+" May 2025",1,9)
+        let longSecond=try makePaper(root,longPrefix+" Jan 2026",1,10)
+        let sameBytes=root.appendingPathComponent("  duplicate   title  .pdf")
+        try fm.copyItem(at:longFirst,to:sameBytes)
+        let named=try await InputReview.prepare([spaces,longFirst,longSecond,sameBytes],kind:.pdf)
+        try check(named.accepted.count==3 && named.files[0].title=="未命名试卷" && named.files[0].name=="未命名试卷.pdf" &&
+                  named.files[1].title.count<=140 && named.files[1].title.hasSuffix("May 2025") &&
+                  named.files[2].title.hasSuffix("Jan 2026") && named.files[1].name != named.files[2].name,
+                  "blank stems have a readable fallback and long shared prefixes retain exam suffixes")
+        try check(named.files[3].repeated && !named.files[3].selected &&
+                  named.files[3].digest==named.files[1].digest && named.files[3].title=="duplicate   title",
+                  "whitespace and display-name shortening never drive the duplicate check")
+        try check(!batch.exceedsBackupLimit(existingPages:2039,existingBytes:0) &&
+                  batch.exceedsBackupLimit(existingPages:2040,existingBytes:0),
+                  "failed and unchecked repeated exams do not count towards selected pages")
         let task=Task {try await InputReview.prepare(all,kind:.pdf){n,_ in
             if n==2 {withUnsafeCurrentTask{$0?.cancel()}}
         }}
@@ -106,7 +223,10 @@ extension Paper {
         do{ _=try await InputReview.prepare(faces,kind:.font);try check(false,"no rights")}
         catch is InkError{try check(true,"font selection refused before consent")}
         let fonts=try await InputReview.prepare(faces,kind:.font,authorized:true)
-        try check(fonts.accepted.count==2 && !fonts.files[2].valid && !fonts.files[3].valid && fonts.accepted.allSatisfy{$0.preview != nil},"batch font previews, duplicates and script checks")
+        try check(fonts.accepted.map(\.english)==[false,false,true] && !fonts.files[2].valid &&
+                  fonts.accepted.allSatisfy{$0.preview != nil},"batch previews distinguish Chinese, English and a duplicate")
+        try check(!fonts.exceedsBackupLimit(existingPages:Int.max,existingBytes:Int64.max),
+                  "font imports never count towards notebook capacity")
         try rejects("font review cannot enter exam archive"){try a.appendExams(fonts)}
         let fontRoot=try dir("approved")
         let prior=fontRoot.appendingPathComponent(InkRenderer.approvedCopy)
@@ -137,6 +257,57 @@ extension Paper {
         try check(!fm.fileExists(atPath:dest.path) && fm.fileExists(atPath:prior.path) && complete.faces==previous.faces,"remove just the chosen font")
         try complete.remove(previous.faces[0],in:fontRoot)
         try check(try FaceShelf.read(fontRoot).faces.isEmpty && fm.fileExists(atPath:ignored.path),"removing last approved font cannot revive an old unconfirmed font")
+        let bilingual=try dir("bilingual")
+        let latin=faces[3],latin2=web.appendingPathComponent("AtkinsonHyperlegible-Regular.ttf")
+        let latinOnly=try await InputReview.prepare([latin],kind:.font,authorized:true)
+        let latinShelf=try FaceShelf().installing(latinOnly,in:bilingual)
+        let selectedLatin=latinShelf.faces[0]
+        try check(try selectedLatin.english==true && latinShelf.active==nil &&
+                  FaceShelf.read(bilingual).activeEnglish==selectedLatin.id &&
+                  selectedLatin.read(in:bilingual)==Data(contentsOf:latin),
+                  "English-only shelf restores its active choice without a Chinese id")
+        let both=try await InputReview.prepare([first,latin2,faces[1]],kind:.font,authorized:true)
+        var wrong=both
+        wrong.files[1].english=false
+        let before=try fm.contentsOfDirectory(atPath:bilingual.path).sorted()
+        try rejects("mislabeled English face in mixed batch"){_=try latinShelf.installing(wrong,in:bilingual)}
+        try check(try fm.contentsOfDirectory(atPath:bilingual.path).sorted()==before &&
+                  FaceShelf.read(bilingual).faces==latinShelf.faces,"mixed failure rolls back both languages")
+        let mixed=try latinShelf.installing(both,in:bilingual)
+        let zh=mixed.faces[1],en=mixed.faces[2],zh2=mixed.faces[3]
+        var mixedCold=try FaceShelf.read(bilingual)
+        try check(mixedCold.faces==mixed.faces && mixedCold.active==zh.id && mixedCold.activeEnglish==selectedLatin.id,
+                  "first Chinese activates, previous English choice survives a mixed selection and restart")
+        var swapped=mixedCold
+        swapped.active=selectedLatin.id
+        try rejects("wrong-language active identifier"){try swapped.write(bilingual)}
+        try mixedCold.remove(selectedLatin,in:bilingual)
+        try check(mixedCold.activeEnglish==en.id && mixedCold.active==zh.id,
+                  "removing selected English falls back to English only")
+        try mixedCold.remove(zh,in:bilingual)
+        try check(mixedCold.active==zh2.id && mixedCold.activeEnglish==en.id,
+                  "removing selected Chinese falls back to Chinese only")
+        try mixedCold.remove(en,in:bilingual)
+        try check(try mixedCold.activeEnglish==nil && FaceShelf.read(bilingual).active==zh2.id,
+                  "last English removal clears only that language after restart")
+        var englishFirst=try await InputReview.prepare([first,latin],kind:.font,authorized:true)
+        englishFirst.files.swapAt(0,1)
+        let reordered=try mixedCold.installing(englishFirst,in:bilingual)
+        try check(reordered.activeEnglish==selectedLatin.id && reordered.active==zh2.id,
+                  "reordered English-first mixed import retains existing Chinese choice")
+        let legacyRoot=try dir("legacy-english")
+        try fm.copyItem(at:latin,to:legacyRoot.appendingPathComponent(InkRenderer.approvedCopy))
+        try check(try FaceShelf.read(legacyRoot).faces.isEmpty,"legacy Chinese-only approval cannot authorize a Latin file")
+        let unexpectedRoot=try dir("unexpected-font-item")
+        var unexpectedShelf=try FaceShelf().installing(latinOnly,in:unexpectedRoot)
+        let replaced=selectedLatin.url(in:unexpectedRoot)
+        try fm.removeItem(at:replaced)
+        try fm.createDirectory(at:replaced,withIntermediateDirectories:false)
+        let keep=replaced.appendingPathComponent("keep")
+        try saved.write(to:keep)
+        try rejects("unexpected font directory is never recursively deleted"){try unexpectedShelf.remove(selectedLatin,in:unexpectedRoot)}
+        try check(try Data(contentsOf:keep)==saved && FaceShelf.read(unexpectedRoot).faces==[selectedLatin],
+                  "unexpected item and approved index both survive a refused removal")
         let exams=try (1...5).map {try makePaper(root,"Paper \($0)",24,$0)}
         let t0=ProcessInfo.processInfo.systemUptime
         let stack=try await InputReview.prepare(exams,kind:.pdf)

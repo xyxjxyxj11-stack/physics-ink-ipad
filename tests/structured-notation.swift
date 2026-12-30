@@ -273,6 +273,11 @@ private struct NotationFixture {
             try check(result.failed.isEmpty && result.composites.map(\.value)==expected &&
                       result.composites.flatMap(\.rules).count==5 && result.projected.count==19,
                       "nineteen original operands in three complete equations, all individually mapped")
+            try check(result.composites.allSatisfy { group in
+                guard let sign=group.leftItems.last,sign.value=="=",let hit=result.projected[sign.id],
+                      group.rules.count==1 || group.rules.count==3 else {return false}
+                return abs(hit.midY-group.rules[group.rules.count/2].midY)*size.height<0.5
+            },"printed equality and main rule share an axis at offset \(offset), mixed PDF \(pdf)")
             if offset==0 && !pdf {
                 try result.pdf.write(to:URL(fileURLWithPath:root).appendingPathComponent("handwritten-equations.pdf"))
                 try FractionParity.prove(result,ink:ink,in:URL(fileURLWithPath:root),whole:true)
@@ -315,6 +320,27 @@ private struct NotationFixture {
         let scripted=try await renderer.render(annotated,size:grid.size,bands:[band])
         try check(scripted.composites.first?.value == #"\sigma_{1}=\frac{F}{A}"# &&
                   scripted.projected.count==5 && scripted.failed.isEmpty,"Greek variable with its own subscript")
+        let stack=FormulaBand(start:.init(row:1,col:6),kind:.stackedFraction,count:2)
+        let full=CellGrid(size:grid.size,step:52,bands:[stack])
+        func operand(_ row:Int,_ col:Int,_ value:String,_ slot:CellSlot = .base)->Fragment {
+            var part=field(col,value,slot,row)
+            let at=CellAddress(row:row,col:col)
+            part.role=full.role(at)
+            part.frame=full.frame(at,slot:slot)
+            return part
+        }
+        let base=operand(1,7,"v"),lower=operand(1,7,"0",.lower),upper=operand(1,7,"2",.upper)
+        let parts=[upper,lower,base,operand(1,6,"m"),operand(2,6,"r"),field(4,"F"),field(4,"c",.lower),equals]
+        let force=InkPage.gridded(parts,skipped:0)
+        let written=try await renderer.render(force,size:full.size,bands:[stack])
+        let equation = #"F_{c}=\frac{mv_{0}^{2}}{r}"#
+        try check(force.plain(bands:[stack])=="$"+equation+"$" && written.composites.map(\.value)==[equation]
+                  && written.failed.isEmpty && Set(written.projected.keys)==Set(parts.map(\.id)),
+                  "both script boxes and subscripted force survive writing indices before their bases")
+        if let a=written.projected[upper.id],let b=written.projected[lower.id],let v=written.projected[base.id] {
+            try check(a.midX>v.midX && b.midX>v.midX && a.midY<v.midY && b.midY>v.midY && !a.intersects(b),
+                      "upper and lower indices have distinct measured correction targets")
+        }
         let stored=field(4,"P=")
         var joined=stored;joined.cell=nil
         joined.frame=grid.rect(stored.cell!.at).union(grid.rect(equals.cell!.at)).insetBy(dx:0.02,dy:0.04)

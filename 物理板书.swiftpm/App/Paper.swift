@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PencilKit
 import CoreGraphics
+import PDFKit
 
 private extension PKStroke {
     var isWriting: Bool { ink.inkType != .marker && ink.inkType != .monoline }
@@ -541,6 +542,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     @Published var pencilOnly = true { didSet { configureInput() } }
     @Published var eraser = false { didSet { configureInput() } }
     @Published var marker = false { didSet { configureInput() } }
+    // On unruled sheets a formula-only switch is local. A drawing in
+    // the margin must stay ink even after languages are turned on later.
+    var onlyTemplateInk = false { didSet { if onlyTemplateInk != oldValue { configureInput() } } }
+    private var drawsOutsideTemplates:Bool { sketching || (onlyTemplateInk && !usesGrid) }
     var sketching = false { didSet { if sketching != oldValue { configureInput() } } }
     @Published private(set) var lassoNotice: String?
     var lasso = false { didSet { if lasso != oldValue { lassoNotice=nil; configureInput() } } }
@@ -590,7 +595,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
     private var highlights=PKDrawing()
     private var sketches=PKDrawing()
-    private var integralStart: PKDrawing?
+    private var templateStart: PKDrawing?
     private var recordedStroke = false
     private var markerClip:CGPath?
     private(set) var size = CGSize(width: 1194, height: 834)
@@ -602,6 +607,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     var onMove: (([PKStroke], CGPoint) -> Void)?
     var onFingerTap: ((CGPoint) -> Void)?
     var onInsertedFormula: ((String) -> Void)?
+    var onPlacementCommitted: ((FormulaBand?) -> Void)?
     var onNavigate:(()->Void)?
     @objc private func navigate(_ gesture:UIGestureRecognizer) {
         if gesture.state == .began {onNavigate?()}
@@ -709,6 +715,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private var drawing = PKDrawing()
     private var inStroke = false
     private var bgPage: CGPDFPage?
+    private var backgroundURL: URL? {
+        didSet { if backgroundURL != oldValue { annotatedSource = nil } }
+    }
+    private var annotatedSource: PDFDocument?
     // View state is disposable. Keeping it out of Pages.json avoids rewriting
     // a long catalog on every pan and keeps notebook backups unchanged.
     private var positionFile: URL?
@@ -896,7 +906,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
 
     private func configureInput() {
-        integralStart = nil
+        templateStart = nil
         canvas.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
         scroll.panGestureRecognizer.minimumNumberOfTouches = pencilOnly ? 1 : 2
         if lasso { canvas.tool = PKLassoTool() }
@@ -906,7 +916,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         else if marker {
             canvas.tool = PKInkingTool(.marker, color: markerTone.color.withAlphaComponent(0.65), width: width(.marker))
         }
-        else { canvas.tool = PKInkingTool(sketching ? .monoline : .pen, color: writingTone.color, width: width(.pen)) }
+        else { canvas.tool = PKInkingTool(drawsOutsideTemplates ? .monoline : .pen, color: writingTone.color, width: width(.pen)) }
     }
     func fit() {
         scroll.fit()
@@ -928,7 +938,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
     private func applyGrid(_ settings: GridSettings) {
         if settings.step != gridStep { gridStep = settings.step }
-        if settings.enabled != usesGrid { usesGrid = settings.enabled }
+        if settings.enabled != usesGrid { usesGrid = settings.enabled; configureInput() }
         if settings.visible != gridVisible { gridVisible = settings.visible }
         if eraser { configureInput() }
         drawGuides()
@@ -966,8 +976,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     func place(at point: CGPoint) throws {
         guard let placement, !inStroke, rect.contains(point) else { return }
         let start = CellAddress(row: Int(point.y / gridStep), col: Int(point.x / gridStep))
+        var placedBand:FormulaBand?
         switch placement {
-        case .add(let band): try insertBand(band.at(start))
+        case .add(let template):
+            let band = template.at(start)
+            try insertBand(band)
+            placedBand=band
         case .equation(var mark):
             mark.frame=mark.centered(at:point,in:size)
             try saveFormula(mark)
@@ -979,6 +993,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             editBands(bands.filter { $0 != band },visible:gridVisible)
         }
         cancelPlacement()
+        onPlacementCommitted?(placedBand)
     }
     func prepareFormula(_ entry:EquationEntry,replacing old:PlacedFormula?=nil) throws {
         guard !inStroke,!archiveInFlight else {throw InkError.problem("请先写完当前笔画。")}
@@ -1251,8 +1266,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             : value.bounds.maxY > 835 && value.bounds.maxX < 836)
         var nextSize = blankSize(portrait: portrait)
         var page: CGPDFPage?
+        var sourceFile: URL?
         if let id = leaf.source {
             let source = try sourceURL(id)
+            sourceFile = source
             guard try storage.isRegular(source) else {
                 throw InkError.problem("第 \(newIndex+1) 页的 PDF 底图缺失或文件类型异常。原页面已保留，请从备份添加副本。")
             }
@@ -1312,11 +1329,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         cancelPlacement()
         canvas.delegate = nil
         writing = PKDrawing()
-        integralStart = nil
+        templateStart = nil
         recordedStroke = false
         releaseSnapshot()
         legacyPlacement = page != nil && book.pages[newIndex].fitBackground == false
         bgPage = page
+        backgroundURL = sourceFile
         size = nextSize
         scroll.place(canvas: canvas, size: size)
         positionFile = page == nil ? nil : url.deletingPathExtension().appendingPathExtension("viewport")
@@ -1337,7 +1355,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         count = book.pages.count
         isPDF = page != nil
         refreshExamList()
-        if let source=leaf.source,let url=try? sourceURL(source) {
+        if let source=leaf.source,let url=sourceFile {
             var rows = [Int:Int]()
             if let existing = document, existing.id == source {
                 rows = existing.rows
@@ -1445,8 +1463,8 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
         inStroke = true
         recordedStroke = false
-        integralStart = sketching && !marker && !lasso && !eraser &&
-            bands.contains { $0.kind == .integralSign && !$0.isRetainedSign } ? drawing : nil
+        templateStart = drawsOutsideTemplates && !marker && !lasso && !eraser &&
+            bands.contains(where: acceptsTemplateInk) ? drawing : nil
         if lasso { lassoNotice = nil }
         if !eraser, !lasso, !isPDF, book.pages[index].portrait == nil {
             // Pin geometry now, even if PencilKit delivers the stroke's final
@@ -1457,7 +1475,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         onBegin?()
     }
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        finishIntegral()
+        finishTemplateInk()
         if takeDrawing() { scheduleSave() }
         inStroke = false
         endPreview()
@@ -1466,28 +1484,36 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         if lasso && inStroke { return }
-        if !inStroke {finishIntegral()}
+        if !inStroke {finishTemplateInk()}
         guard takeDrawing() else { return }
         scheduleSave()
         if !inStroke { onChange?() }
     }
     // A sketch remains a sketch even after a guide is placed on top. Only a
     // single newly appended stroke from the active gesture can change tools.
-    private func finishIntegral() {
-        guard let before=integralStart, sketching, !marker, !lasso, !eraser else {return}
+    private func acceptsTemplateInk(_ band: FormulaBand) -> Bool {
+        !band.isRetainedSign && (band.kind == .integralSign || (onlyTemplateInk && !usesGrid))
+    }
+    private func finishTemplateInk() {
+        guard let before=templateStart, drawsOutsideTemplates, !marker, !lasso, !eraser else {return}
         let current=canvas.drawing
         if current==before {return} // PencilKit may deliver the stroke after pen-up.
-        integralStart=nil
+        templateStart=nil
         var strokes=current.strokes
         let prior=before.strokes
         guard strokes.count==prior.count+1, var stroke=strokes.last,
               stroke.ink.inkType == .monoline,stroke.mask==nil,
               strokes.dropLast().elementsEqual(prior,by:Self.sameInk) else {return}
-        let scale=CGAffineTransform(scaleX:size.width,y:size.height)
-        let grid=recognitionGrid
-        guard bands.contains(where:{
-            $0.kind == .integralSign && !$0.isRetainedSign &&
-                grid.rect($0.start).applying(scale).contains(stroke.renderBounds)
+        guard bands.contains(where: { band in
+            guard acceptsTemplateInk(band) else {return false}
+            let field=bandRect(band)
+            if field.contains(stroke.renderBounds) {return true}
+            // Fractions reserve two slots just before the main axis for
+            // an optional handwritten variable and equality (E=, F=, a=).
+            guard band.start.col>=2,band.rows>1 || band.kind == .fraction else {return false}
+            let height=band.rows>1 ? 2*gridStep:gridStep
+            let prefix=CGRect(x:field.minX-2*gridStep,y:field.midY-height/2,width:2*gridStep,height:height)
+            return prefix.contains(stroke.renderBounds)
         }) else {return}
         stroke.ink=PKInk(.pen,color:stroke.ink.color)
         strokes[strokes.count-1]=stroke
@@ -1548,7 +1574,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         next.removeAll()
     }
     private func replace(_ value: SheetState)->Bool {
-        integralStart=nil
+        templateStart=nil
         if formulas != value.formulas {
             do {try publishFormulas(value.formulas,recordUndo:false)}
             catch {report(error);return false}
@@ -2242,7 +2268,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         mask.path = path
         return mask
     }
-    private static func pageSize(_ page: CGPDFPage, box: CGPDFBox = .cropBox) -> CGSize {
+    nonisolated private static func pageSize(_ page: CGPDFPage, box: CGPDFBox = .cropBox) -> CGSize {
         let s = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox)).size
         if page.rotationAngle % 180 == 0 { return s }
         return CGSize(width: s.height, height: s.width)
@@ -2253,6 +2279,26 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         // A late PDF for a previous orientation must not hide the current ink.
         // The offline renderer rounds both dimensions to whole points.
         return abs((actual.width / actual.height) / (size.width / size.height) - 1) < 0.012
+    }
+    /// Call after installing the source page's drawing transform. Core
+    /// Graphics omits annotation appearances. PDFKit draws the entire page,
+    /// including the crop and rotation, so undo only that native transform.
+    nonisolated static func drawPDFPage(_ page: CGPDFPage, box: CGPDFBox, in context: CGContext,
+                                        annotated: () -> PDFPage?) {
+        var entries: CGPDFArrayRef?
+        guard box == .cropBox, let dictionary = page.dictionary,
+              CGPDFDictionaryGetArray(dictionary, "Annots", &entries),
+              let entries, CGPDFArrayGetCount(entries) > 0,
+              let original = annotated(), original.annotations.contains(where: { $0.shouldDisplay }) else {
+            context.drawPDFPage(page)
+            return
+        }
+        let native = CGRect(origin: .zero, size: pageSize(page, box: box))
+        let transform = page.getDrawingTransform(box, rect: native, rotate: 0, preserveAspectRatio: false)
+        context.saveGState()
+        context.concatenate(transform.inverted())
+        original.draw(with: .cropBox, to: context)
+        context.restoreGState()
     }
     private func draw(_ page: CGPDFPage, box: CGPDFBox, in c: CGContext) {
         let source = Self.pageSize(page, box: box)
@@ -2271,7 +2317,11 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             c.concatenate(page.getDrawingTransform(box, rect: CGRect(origin: .zero, size: source),
                                                     rotate: 0, preserveAspectRatio: false))
         }
-        c.drawPDFPage(page)
+        Self.drawPDFPage(page, box: box, in: c) {
+            guard let url = backgroundURL, page.pageNumber > 0 else { return nil }
+            if annotatedSource == nil { annotatedSource = PDFDocument(url: url) }
+            return annotatedSource?.page(at: page.pageNumber - 1)
+        }
         c.restoreGState()
     }
     private func image(_ page: CGPDFPage, box: CGPDFBox, area: CGRect? = nil, scale:CGFloat=2) -> UIImage {
@@ -2304,6 +2354,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             }
             self.source = source
             page = Paper(exportRoot: scratch)
+            page.backgroundURL = url
         }
 
         func compose(_ leaf: Leaf, ink: PKDrawing, raw: Bool,

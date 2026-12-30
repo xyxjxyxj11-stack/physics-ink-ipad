@@ -26,6 +26,10 @@ extension GridReader {
             // The second read sees the same ink without most of the margin.
             return reader.recheckedElement(try words.read(source.crop(box,margin:1)))
         case .variable:
+            if !tall,text.score<0.70,formula.score<0.60,
+               let value=reader.recheckedVariable(try words.read(source.crop(box,margin:1))) {
+                return value
+            }
             return reader.variable(tall:tall)
         case .condition:
             return reader.condition()
@@ -45,6 +49,7 @@ extension GridReader {
             if let limit=reader.limit() {return limit}
             return Self.choose(ink,ocr:text,math:formula,mode:.physics,script:slot.isScript,tall:tall)
         case .integral,.math:
+            if role == .integral,slot.isScript,let bound=reader.integralBound() {return bound}
             if slot.isScript,let limit=reader.limit() {return limit}
             if !slot.isScript && mode != .greek,let letter=reader.coordinate(tall:tall) {return letter}
             return Self.choose(ink,ocr:text,math:formula,mode:mode,script:slot.isScript,tall:tall)
@@ -88,7 +93,7 @@ private struct ScientificReader {
         return s.replacingRx(#"^\\(?:mathrm|mathsf|mathit|mathbf|mathcal|text|operatorname)\{([a-zA-Z0-9+-]{1,5})\}$"#,"$1")
     }
     func sign()->String? {
-        if GridReader.operatorSign(ink,box)=="+" {return "+"}
+        if let op=GridReader.operatorSign(ink,box),op != "-" {return op=="+" ? "+":nil}
         // The centre line of three adjacent digits may span the width of a
         // dash. Require a single unbroken stroke, not its bounding rectangle.
         if box.width>=5 && box.width>=box.height*2 {
@@ -163,6 +168,85 @@ private struct ScientificReader {
            result.value=="0",["0","o","O","○","〇","。"].contains(t) {return result}
         return nil
     }
+    /// An integral's limit is one editable sample, even when it contains
+    /// more than one character. Consume only complete, supported readings.
+    /// Never turn a coefficient into a multiple of pi by context alone.
+    func integralBound()->Answer? {
+        let t=token(ocr.value),m=token(math.value)
+        // Preserve a clear n even when a serif joins its strokes at
+        // this scale. Never apply this tie-break to an all-digit token.
+        if t.hasRx(#"^[+-]?[0-9]{1,3}[nN]$"#),ocr.score>=0.64,ocr.lowest<0.86,
+           math.score>=0.72,math.lowest>=0.38 {
+            let prefix=String(t.dropLast())
+            if (m==prefix+#"\pi"# || m==prefix+#"\Pi"#),let symbol=piAfterNumber(),
+               symbol == #"\pi"# || m==prefix+symbol {
+                return (.formula,prefix+symbol,"核对积分限与 π、Π、n")
+            }
+        }
+        if ocr.score>=0.86,ocr.lowest>=0.64 {
+            if t.hasRx(#"^[+-]?[0-9]{0,3}[πΠ](?:/[1-9][0-9]{0,2})?$"#) {
+                let value=t.replacingOccurrences(of:"π",with:#"\pi"#)
+                           .replacingOccurrences(of:"Π",with:#"\Pi"#)
+                return (.formula,value,value==m ? "":"核对积分限与 π、Π")
+            }
+            if t.hasRx(#"^(?:[+-][0-9]{0,3}|[0-9]{1,3})[A-Za-z]$"#) {
+                return (.formula,t,t==m ? "":"核对积分限的系数和字母")
+            }
+        }
+        // A small horizontal figure eight may read as 8. Require a
+        // separate sign and either an infinity read or two side-by-side
+        // enclosed spaces. A normal 8 has its spaces one above the other.
+        guard t=="-8",ocr.score>=0.65,math.score>=0.65,
+              box.width>=2*box.height,box.height>=5 else {return nil}
+        for x in (box.l+box.width/6)..<box.cx {
+            guard ink.inkBox(Box(x,box.t,x+1,box.b),below:185)==nil,
+                  let dash=ink.inkBox(Box(box.l,box.t,x,box.b),below:185),
+                  let loop=ink.inkBox(Box(x+1,box.t,box.r,box.b),below:185),
+                  dash.width>=3,dash.width>=2*dash.height,
+                  loop.width*4>=loop.height*5,loop.height>=2*dash.height,
+                  abs(loop.cy-dash.cy)*2<=loop.height,
+                  m.hasSuffix(#"\infty"#) || (ocr.lowest<0.9 && m != t && horizontalLoops(loop)) else {continue}
+            return (.formula,#"-\infty"#,"核对积分限 −∞ 或 −8")
+        }
+        return nil
+    }
+    private func horizontalLoops(_ b:Box)->Bool {
+        guard b.width*2>=3*b.height else {return false}
+        func dark(_ x:Int,_ y:Int)->Bool {ink.pixels[y*ink.width+x]<185}
+        for y in b.t+1..<b.b-1 {
+            var runs=[Int]()
+            for x in b.l..<b.r where dark(x,y) {
+                if x==b.l || !dark(x-1,y) {runs.append(x)}
+            }
+            guard runs.count==3 else {continue}
+            func enclosed(_ x:Int)->Bool {
+                !dark(x,y) && (b.t..<y).contains{dark(x,$0)} && (y+1..<b.b).contains{dark(x,$0)}
+            }
+            if (runs[0]..<runs[1]).contains(where:enclosed),
+               (runs[1]..<runs[2]).contains(where:enclosed) {return true}
+        }
+        return false
+    }
+    /// Use only when the readers agree on the coefficient but disagree on
+    /// the last glyph. A level bar and two separated legs distinguish a
+    /// printed pi from an arched n. Compare height with the adjacent digit.
+    private func piAfterNumber()->String? {
+        guard box.width>=10,box.height>=8 else {return nil}
+        func dark(_ x:Int,_ y:Int)->Bool {ink.pixels[y*ink.width+x]<185}
+        for x in stride(from:box.r-6,through:box.l+3,by:-1) {
+            if (box.t..<box.b).contains(where:{dark(x-1,$0) && dark(x,$0)}) {continue}
+            guard let p=ink.inkBox(Box(x,box.t,box.r,box.b),below:185),p.width>=6,
+                  p.height*5>=box.height*3,p.b>=box.b-2 else {return nil}
+            let cap=(p.l..<p.r).filter{dark($0,p.t)}
+            let legs=(p.l..<p.r).filter{dark($0,p.cy)}
+            guard let l=cap.first,let r=cap.last,r-l+1==cap.count,cap.count*5>=p.width*4,
+                  let a=legs.first,let b=legs.last,a<p.cx,b>p.cx,
+                  !dark(p.cx,p.cy),(b-a+1-legs.count)*4>=p.width else {return nil}
+            if p.height*6<=box.height*5 {return #"\pi"#}
+            return p.height*10>=box.height*9 ? #"\Pi"#:nil
+        }
+        return nil
+    }
     func limit()->Answer? {
         let t=token(ocr.value),m=token(math.value)
         if box.width>box.height,
@@ -225,9 +309,22 @@ private struct ScientificReader {
               ocr.score>0.65,math.score>0.6 else {return nil}
         return (.formula,t.lowercased(),"核对半格字母大小写")
     }
+    /// A weak single-letter read gets one independent crop. A conflicting
+    /// letter is accepted only when the outline supports its case and family.
+    func recheckedVariable(_ alternate:Reading)->Answer? {
+        let candidate=token(alternate.value)
+        guard ["X","Y","Z"].contains(candidate),alternate.score>=0.50,
+              let value=GreekSymbols.distinctShape(ink,box,candidate+candidate.lowercased(),
+                                                   limit:0.35,lead:0.15) else {return nil}
+        return (.formula,value,"核对微分变量和大小写")
+    }
     func variable(tall:Bool)->Answer? {
         if let v=coordinate(tall:tall) {return v}
         let t=token(ocr.value)
+        if !tall,t=="V",token(math.value) == #"\vee"#,GridReader.shapeV(ink,box),
+           GreekSymbols.lowercaseV(ink,box) {
+            return (.formula,"v","核对微分变量 v 或 V")
+        }
         // The d or partial sign already has its own cell. Never emit a second
         // d when the user also wrote the two-letter differential here.
         if t.count==2,let first=t.first,first=="d" || first=="∂",let last=t.last,

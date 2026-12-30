@@ -150,14 +150,24 @@ enum Physics {
                 v="v"+v.dropFirst()
                 check.append("核对 v 和 V")
             }
-            if raw.contains("v") && !raw.contains("γ") && v.contains(#"\gamma"#) && v.contains("_") {
-                v=v.replacingOccurrences(of:#"\gamma"#,with:"v");check.append("核对 v 和 γ")
-            }
-            if raw.hasPrefix("v"),raw.filter({$0=="v"}).count>=2,!raw.contains("ν"),v.contains(#"\nu_"#) {
-                v=v.replacingOccurrences(of:#"\nu_"#,with:"v_");check.append("核对 v 和 ν")
-            }
             if v.first=="|",v.last=="|",v.contains("="),!raw.contains("|"),v.count>2 {
                 v=String(v.dropFirst().dropLast());check.append("核对两端竖线")
+            }
+            // A v elsewhere in the line says nothing about a gamma or a
+            // frequency. Require matching symbols in the same positions,
+            // allowing plain OCR to flatten the subscript and exponent.
+            if raw.contains("v"),v.contains("_"),v.contains(#"\gamma"#) || v.contains(#"\nu_"#) {
+                let candidate=v.replacingRx(#"\\(?:gamma(?=[_^])|nu(?=_))"#,"v")
+                func flattened(_ s:String)->String {EquationSpelling.key(s).replacingRx(#"[_^{}]"#,"")}
+                // A line reader may see only the upper numeral of a
+                // stacked pair. Never remove either script from the output.
+                let highOnly=candidate.replacingRx(#"v_\{[0-9]+\}(?=\^\{[0-9]+\})"#,"v")
+                let words=flattened(raw)
+                if candidate != v,flattened(candidate)==words || flattened(highOnly)==words {
+                    if v.hasRx(#"\\gamma[_^]"#) {check.append("核对 v 和 γ")}
+                    if v.contains(#"\nu_"#) {check.append("核对 v 和 ν")}
+                    v=candidate
+                }
             }
             if raw.hasSuffix("as"),v.hasSuffix("aS") || v.hasSuffix("AS") {
                 v=String(v.dropLast(2))+"as";check.append("核对 a、s 的大小写")

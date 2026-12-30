@@ -7,10 +7,11 @@ private enum PDFSample {
     static let spare = CGRect(x: 0.68, y: 0.69, width: 0.15, height: 0.12)
     static let count = 64
 
-    static func source(_ url: URL) throws {
+    static func source(_ url: URL, annotated: Bool = false) throws {
+        let length = annotated ? 8 : count
         let sheet = CGRect(x: 0, y: 0, width: 640, height: 850)
         let data = UIGraphicsPDFRenderer(bounds: sheet).pdfData { context in
-            for p in 1...count {
+            for p in 1...length {
                 context.beginPage()
                 let c = context.cgContext
                 c.setFillColor(gray: 0, alpha: 1)
@@ -18,9 +19,37 @@ private enum PDFSample {
             }
         }
         guard let pdf = PDFDocument(data: data) else { throw InkError.problem("No test PDF") }
-        for p in 0..<count {
+        for p in 0..<length {
             let page = pdf.page(at: p)!
             page.setBounds(CGRect(x: 42, y: 60, width: 540, height: 720), for: .cropBox)
+            if annotated {
+                let frame = PDFAnnotation(bounds: CGRect(x: 175, y: 250, width: 130, height: 90),
+                                          forType: .square, withProperties: nil)
+                frame.color = .red
+                frame.interiorColor = .red
+                frame.shouldDisplay = true
+                frame.shouldPrint = true
+                page.addAnnotation(frame)
+                let ink = PDFAnnotation(bounds: CGRect(x: 70, y: 100, width: 300, height: 100),
+                                        forType: .ink, withProperties: nil)
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: 10, y: 20))
+                path.addLine(to: CGPoint(x: 250, y: 60))
+                let border = PDFBorder()
+                border.lineWidth = 8
+                ink.border = border
+                ink.color = .blue
+                ink.add(path)
+                ink.shouldDisplay = true
+                ink.shouldPrint = true
+                page.addAnnotation(ink)
+                let hidden = PDFAnnotation(bounds: CGRect(x: 150, y: 500, width: 120, height: 60),
+                                           forType: .square, withProperties: nil)
+                hidden.interiorColor = .black
+                hidden.shouldDisplay = false
+                hidden.shouldPrint = false
+                page.addAnnotation(hidden)
+            }
             page.rotation = (p % 4) * 90
         }
         guard pdf.write(to: url) else { throw InkError.problem("PDF fixture failed") }
@@ -126,6 +155,11 @@ extension Paper {
         guard let doc = paper.document else { throw InkError.problem("Expected PDF import") }
         let parsed = try DocumentPages.parse("４， ２、3–4, 2, 7~9", in: doc)
         try check(parsed == [2,3,4,7,8,9], "full-width commas, list, ranges, source order, deduplication")
+        let sparse = PaperDocument(id: doc.id, url: doc.url, rows: [2:0,4:1,5:2,6:3], page: 2)
+        try check(try DocumentPages.parse("４至５；２、５−６", in: sparse) == [2,4,5,6] &&
+                  (try? DocumentPages.parse("2-4", in: sparse)) == nil &&
+                  (try? DocumentPages.parse("1", in: sparse)) == nil,
+                  "partial PDF uses source numbers and rejects a range across a missing interior page")
         let invalid = ["", "0", "1, 2,", "1 2", "2-1", "2--4", "1-65", "1-" + String(Int.max), "4a"]
         try check(invalid.allSatisfy { (try? DocumentPages.parse($0, in: doc)) == nil },
                   "reject invalid ranges, out-of-bounds pages and overflow")
@@ -190,11 +224,11 @@ extension Paper {
         let shared = try Data(contentsOf: full)
         try check([shared, archive].allSatisfy { $0.range(of: localSentinel) == nil &&
                   $0.range(of: Data(".physicsink-relief".utf8)) == nil }, "recovery area stays out of shared PDF and backup")
-        let selection = try await paper.exportPDFPages(in: doc.id, pages: [2,4], raw: false,
+        let selection = try await paper.exportPDFPages(in: doc.id, pages: [4,2], raw: false,
             render: renderer.renderExistingPDFInk, progress: { _,_ in })
         try check(try PDFSample.proof(selection.url, 1).pixels == PDFSample.proof(full, 2).pixels &&
                   PDFSample.proof(selection.url, 2).pixels == PDFSample.proof(full, 4).pixels,
-                  "selected pages match their full-document rasters exactly")
+                  "out-of-order selections retain original PDF order and exact page rasters")
         let personal = try await paper.exportPDFPages(in: doc.id, pages: [2], raw: false, render: { input in
             var result = try await renderer.renderExistingPDFInk(input)
             result?.personalTypeface = true
@@ -242,9 +276,11 @@ extension Paper {
         }
         let remotePage = try paper.drawingURL(paper.book.pages[doc.rows[2]!])
         let saved = try Data(contentsOf: remotePage)
-        for missing in [true, false] {
-            if missing { try fm.removeItem(at: remotePage) }
-            else { try Data("corrupt".utf8).write(to: remotePage) }
+        let damaged: [(String, Data?)] = [("missing", nil), ("corrupt", Data("corrupt".utf8)),
+                                           ("valid but unexpectedly empty", Paper.encodeDrawing(PKDrawing()))]
+        for (kind, bytes) in damaged {
+            if let bytes { try bytes.write(to: remotePage) }
+            else { try fm.removeItem(at: remotePage) }
             var reason = ""
             do {
                 _ = try await paper.exportPDFPages(in: doc.id, pages: [1,2,4], raw: false,
@@ -253,11 +289,20 @@ extension Paper {
             let after = Set(try fm.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix("export-") })
             try check(reason.contains("第 2 页") && reason.contains("笔迹") && !paper.archiveInFlight &&
                       oldDirectories == after && paper.pageID == identity,
-                      "known ink failure cannot silently export a blank PDF or leave partial output, missing \(missing)")
+                      "known \(kind) drawing cannot silently export a blank PDF or leave partial output")
             try saved.write(to: remotePage, options: .atomic)
         }
         let locksURL = folder.appendingPathComponent("fixed-" + paper.book.pages[doc.rows[2]!].id.uuidString + ".json")
         let savedLocks = try Data(contentsOf: locksURL)
+        for (bytes, count) in [(Data("bad record".utf8), 1), (Data("[]".utf8), 0)] {
+            try bytes.write(to: locksURL)
+            let recovered = try await paper.exportPDFPages(in: doc.id, pages: [2], raw: false,
+                render: renderer.renderExistingPDFInk, progress: { _,_ in })
+            try check(try recovered.fallbackPages == count && PDFSample.proof(recovered.url, 1).pixels == failed.pixels &&
+                      Data(contentsOf: locksURL) == bytes,
+                      "distinguish damaged metadata from legitimate empty layout without dropping ink, fallback \(count)")
+        }
+        try savedLocks.write(to: locksURL)
         try savedLocks.write(to: folder.appendingPathComponent(".physicsink-relief").appendingPathComponent(locksURL.lastPathComponent))
         try fm.removeItem(at: locksURL)
         var attachmentWarning = ""
@@ -277,6 +322,38 @@ extension Paper {
         let copy = root.appendingPathComponent("after.physicsink")
         try paper.backup(to: copy)
         try check(try Data(contentsOf: copy) == archive, "new editable backup still identical after all exports")
+        let annotated = root.appendingPathComponent("annotated.pdf")
+        try PDFSample.source(annotated, annotated: true)
+        let originalAnnotations = try Data(contentsOf: annotated)
+        let other = root.appendingPathComponent("annotation-notebook")
+        try fm.createDirectory(at: other, withIntermediateDirectories: false)
+        let mixed = Paper(testFolder: other)
+        try mixed.importPDF(annotated)
+        guard let book = mixed.document else { throw InkError.problem("Missing annotated sheet") }
+        for page in 5...8 {
+            mixed.jump(in: book.id, page: page, area: nil)
+            mixed.canvas.drawing = PDFSample.ink(mixed.size).0
+            mixed.canvasViewDrawingDidChange(mixed.canvas)
+        }
+        for raw in [true, false] {
+            let output = try await mixed.exportPDFPages(in: book.id, pages: Array(1...8), raw: raw,
+                render: renderer.renderExistingPDFInk, progress: { _,_ in })
+            for number in 1...8 {
+                let pixels = try PDFSample.proof(output.url, number)
+                let colors = try PDFSample.colors(output.url, page: number)
+                func sample(_ x: Int, _ y: Int) -> UInt8 {
+                    let u = x - 42, v = y - 60
+                    let xy = [(u, 720-v), (v, u), (540-u, v), (720-v, 540-u)][(number-1)%4]
+                    return pixels.pixels[xy.1 * pixels.width + xy.0]
+                }
+                try check(colors.blue > 900 && colors.red > 10_000 && sample(240,295) < 170 &&
+                          sample(200,140) < 170 && (number > 4 || sample(210,530) > 245) &&
+                          (number <= 4 || colors.yellow > 20),
+                          "native visible ink and square retain color and crop position on page \(number), raw \(raw)")
+            }
+        }
+        try check(try Data(contentsOf: book.url) == originalAnnotations && mixed.document?.page == 8,
+                  "native annotations stay in the original and export preserves the active sheet")
         print("PASS", passed, "PDF export checks")
         try await checkInserts(root,input:input,renderer:renderer)
     }

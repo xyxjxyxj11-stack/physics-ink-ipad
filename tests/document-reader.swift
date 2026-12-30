@@ -23,14 +23,14 @@ struct DocumentProbe {
 
     // A known bookmark tree independent of PDFKit's export path. This also
     // covers a destination-less folder and an ignored URI action.
-    static func makeOutline(_ folder: URL) throws -> URL {
+    static func makeOutline(_ folder: URL, additionalChild: Bool = false) throws -> URL {
         let header = [
             "/Type /Catalog /Pages 2 0 R /Outlines 8 0 R",
             "/Type /Pages /MediaBox [0 0 600 800] /Count 5 /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R]"
         ]
         let pages = Array(repeating: "/Type /Page /Parent 2 0 R /Resources << >> /Contents []", count: 5)
         let title = "动量守恒".utf16.map { String(format: "%04X", $0) }.joined()
-        let tree = [
+        var tree = [
             "/Type /Outlines /First 9 0 R /Last 15 0 R /Count 7",
             "/Parent 8 0 R /Title (Mechanics) /Dest [3 0 R /Fit] /First 10 0 R /Last 11 0 R /Count 3 /Next 13 0 R",
             "/Parent 9 0 R /Title <FEFF\(title)> /A << /S /GoTo /D [4 0 R /XYZ 20 50 null] >> /Next 11 0 R",
@@ -40,6 +40,15 @@ struct DocumentProbe {
             "/Parent 13 0 R /Title (First scan) /Dest [7 0 R /Fit]",
             "/Parent 8 0 R /Title (External) /A << /S /URI /URI (https://example.invalid/ignored) >> /Prev 13 0 R"
         ]
+        if additionalChild {
+            tree[0] = "/Type /Outlines /First 9 0 R /Last 17 0 R /Count 10"
+            tree[5] = "/Parent 8 0 R /Title (Scans) /First 14 0 R /Last 16 0 R /Count 2 /Prev 9 0 R /Next 15 0 R"
+            tree[6] += " /Next 16 0 R"
+            tree[7] += " /Next 17 0 R"
+            tree.append("/Parent 13 0 R /Title (Retained scan) /Dest [4 0 R /Fit] /Prev 14 0 R")
+            tree.append("/Parent 8 0 R /Title (Absent root) /Dest [7 0 R /Fit] /First 18 0 R /Last 18 0 R /Count 1 /Prev 15 0 R")
+            tree.append("/Parent 17 0 R /Title (Another branch) /Dest [3 0 R /Fit]")
+        }
         var pdf = "%PDF-1.4\n"
         var table = ["0000000000 65535 f \n"]
         for item in header + pages + tree {
@@ -50,7 +59,7 @@ struct DocumentProbe {
         let offset = pdf.utf8.count
         pdf += "xref\n0 \(table.count)\n" + table.joined()
         pdf += "trailer\n<< /Size \(table.count) /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
-        let url = folder.appendingPathComponent("outline.pdf")
+        let url = folder.appendingPathComponent(additionalChild ? "partial.pdf" : "outline.pdf")
         try Data(pdf.utf8).write(to: url)
         return url
     }
@@ -106,12 +115,55 @@ struct DocumentProbe {
                     label("Window item \(index)-\(row).", x: 78, y: CGFloat(row * 29))
                 }
             }
+            for index in 40...43 {
+                context.beginPage()
+                scan.draw(in: page)
+                label("Page \(index)", x: 246, y: 680)
+            }
+            context.beginPage()
+            label("A very important achieve-", x: 100, y: 280)
+            label("ment in mechanics.", x: 100, y: 304)
+            label("Observe the charge-time plot.", x: 100, y: 380)
+            let long = String(repeating: "abc", count: 200) + "tailword"
+            (long as NSString).draw(at: CGPoint(x: 85, y: 490),
+                                    withAttributes: [.font: UIFont.systemFont(ofSize: 1)])
+            for _ in 45...48 { context.beginPage() }
         }
         guard let doc = PDFDocument(data: data) else { throw Failure("Fixture construction failed") }
         for index in [0,1,2,3,7] {
             guard let current = doc.page(at: index) else { throw Failure("Fixture page missing") }
             current.setBounds(crop, for: .cropBox)
             if index < 4 { current.rotation = index * 90 }
+        }
+        for turn in 0..<4 {
+            let mixed = doc.page(at: 39 + turn)!
+            mixed.setBounds(crop, for: .cropBox)
+            mixed.rotation = turn * 90
+            let annotated = doc.page(at: 44 + turn)!
+            annotated.setBounds(crop, for: .cropBox)
+            let square = PDFAnnotation(bounds: CGRect(x: 175, y: 250, width: 130, height: 90),
+                                       forType: .square, withProperties: nil)
+            square.color = .red
+            square.interiorColor = .red
+            annotated.addAnnotation(square)
+            let ink = PDFAnnotation(bounds: CGRect(x: 70, y: 100, width: 300, height: 100),
+                                    forType: .ink, withProperties: nil)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: 10, y: 20))
+            path.addLine(to: CGPoint(x: 250, y: 60))
+            ink.color = .blue
+            let border = PDFBorder()
+            border.lineWidth = 8
+            ink.border = border
+            ink.add(path)
+            annotated.addAnnotation(ink)
+            let hidden = PDFAnnotation(bounds: CGRect(x: 150, y: 500, width: 120, height: 60),
+                                       forType: .square, withProperties: nil)
+            hidden.interiorColor = .black
+            hidden.shouldDisplay = false
+            hidden.shouldPrint = false
+            annotated.addAnnotation(hidden)
+            annotated.rotation = turn * 90
         }
         let url = folder.appendingPathComponent("fixture.pdf")
         guard doc.write(to: url) else { throw Failure("Could not write temporary fixture") }
@@ -203,7 +255,8 @@ struct DocumentProbe {
             progress = batch
             hits += batch.hits
         }
-        try check(hits.count == 288 && Set(hits.map(\.id)).count == 288 && progress.next == nil,
+        try check(hits.count == 288 && Set(hits.map(\.id)).count == 288 && progress.next == nil &&
+                  progress.withoutText == 3 && progress.visited == pages.count,
                   "continuation skips no rows and produces no duplicates")
         let search = Task {
             try await reader.search("Window item", pages: pages) { batch in
@@ -241,6 +294,75 @@ struct DocumentProbe {
         try check(try await reader.scan(page: 7).isEmpty, "blank scan does not invent text")
         await reader.releaseCaches()
         try check(try await reader.paragraphs(on: 5).isEmpty, "memory pressure drops ephemeral OCR results")
+    }
+
+    @MainActor static func edgeChecks(_ reader: DocumentReader, folder: URL) async throws {
+        let partial = DocumentReader(url: try makeOutline(folder, additionalChild: true))
+        let rows = try await partial.chapters(in: [2])
+        try check(rows.map(\.title) == ["动量守恒", "Scans", "Retained scan"] &&
+                  rows.map(\.depth) == [0,0,1] && rows.allSatisfy { $0.page == 2 },
+                  "partial notebook rebases orphaned chapters and retains only local folder descendants")
+        let branches = try await partial.chapters(in: [1])
+        try check(branches.map(\.title) == ["Mechanics", "Another branch"] && branches.map(\.depth) == [0,0],
+                  "a retained child of an omitted root never moves under an unrelated bookmark")
+        var hits = [DocumentEntry]()
+        var progress = DocumentSearchBatch()
+        try await partial.search("Scans", pages: [2]) { hits += $0.hits }
+        try check(hits.map(\.page) == [2], "search and chapter tap resolve to the same retained page")
+        let available = [999, 7, 40] + Array(28...39)
+        try await reader.search("Window item", pages: available) { progress = $0 }
+        guard let next = progress.next else { throw Failure("Expected continuation after missing and mixed pages") }
+        try await reader.search("Window item", pages: available, from: next) { progress = $0 }
+        try check(progress.withoutText == 1 && progress.partialPages == 1 && progress.skipped == 1 &&
+                  progress.visited == available.count, "pagination retains blank, mixed and unreadable page counts")
+        let boundary = Array(28...37) + Array(9...18) + [40]
+        try await reader.search("e", pages: boundary) { progress = $0 }
+        guard let last = progress.next else { throw Failure("Expected a mixed page at the search boundary") }
+        try await reader.search("e", pages: boundary, from: last) { progress = $0 }
+        try check(progress.partialPages == 1 && progress.next == nil && progress.hits.count == 1,
+                  "a result window ending before a native footer counts its mixed page only once")
+        for (query, expected) in [("achievement","achieve-ment"),("achieve-ment","achieve-ment"),
+                                  ("tailword","tailword"), ("chargetime","")] {
+            hits = []
+            try await reader.search(query, pages: [44]) { hits += $0.hits }
+            let marked = hits.compactMap { row in row.highlight.map { String(row.title[$0]) } }
+            try check(marked == (expected.isEmpty ? [] : [expected]), "line break, inline hyphen and long-line search: \(query)")
+        }
+        hits = []
+        try await reader.search("printed text", pages: Array(40...43)) {
+            hits += $0.hits
+            progress = $0
+        }
+        try check(hits.isEmpty && progress.partialPages == 4 && progress.withoutText == 0,
+                  "a native footer on a scan offers explicit recognition without running OCR")
+        try await reader.search("printed text", pages: Array(40...43), includeScans: true) {
+            hits += $0.hits
+            progress = $0
+        }
+        try check(progress.partialPages == 0 && hits.count == 24, "explicit mixed-page search sees six lines on all turns")
+        for turn in 0..<4 {
+            let number = 40 + turn
+            let scanned = try await reader.paragraphs(on: number)
+            let native = scanned.filter { !$0.scanned }
+            try check(native.map(\.title) == ["Page \(number)"] && scanned.count == 7,
+                      "retain one original footer without OCR duplicates at \(turn * 90)°")
+            let sample = point(x: 120, y: 100, turn: turn)
+            try check(scanned.contains { $0.scanned && $0.area?.insetBy(dx: -0.01, dy: -0.01).contains(sample) == true },
+                      "mixed scan navigation agrees with cropped page at \(turn * 90)°")
+            let w = Int(turn.isMultiple(of: 2) ? crop.width : crop.height)
+            let h = Int(turn.isMultiple(of: 2) ? crop.height : crop.width)
+            let preview = try await reader.thumbnail(on: 45 + turn, width: w)
+            let pixels = try raster(preview, width: w, height: h)
+            func samplePDF(_ x: CGFloat, _ y: CGFloat) -> UInt8 {
+                let p = point(x: x, y: page.height - y, turn: turn)
+                return pixels[Int(p.y * CGFloat(h)) * w + Int(p.x * CGFloat(w))]
+            }
+            try check(samplePDF(240,295) < 160 && samplePDF(200,140) < 160 && samplePDF(210,530) > 240,
+                      "visible square and ink appear while hidden annotations stay hidden at \(turn * 90)°")
+        }
+        await reader.releaseCaches()
+        try check(try await reader.paragraphs(on: 40).map(\.title) == ["Page 40"],
+                  "cache release keeps native text and drops supplemental scan text")
     }
 
     static func probe(_ folder: URL) async throws {
@@ -337,6 +459,7 @@ struct DocumentProbe {
         try await cancellation("cancel cached page lookup") { _ = try await reader.paragraphs(on: 1) }
         try await cancellation("cancel fresh preview render") { _ = try await reader.thumbnail(on: 2, width: 272) }
         try await searchChecks(reader, bookmarks)
+        try await edgeChecks(reader, folder: folder)
         try check(try Data(contentsOf: url) == before, "source unchanged")
     }
 

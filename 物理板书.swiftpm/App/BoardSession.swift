@@ -11,10 +11,18 @@ extension InkPage {
             }
         }
     }
+    // The copy operation cannot reproduce raw handwriting. A missing
+    // exponent or limit must never silently become a different equation.
+    static var layoutFailureNote:String {"未能排版，已保留笔迹"}
+    var incompleteTranscription:Bool {
+        truncated || (outsideGrid ?? 0)>0 || rows.contains { row in
+            row.contains { $0.kind == .ink || $0.note == Self.layoutFailureNote }
+        }
+    }
     func markingFailures(_ result:RenderResult) -> Self {
         var marked=self
         for var v in parts where result.failed.contains(v.id.uuidString) {
-            v.note="未能排版，已保留笔迹"; marked.replace(v)
+            v.note=Self.layoutFailureNote; marked.replace(v)
         }
         return marked
     }
@@ -71,6 +79,10 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     @Published var status="直接书写，停笔后自动排版"
     @Published var fontLabel=""
     @Published private(set) var englishFace=NoteFace.standard
+    var englishLabel:String {
+        if renderer.usingPersonalEnglish,let face=renderer.activeEnglishFace {return face.title}
+        return englishFace.title
+    }
     @Published private(set) var printWeight=PrintWeight.regular
     @Published var controlsExpanded=false
     @Published var browsingPDF=false
@@ -125,6 +137,12 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     var chineseEnabled:Bool {!sketchOnly && (cellMode == .chinese || cellMode == .auto)}
     var englishEnabled:Bool {!sketchOnly && (cellMode == .english || cellMode == .auto)}
     var formulaEnabled:Bool {!sketchOnly && (cellMode.math || mixedScripts)}
+    // A placement is a draft. Canceling it must leave the four language
+    // switches and the pen used for a pending stroke unchanged.
+    var formulaSwitchOn:Bool {
+        if case .add(let band)=paper.placement,band.kind == .math {return true}
+        return formulaEnabled
+    }
     var drawingOnly:Bool {sketchOnly && !paper.integralEnabled}
     private func persistRecognition() {
         let store=UserDefaults.standard
@@ -132,6 +150,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         store.set(mixedScripts,forKey:"mixedScripts")
         store.set(sketchOnly,forKey:"sketchOnly")
         paper.showsScriptGuides=formulaEnabled
+        paper.onlyTemplateInk = !sketchOnly && cellMode.math
         paper.sketching=sketchOnly
         updateRuling()
     }
@@ -150,7 +169,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
     enum RecognitionSwitch {case chinese,english,formula,integral}
     func toggle(_ item:RecognitionSwitch) {
         if item == .integral {
-            if !paper.integralEnabled {select(.writing)}
+            if !paper.integralEnabled {prepareTemplate()}
             paper.toggleIntegral()
             if sketchOnly && !pending {status=drawingOnly ? "纯手写，保留图形":"只识别积分号格"}
             return
@@ -179,7 +198,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         let off = !cn && !en && !math
         let mode:CellMode=off ? .auto:cn && en ? .auto:cn ? .chinese:en ? .english:.physics
         applyRecognition(mode,mixed:math && (cn || en),sketch:off)
-        if off {select(.writing)}
+        if off && paper.placement == nil { select(.writing) }
     }
     func preferGreek(_ value:Bool) {
         let store=UserDefaults.standard
@@ -195,13 +214,18 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                              sketch:store.bool(forKey:"sketchBeforeGreek"))
         }
     }
-    func prepareTemplate(){
-        if sketchOnly {applyRecognition(.auto)}
-        select(.writing)
+    func prepareTemplate() {
+        // Placement suspends canvas input. Keep the current tool until the
+        // target is valid, so cancelling is a true no-op even from the lasso.
+        quickEdit=nil
     }
     // Stored as short, known identifiers so fonts and personal files cannot
     // enter the favourites list. The current face is always first.
     @Published private(set) var recentEnglish=[NoteFace]()
+    var recentPersonalEnglish:UserFace? {
+        guard renderer.usingPersonalEnglish || UserDefaults.standard.bool(forKey:"recentPersonalEnglish") else {return nil}
+        return renderer.activeEnglishFace
+    }
     @Published private(set) var naturalEnglish=false
     func setNaturalEnglish(_ enabled:Bool) {
         guard naturalEnglish != enabled else {return}
@@ -293,18 +317,30 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         paper.pencilOnly=pencilOnly
         englishFace=NoteFace.named(defaults.string(forKey:"englishNoteFace"))
         renderer.english=englishFace
+        if defaults.bool(forKey:"usePersonalEnglish"),let active=renderer.activeEnglishFace {
+            do {try renderer.selectUserEnglishFace(active)}
+            catch {storageNotice("个人英文字体暂不可用，已保留原笔迹和内置字体。")}
+        }
         printWeight=PrintWeight(rawValue:defaults.string(forKey:"typesetWeight") ?? "") ?? .regular
         renderer.weight=printWeight
         naturalEnglish=defaults.bool(forKey:"naturalEnglish")
         renderer.naturalEnglish=naturalEnglish
         if let saved=defaults.string(forKey:"hanNoteFace") {
             renderer.selectChinese(saved=="personal" && renderer.hasPersonalFont ? nil:HanFace.named(saved) ?? .standard)
-        } else if renderer.hasPersonalFont {renderer.selectChinese(nil)}
+        } else if renderer.activeFace?.legacy == true {renderer.selectChinese(nil)}
         noteRecent(englishFace)
         fontLabel=renderer.fontLabel
     }
     func connect(){
         if connected {return};connected=true
+        paper.onPlacementCommitted={ [weak self] band in
+            guard let self else {return}
+            if self.eraser || self.marker || self.lasso {self.select(.writing)}
+            guard let band,self.sketchOnly,band.kind != .integralSign else {return}
+            // Commit only after a successful placement. Never turn on
+            // language recognition outside a formula on a free sheet.
+            self.applyRecognition(.physics)
+        }
         paper.onBegin={ [weak self] in
             guard let self else {return}
             quickEdit=nil
@@ -451,6 +487,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         waiting=true; status=immediate ? "准备排版" : "等待停笔"
         let ticket=generation
         let scriptsAtPenLift=mixedScripts
+        let formulaAtPenLift=formulaEnabled
         let selectedMode=cellMode,delay=effectiveDelay
         job=Task { [weak self] in
             guard let self else {return}
@@ -467,12 +504,26 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                                              originals:fixed.current.map{$0.fragment.originalFrame})
                 }
                 try saveMetadata()
-                let result:InkPage
-                if fresh.inkBox(below:195)==nil {result=InkPage(rows:[])}
+                var result:InkPage
+                var openLimits=Set<CellMark>()
+                let nuclear=paper.bands.contains{$0.kind == .isotope || $0.kind == .decay}
+                if fresh.inkBox(below:nuclear ? 235:195)==nil {result=InkPage(rows:[])}
                 else if paper.usesGrid || paper.hasLocalBands {
                     var grid=paper.recognitionGrid
                     grid.mixedScripts=scriptsAtPenLift
-                    let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
+                    var occupied=Set(fixed.current.compactMap{$0.fragment.cell})
+                    if selectedMode == .auto && !scriptsAtPenLift {
+                        for binding in fixed.current {
+                            let f=binding.fragment
+                            if f.kind == .text,let mark=f.cell,mark.slot == .whole,f.text.hasHan {
+                                grid.fixedHan.insert(mark.at)
+                            }
+                        }
+                    }
+                    if paper.bands.contains(where:{$0.kind == .integral || $0.kind == .integralSign}) {
+                        openLimits=fixed.openLimitTails(on:fresh,grid:grid,corrected:Set(edits.values.map(\.id)))
+                        occupied.subtract(openLimits)
+                    }
                     if !paper.bands.isEmpty {
                         strokes.isolated=try paper.separateIntegralPaths(&grid,page:fresh,owners:owners,fixed:occupied)
                     }
@@ -482,18 +533,18 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                             guard f.kind != .ink,f.vertical != true else {continue}
                             if let m=f.cell,!m.slot.isScript,f.value=="=" {
                                 grid.lockedSigns[m.at]=f.originalFrame.midY
-                            } else if f.cell==nil,FractionExpression.variable(f.value) {
+                            } else if f.cell?.slot.isScript != true,FractionExpression.variable(f.value) {
                                 grid.freeLetters.append(CGPoint(x:f.originalFrame.midX,y:f.originalFrame.midY))
                             }
                         }
                     }
-                    if assist && (formulaEnabled || !paper.bands.isEmpty) {
+                    if assist && (formulaAtPenLift || !paper.bands.isEmpty) {
                         if grid.hasStack {grid.checkFractionPaths(paper.handwriting)}
                         for binding in fixed.current {
                             let f=binding.fragment
                             guard f.kind == .formula,f.role==nil || f.role == .math,
                                   let mark=f.cell,mark.slot == .base else {continue}
-                            if f.latex=="v",formulaEnabled || f.role == .math {
+                            if f.latex=="v",formulaAtPenLift || f.role == .math {
                                 grid.fixedVelocityBases.insert(mark.at)
                             } else if f.latex=="L",grid.inStack(mark.at) {
                                 grid.fixedFractionLengths.insert(mark.at)
@@ -508,6 +559,9 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                 } else {result=try await engine.parse(fresh,assist:assist)}
                 try Task.checkCancellation()
                 guard ticket==generation,id==paper.pageID else {return}
+                if !openLimits.isEmpty {
+                    fixed.appendLimitTails(openLimits,to:&result,strokes:strokes)
+                }
                 let reading=learnLocally && personal.count>=3 && !result.empty
                     ? personal.apply(result,mode:selectedMode,snapshot:fresh,fixed:Set(fixed.current.compactMap{$0.fragment.cell}))
                     : result
@@ -551,7 +605,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         guard input == paper.handwriting else {throw CancellationError()}
         lastWriting=input
         if let printed,printed.failed.isEmpty,printed.pdf.count<=1_048_576,
-           printedBands==paper.bands, !renderer.usingPersonal, result != nil {
+           printedBands==paper.bands, !renderer.usingAnyPersonal, result != nil {
             priorPrint=(page.rows,printedBands,paper.size,printed)
         } else {priorPrint=nil}
         printedBands=paper.bands
@@ -621,11 +675,12 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         refreshLayout()
     }
     func chooseEnglish(_ choice:NoteFace) {
-        guard choice != englishFace, NoteFace.all.contains(choice) else {return}
+        guard choice != englishFace || renderer.usingPersonalEnglish, NoteFace.all.contains(choice) else {return}
+        renderer.english=choice
+        UserDefaults.standard.set(false,forKey:"usePersonalEnglish")
         englishFace=choice
         noteRecent(choice)
         UserDefaults.standard.set(choice.id,forKey:"englishNoteFace")
-        renderer.english=choice
         refreshLayout()
     }
     func chooseChinese(_ choice:HanFace?) {
@@ -659,35 +714,57 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         }
     }
     func importFonts(_ batch:InputReview) async throws {
+        guard let first=batch.accepted.first else {throw FaceShelf.badData}
         try await renderer.installFonts(batch)
-        setPersonalFace()
+        rememberPersonalFace(english:first.english)
     }
     func usePersonalFace(_ face:UserFace) {
-        guard !(renderer.usingPersonal && face==renderer.activeFace) else {return}
+        let english=face.english == true
         do {
-            try renderer.selectUserFace(face)
-            setPersonalFace()
+            if english {
+                guard !(renderer.usingPersonalEnglish && face==renderer.activeEnglishFace) else {return}
+                try renderer.selectUserEnglishFace(face)
+            } else {
+                guard !(renderer.usingPersonal && face==renderer.activeFace) else {return}
+                try renderer.selectUserFace(face)
+            }
+            rememberPersonalFace(english:english)
         } catch {errorMessage=error.localizedDescription}
     }
-    private func setPersonalFace(){
-        UserDefaults.standard.set("personal",forKey:"hanNoteFace")
-        fontLabel=renderer.fontLabel
+    private func rememberPersonalFace(english:Bool) {
+        if english {
+            // An English-first batch may create the Chinese shelf as well.
+            // A shelf entry is not a request to use it on the next launch.
+            if UserDefaults.standard.string(forKey:"hanNoteFace") == nil {
+                UserDefaults.standard.set(renderer.chinese?.id ?? "personal",forKey:"hanNoteFace")
+            }
+            UserDefaults.standard.set(true,forKey:"recentPersonalEnglish")
+            UserDefaults.standard.set(true,forKey:"usePersonalEnglish")
+            objectWillChange.send()
+        } else {
+            UserDefaults.standard.set("personal",forKey:"hanNoteFace")
+            fontLabel=renderer.fontLabel
+        }
         refreshLayout()
     }
     func removePersonalFont(_ face:UserFace) {
         do {
-            let refresh=renderer.usingPersonal && face==renderer.activeFace
+            let han=renderer.usingPersonal && face==renderer.activeFace
+            let latin=renderer.usingPersonalEnglish && face==renderer.activeEnglishFace
+            let recent=recentPersonalEnglish==face
             try renderer.removePersonalFont(face)
-            if refresh {
+            if recent {UserDefaults.standard.set(false,forKey:"recentPersonalEnglish")}
+            if han {
                 UserDefaults.standard.set(HanFace.standard.id,forKey:"hanNoteFace")
                 fontLabel=renderer.fontLabel
-                refreshLayout()
-            } else {objectWillChange.send()}
+            }
+            if latin {
+                UserDefaults.standard.set(false,forKey:"usePersonalEnglish")
+                renderer.english=englishFace
+            }
+            objectWillChange.send()
+            if han || latin {refreshLayout()}
         } catch {errorMessage=error.localizedDescription}
-    }
-    func acceptPDF(_ url:URL){
-        do {try paper.importPDF(url)}
-        catch {errorMessage=error.localizedDescription}
     }
     func inactive(){priorPrint=nil;paper.save()}
     func memoryPressure(){

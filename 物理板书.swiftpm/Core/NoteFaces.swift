@@ -1,8 +1,8 @@
 import Foundation
 import CoreText
 
-/// Only reviewed files from the application bundle may enter the English
-/// picker. The stored preference is the PostScript name, never a font file.
+/// Built-in English choices use the reviewed PostScript IDs below. Imported
+/// faces stay in the private font shelf and never enter the export allowlist.
 struct NoteFace: Identifiable, Hashable, Sendable {
     let code:String
     let id:String
@@ -60,8 +60,7 @@ struct NoteFace: Identifiable, Hashable, Sendable {
     }
 }
 
-/// IDs come from name table 6 of the unmodified release fonts. The names
-/// here also serve as the complete set of on-device choices.
+/// IDs come from name table 6 of the unmodified bundled Chinese fonts.
 struct HanFace: Identifiable, Hashable, Sendable {
     let code:String
     let id:String

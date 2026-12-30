@@ -5,16 +5,38 @@ import Foundation
 enum GridWords {
     private typealias Tile = CellGrid.Tile
 
+    /// A relation occupies its contiguous run. A space, a template or a
+    /// confirmed Han boundary lets another word use the same row, even if
+    /// just one letter of a vertical word aligns with an equals sign.
+    static func relationCells(_ page:Gray,tiles:[CellGrid.Tile])->Set<CellAddress> {
+        let signs=tiles.filter{GridReader.operatorSign(page,$0.ink)=="="}
+        guard !signs.isEmpty else {return []}
+        let occupied=Set(tiles.map(\.at))
+        var related=Set<CellAddress>()
+        for sign in signs where related.insert(sign.at).inserted {
+            for direction in [-1,1] {
+                var col=sign.at.col+direction
+                // Allow a space either side of the sign itself. Once the
+                // adjacent operand ends, another gap starts a separate run.
+                if !occupied.contains(.init(row:sign.at.row,col:col)) {col+=direction}
+                while occupied.contains(.init(row:sign.at.row,col:col)) {
+                    related.insert(.init(row:sign.at.row,col:col))
+                    col+=direction
+                }
+            }
+        }
+        return related
+    }
+
     static func hints(_ page:Gray, tiles:[CellGrid.Tile], reader:LineReader,
-                      mode:CellMode) throws -> [CellAddress:String] {
+                      mode:CellMode,related:Set<CellAddress>?=nil,prose:Bool=false) throws -> [CellAddress:String] {
         // Short runs are ambiguous with physics terms and products (sin, mgh).
         // Leave them to the single-cell path, including unfinished words.
         guard mode == .auto || mode == .english,tiles.count>=4 else {return [:]}
         let occupied=Dictionary(uniqueKeysWithValues:tiles.map{($0.at,$0)})
         // Equations in adjacent rows can accidentally spell a vertical word.
         // Use the same relation context as the main grid reader.
-        let relations:Set<Int> = mode == .auto ?
-            Set(tiles.filter{GridReader.operatorSign(page,$0.ink)=="="}.map{$0.at.row}):[]
+        let relations:Set<CellAddress> = mode == .auto ? (related ?? relationCells(page,tiles:tiles)):[]
         let grid=CellGrid(size:CGSize(width:page.width,height:page.height),
                           step:CGFloat(tiles[0].box.width))
         var result=[CellAddress:String](),conflicts=Set<CellAddress>()
@@ -42,7 +64,7 @@ enum GridWords {
                 // An operator or an index vetoes the entire run. Do not break a
                 // formula at '=' and then mistake one side for English.
                 guard run.allSatisfy({ t in
-                    !relations.contains(t.at.row) && t.fixed.isEmpty && t.ink.height*4>=t.box.height &&
+                    !relations.contains(t.at) && t.fixed.isEmpty && t.ink.height*4>=t.box.height &&
                     abs(t.ink.cx-t.box.cx)*5<=t.box.width &&
                     (abs(t.ink.cy-t.box.cy)*5<=t.box.height ||
                      (shifted && abs(t.ink.cy-t.box.cy)*3<=t.box.height)) &&
@@ -50,7 +72,17 @@ enum GridWords {
                     grid.samples(t,on:page,mode:.auto).map(\.slot)==[.whole]
                 }) else {continue}
                 let afterSpace=occupied[next(tile.at,-2)] != nil
-                guard let chars=try word(page,run,reader,mode,afterSpace:afterSpace) else {continue}
+                var reading=try word(page,run,reader,mode,afterSpace:afterSpace,prose:prose)
+                // Punctuation belongs to its own cell. If joining it to
+                // a word defeated the letter model, retry just the word.
+                if reading==nil,run.count>=5,let end=run.last?.ink {
+                    let tail=try reader.read(page.crop(end,margin:max(3,end.height/9)))
+                    if tail.score>=0.9,tail.value.count==1,"!?.,:;".contains(tail.value),
+                       let chars=try word(page,Array(run.dropLast()),reader,mode,afterSpace:afterSpace,prose:prose) {
+                        reading=chars+[tail.value]
+                    }
+                }
+                guard let chars=reading else {continue}
                 for (t,letter) in zip(run,chars) {
                     if let prior=result[t.at],prior != letter {conflicts.insert(t.at)}
                     result[t.at]=letter
@@ -65,8 +97,9 @@ enum GridWords {
     /// can end one word and start another. These crops are identical to the
     /// single-cell reads below and share the reader's in-memory cache.
     static func bilingual(_ page:Gray,grid:CellGrid,tiles:[CellGrid.Tile],reader:LineReader,mode:CellMode,
-                          relations:Set<Int>) throws -> (words:[CellAddress:String],han:Set<CellAddress>) {
-        let direct=try hints(page,tiles:tiles,reader:reader,mode:mode)
+                          relations:Set<Int>,related:Set<CellAddress>?=nil) throws -> (words:[CellAddress:String],han:Set<CellAddress>) {
+        let prose=mode == .english || (mode == .auto && !grid.mixedScripts)
+        let direct=try hints(page,tiles:tiles,reader:reader,mode:mode,related:related,prose:prose)
         guard mode == .auto,tiles.count>=4,tiles.count>4 || !relations.isEmpty,
               direct.count<tiles.count else {return (direct,[])}
         var strong=Set<CellAddress>()
@@ -85,13 +118,150 @@ enum GridWords {
         // A lone variable that resembles a character must never escape an
         // equation. Only protect adjacent, independently recognized Han cells.
         let confirmed=strong.filter { a in
-            !relations.contains(a.row) ||
+            !(related?.contains(a) ?? relations.contains(a.row)) ||
                 strong.contains(.init(row:a.row,col:a.col-1)) ||
                 strong.contains(.init(row:a.row,col:a.col+1))
         }
         guard !confirmed.isEmpty,tiles.count-confirmed.count>=4 else {return (direct,confirmed)}
-        let words=try hints(page,tiles:tiles.filter{!confirmed.contains($0.at)},reader:reader,mode:mode)
+        let words=try hints(page,tiles:tiles.filter{!confirmed.contains($0.at)},reader:reader,mode:mode,prose:prose)
         return (words,confirmed)
+    }
+
+    // A tightly cropped comma may look like an I, a full stop like a
+    // bullet. Require both the low baseline and a neighbouring full letter.
+    static func lowMark(_ page:Gray,tile:CellGrid.Tile,near tiles:[CellGrid.Tile],
+                        reader:LineReader)throws->String? {
+        let b=tile.ink,q=tile.box
+        guard b.height*5<=q.height,b.width*7<=q.width,(b.t-q.t)*5>=3*q.height,
+              abs(b.cx-q.cx)*6<=q.width,
+              tiles.contains(where:{abs($0.at.row-tile.at.row)+abs($0.at.col-tile.at.col)==1 &&
+                  $0.fixed.isEmpty && $0.ink.height*3>=$0.box.height}) else {return nil}
+        let ocr=try reader.read(page.crop(b,margin:max(3,b.height/9)))
+        if ["●","•","."].contains(ocr.value),ocr.score>=0.45,
+           b.height*4<=b.width*5,b.width*4<=b.height*5 {return "."}
+        if ["I","l",","].contains(ocr.value),ocr.score>=0.9,b.height*2>=3*b.width,
+           let top=page.inkBox(Box(b.l,b.t,b.r,b.cy),below:185),
+           let bottom=page.inkBox(Box(b.l,b.cy,b.r,b.b),below:185),
+           bottom.cx<top.cx {return ","}
+        return nil
+    }
+
+    /// In bilingual mode a single letter, a short label and an acronym
+    /// can all arrive one pen lift at a time. Reuse the original cell reads
+    /// and decide on their layout before any of those cells are locked.
+    static func resolveProse(_ items:inout [Fragment],readings:[CellAddress:Reading],
+                             grid:CellGrid,locked:Set<CellMark>) {
+        var candidates=[CellAddress:Int]()
+        var math=Set(locked.filter{$0.slot != .whole && grid.role($0.at)==nil}.map(\.at))
+        let occupied=Set(items.compactMap{$0.cell?.at}).union(locked.map(\.at))
+        let han=grid.fixedHan.union(items.compactMap{$0.kind == .text && $0.text.hasHan ? $0.cell?.at:nil})
+        func insideHanText(_ at:CellAddress)->Bool {
+            guard !han.isEmpty else {return false}
+            // A title in the previous row cannot turn the +/- in x+y or
+            // x-y into a numeral. Include already locked neighbours.
+            let horizontal=[CellAddress(row:at.row,col:at.col-1),CellAddress(row:at.row,col:at.col+1)]
+                .filter(occupied.contains)
+            if !horizontal.isEmpty {return horizontal.allSatisfy(han.contains)}
+            let vertical=[CellAddress(row:at.row-1,col:at.col),CellAddress(row:at.row+1,col:at.col)]
+                .filter(occupied.contains)
+            return !vertical.isEmpty && vertical.allSatisfy(han.contains)
+        }
+        for (i,f) in items.enumerated() {
+            guard let mark=f.cell,f.role==nil else {continue}
+            let at=mark.at
+            if f.kind == .formula || mark.slot.isScript {math.insert(at)}
+            guard let ocr=readings[at] else {continue}
+            // Leave the main writing area of a variable available for
+            // subscripts or superscripts added on a later pen lift.
+            let box=grid.rect(at),ink=f.originalFrame
+            let x=(ink.midX-box.minX)/box.width
+            // A full-height, wide capital can land a few points left of
+            // centre. Require ink extending past the main variable area.
+            let fullLetter=ink.width>=0.50*box.width && ink.height>=0.56*box.height &&
+                ink.maxX>box.minX+0.64*box.width && f.latex.first?.isLetter==true
+            guard x>=(fullLetter ? 0.34:0.41),x<=0.72 else {continue}
+            // Resolve ambiguous number characters from neighbouring Chinese
+            // text only. An explicit formula or relation never reaches here.
+            if (f.latex=="+" || f.latex=="-"),insideHanText(at),ink.width>0.45*box.width,
+               (f.latex=="+" && ocr.value=="十" && ink.height>0.42*box.height) ||
+                (f.latex=="-" && ["_","-","一"].contains(ocr.value) && ink.height<0.14*box.height) {
+                let high=(ink.midY-box.minY)/box.height
+                if f.latex=="-",(0.33..<0.48).contains(high),ink.height<0.09*box.height {
+                    // A high first stroke of 十 should still accept the
+                    // vertical stroke after the recognition timer fires.
+                    items[i].kind = .ink
+                    items[i].text=""
+                    items[i].note="待补笔"
+                } else {
+                    items[i].kind = .text
+                    items[i].text=f.latex=="+" ? "十":"一"
+                    items[i].note=f.latex=="+" ? "核对十或加号":"核对一或减号"
+                }
+                items[i].latex=""
+                items[i].cell=CellMark(at:at,slot:.whole)
+                items[i].frame=grid.frame(at,slot:.whole)
+                math.remove(at)
+            } else if (f.latex=="+" || f.latex=="-"),ocr.score>=0.95,ink.width>=0.55*box.width,
+               !occupied.contains(.init(row:at.row,col:at.col-1)),
+               !occupied.contains(.init(row:at.row,col:at.col+1)) {
+                // Avoid locking the first high stroke of 十 as a minus.
+                // Kept ink remains available on the next pen lift.
+                let high=(ink.midY-box.minY)/box.height
+                if f.latex=="+",ocr.value=="十",ink.height>=0.55*box.height {
+                    items[i].kind = .text
+                    items[i].text="十"
+                    items[i].note="核对十或加号"
+                } else if f.latex=="-",["_","-","一"].contains(ocr.value),(0.33...0.54).contains(high),ink.height<=0.08*box.height {
+                    items[i].kind = .ink
+                    items[i].note="待补笔"
+                } else {continue}
+                items[i].latex=""
+                items[i].cell=CellMark(at:at,slot:.whole)
+                items[i].frame=grid.frame(at,slot:.whole)
+            } else if f.kind == .formula,f.latex.count==1,let c=f.latex.first,c.isASCII,
+               c.isLetter || c.isNumber || "!.,:;".contains(c) {
+                candidates[at]=i
+                math.remove(at)
+            } else if f.kind == .ink,ocr.score>=0.78,
+                      ocr.value.count==1,"?!.,:;‘’“”…".contains(ocr.value) {
+                candidates[at]=i
+            }
+        }
+        // Keep the operands of an operator or scripted base together,
+        // even in a row without an equals sign. A gap or Han cell ends it.
+        for first in candidates.keys {
+            func move(_ n:Int)->CellAddress {.init(row:first.row,col:first.col+n)}
+            guard candidates[move(-1)]==nil,!math.contains(move(-1)) else {continue}
+            var run=[Int]()
+            while let index=candidates[move(run.count)] {run.append(index)}
+            guard !math.contains(move(run.count)),!mathWord(run.map{items[$0].value}.joined().lowercased(),prose:true) else {continue}
+            for i in run {
+                guard let at=items[i].cell?.at,let ocr=readings[at] else {continue}
+                if items[i].kind == .ink {
+                    items[i].text=ocr.value
+                    items[i].note=ocr.score<0.85 ? "核对英文标点":""
+                } else {items[i].text=items[i].latex}
+                items[i].kind = .text
+                items[i].latex=""
+                items[i].cell=CellMark(at:at,slot:.whole)
+                items[i].frame=grid.frame(at,slot:.whole)
+            }
+        }
+    }
+
+    private static func mathWord(_ lower:String,prose:Bool=false)->Bool {
+        if ["sinh","cosh","tanh","arcsin","arccos","arctan","sqrt","frac","infty"].contains(lower) {return true}
+        let words=["sin","cos","tan","log","exp","mgh","rms"]
+        // Prefixes alone must not veto ordinary words such as "since".
+        if prose {
+            if words.contains(lower) {return true}
+            // Protect short function arguments. A general prefix check
+            // would also capture unrelated words such as "since" and "cost".
+            guard (4...5).contains(lower.count),words.contains(String(lower.prefix(3))) else {return false}
+            if lower=="cost" || lower=="cosy" {return false}
+            return lower.dropFirst(3).allSatisfy{$0.isNumber || "xyzt".contains($0)}
+        }
+        return lower.count<=5 && words.contains(where:lower.hasPrefix)
     }
 
     // Compare a complete, straight run of newly read Han cells against
@@ -137,7 +307,7 @@ enum GridWords {
     }
 
     private static func word(_ page:Gray,_ run:[Tile],_ reader:LineReader,
-                             _ mode:CellMode,afterSpace:Bool)throws->[String]? {
+                             _ mode:CellMode,afterSpace:Bool,prose:Bool)throws->[String]? {
         let height=run.map{$0.ink.height}.max()!
         let pad=max(2,height/5)
         let width=run.reduce(pad){$0+$1.ink.width+pad}
@@ -182,12 +352,12 @@ enum GridWords {
               s.allSatisfy({$0.isASCII && $0.isLetter}) else {return nil}
         let lower=s.lowercased()
         if mode == .auto {
-            guard s.dropFirst().allSatisfy({$0.isLowercase}),
+            let capitalWord=prose && s.count>=4 && s.allSatisfy({$0.isUppercase})
+            guard capitalWord || s.dropFirst().allSatisfy({$0.isLowercase}),
                   lower.contains(where:{"aeiouy".contains($0)}) else {return nil}
         }
         // Protect common math function names and compact products in either mode.
-        if ["sinh","cosh","tanh","arcsin","arccos","arctan","sqrt","frac","infty"].contains(lower) ||
-            (s.count<=5 && ["sin","cos","tan","log","exp","mgh","rms"].contains(where:lower.hasPrefix)) {return nil}
+        if mathWord(lower,prose:prose) {return nil}
         var chars=s.map{String($0)}
         let first=run[0].ink
         let widths=run.dropFirst().map{$0.ink.width}.sorted()
@@ -201,6 +371,30 @@ enum GridWords {
            first.width*5>=widths[widths.count/2]*7,first.width*5>=first.height*6 {
             let single=try reader.read(page.crop(first,margin:max(3,first.height/9)))
             if single.score>=0.95 && single.value==chars[0].uppercased() {chars[0]=single.value}
+        }
+        // In centred cells a capital P and a lowercase descender can
+        // share the same height. Require strong evidence from that exact
+        // cell and a matching high neighbour before restoring the case.
+        if prose {
+            for i in 1..<(run.count-1) where chars[i]=="p" {
+                let tile=run[i],b=tile.ink
+                guard b.height*10>=height*9,[run[i-1],run[i+1]].contains(where:{
+                    $0.ink.height*10>=height*9 &&
+                    abs(($0.ink.cy-$0.box.cy)-(b.cy-tile.box.cy))*10<=height
+                }) else {continue}
+                let single=try reader.read(page.crop(b,margin:max(3,b.height/9)))
+                if single.score>=0.98 && single.value=="P" {chars[i]=single.value}
+            }
+        }
+        // A capital inside a word can be flattened by the line reader.
+        // A descender rises instead of dropping only when its own crop
+        // supports the capital and it shares the next letter’s baseline.
+        for i in 1..<(run.count-1) where "gpqy".contains(chars[i]) && "acemnorsuvwxz".contains(chars[i+1]) {
+            let b=run[i].ink,next=run[i+1].ink
+            guard b.height*5>=next.height*6,
+                  abs((b.b-run[i].box.t)-(next.b-run[i+1].box.t))*10<=b.height else {continue}
+            let single=try reader.read(page.crop(b,margin:max(3,b.height/9)))
+            if single.score>=0.95 && single.value==chars[i].uppercased() {chars[i]=single.value}
         }
         return chars
     }

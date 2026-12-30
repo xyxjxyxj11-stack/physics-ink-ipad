@@ -4,7 +4,7 @@ import Foundation
 /// never rotated and no recognized position is inferred from page orientation.
 enum CharacterLayout {
     static func cells(_ g:Gray, _ box:Box, count:Int, vertical:Bool)->[Box] {
-        guard count>=2,count<=64,box.width>0,box.height>0 else {return []}
+        guard count>=2,count<=64,box.width>0,box.height>0,g.bounds.shared(box)==box else {return []}
         let start=vertical ? box.t:box.l, length=vertical ? box.height:box.width
         let span=vertical ? box.width:box.height
         let pitch=Double(length)/Double(count)
@@ -45,20 +45,24 @@ enum CharacterLayout {
 
     /// Build a horizontal recognition-only strip from top-to-bottom glyphs.
     /// This never becomes the output frame.
-    static func columnStrips(_ g:Gray,_ box:Box) throws -> [(Int,Gray)] {
+    static func columnStrips(_ g:Gray,_ box:Box,measuredCount:Int?=nil) throws -> [(Int,Gray)] {
         let ratio=Double(box.height)/Double(max(box.width,1))
         guard ratio>=1.48,ratio<28,box.width>=12 else {return []}
         let n=max(2,Int(ratio.rounded()))
         var samples=[(Int,Gray)]()
-        for count in [n,n-1,n+1] where count>=2 && count<=24 {
+        var counts=[n,n-1,n+1]
+        if let measuredCount,!counts.contains(measuredCount) {counts.append(measuredCount)}
+        for count in counts where count>=2 && count<=24 {
             let shape=ratio/Double(count)
-            guard shape>0.66,shape<1.48 else {continue}
+            guard shape>0.66,shape<1.48 || count==measuredCount else {continue}
             let tiles=cells(g,box,count:count,vertical:true)
             if tiles.count != count {continue}
+            // A measured Latin column may include a narrow I, i or l.
+            let minWidth = count==measuredCount ? max(2,box.width/13):max(3,Int(Double(box.width)*0.22))
             var strip=Gray(count*54+6,60),valid=true
             for (k,tile) in tiles.enumerated() {
                 guard let ink=g.inkBox(tile,below:185),ink.height>=max(3,Int(Double(tile.height)*0.22)),
-                    ink.width>=max(3,Int(Double(tile.width)*0.22)) else {valid=false;break}
+                    ink.width>=minWidth else {valid=false;break}
                 let f=48.0/Double(max(ink.width,ink.height))
                 let w=max(1,Int(Double(ink.width)*f)),h=max(1,Int(Double(ink.height)*f))
                 let crop=try g.crop(ink).resized(w,h)
@@ -70,6 +74,20 @@ enum CharacterLayout {
             if valid {samples.append((count,strip))}
         }
         return samples
+    }
+    /// Fixed-width Han tiles leave large gaps around I, i and l. Repack
+    /// the same ink for a Latin-only second read, keeping the vertical
+    /// positions of the dot and stem inside each tile.
+    static func compactColumn(_ strip:Gray,count:Int)->Gray? {
+        guard (2...24).contains(count),strip.width==count*54+6,strip.height==60 else {return nil}
+        var packed=Gray(strip.width,strip.height),left=4
+        for i in 0..<count {
+            let band=Box(3+i*54,0,3+(i+1)*54,60)
+            guard let mark=strip.inkBox(band,below:220),mark.width<=48 else {return nil}
+            packed.replace(Box(left,0,left+mark.width,60),from:strip,x:mark.l,y:0)
+            left+=mark.width+4
+        }
+        return packed.crop(Box(0,0,left,60))
     }
     static func glyphs(_ f:Fragment,on page:Gray)->[Fragment] {
         let vertical=f.vertical==true
