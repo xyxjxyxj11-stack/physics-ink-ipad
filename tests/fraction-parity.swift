@@ -5,14 +5,16 @@ import PencilKit
 // ink. Compare the actual rule and ink extent against the shipped vector
 // inserts, including the superscript and subscript, at the same grid pitch.
 @MainActor enum FractionParity {
-    static func prove(_ result:RenderResult,ink:PKDrawing,in folder:URL)throws {
+    static func prove(_ result:RenderResult,ink:PKDrawing,in folder:URL,whole:Bool=false)throws {
         guard let source=CGDataProvider(data:result.pdf as CFData),let doc=CGPDFDocument(source),
               let page=doc.page(at:1) else {throw InkError.problem("Missing handwritten fraction PDF")}
         let size=FractionPencil.size,step=FractionPencil.step
-        let sheet=CGRect(x:0,y:0,width:704,height:526)
-        let areas=FractionPencil.bands.map{band in
-            CGRect(x:CGFloat(band.start.col)*step,y:CGFloat(band.start.row)*step,
-                   width:CGFloat(band.count)*step,height:CGFloat(band.rows)*step)
+        let sheet=CGRect(x:0,y:0,width:whole ? 804:704,height:526)
+        let raw:CGFloat=whole ? 223:211,printed:CGFloat=whole ? 456:384,insert:CGFloat=whole ? 684:589
+        let extra=whole ? 2:0
+        let areas=(whole ? FractionPencil.equations:FractionPencil.bands).map{band in
+            CGRect(x:CGFloat(band.start.col-extra)*step,y:CGFloat(band.start.row)*step,
+                   width:CGFloat(band.count+extra)*step,height:CGFloat(band.rows)*step)
         }
         let keys=["NOTE-01","NOTE-04","U4-05"]
         let labels=["杨氏模量","向心力","向心加速度"]
@@ -36,18 +38,18 @@ import PencilKit
                 }
                 g.setFillColor(UIColor.white.cgColor);g.fill(sheet)
                 g.setFillColor(pale.cgColor);g.fill(CGRect(x:0,y:0,width:sheet.width,height:46))
-                for (name,x) in [("物理板书",66),("原笔迹",211),("手写排版",384),("插入公式",589)] {
+                for (name,x) in [("物理板书",66),("原笔迹",raw),("手写排版",printed),("插入公式",insert)] {
                     label(name,CGFloat(x),23,.semibold,teal)
                 }
                 for y in [270,396] {
-                    g.setFillColor(pale.cgColor);g.fill(CGRect(x:18,y:CGFloat(y),width:668,height:1))
+                    g.setFillColor(pale.cgColor);g.fill(CGRect(x:18,y:CGFloat(y),width:sheet.width-36,height:1))
                 }
                 for i in keys.indices {
                     let area=areas[i], y=mid[i]
                     label(labels[i],66,y,.medium,dark)
                     let original=ink.image(from:area,scale:4)
-                    original.draw(in:area.offsetBy(dx:211-area.midX,dy:y-area.midY))
-                    let target=area.offsetBy(dx:384-area.midX,dy:y-area.midY)
+                    original.draw(in:area.offsetBy(dx:raw-area.midX,dy:y-area.midY))
+                    let target=area.offsetBy(dx:printed-area.midX,dy:y-area.midY)
                     g.saveGState()
                     g.clip(to:target)
                     g.translateBy(x:target.minX-area.minX,y:target.minY-area.minY+size.height)
@@ -55,7 +57,7 @@ import PencilKit
                     g.drawPDFPage(page)
                     g.restoreGState()
                     let mark=inserts[i]
-                    let frame=mark.centered(at:CGPoint(x:589,y:positions[i]),in:sheet.size)
+                    let frame=mark.centered(at:CGPoint(x:insert,y:positions[i]),in:sheet.size)
                     if FormulaArt.draw(mark.key,tone:mark.tone,in:frame,on:g) {drawn+=1}
                 }
             }
@@ -93,21 +95,42 @@ import PencilKit
                 let ink=gray.pixels[a..<(a+longest*3/5)].filter{$0<155}.count
                 return total+(ink>longest/2 ? 1:0)
             }
-            return ([longest,axis-bounds.t,bounds.b-axis,thickness],axis)
+            var extent=[longest,axis-bounds.t,bounds.b-axis,thickness]
+            if whole {
+                // Read the variable, both strokes of =, and the main bar
+                // from PDF pixels. Compare optical gaps independently of
+                // the renderer and its reported tap rectangles.
+                let first=x.lowerBound*5,top=(y-21)*5,bottom=(y+21)*5
+                guard let lhs=gray.inkBox(Box(first,top,start-4,bottom),below:155),
+                      let eq=gray.inkBox(Box(lhs.r-138,top,lhs.r,bottom),below:155),
+                      let name=gray.inkBox(Box(first,top,eq.l-2,bottom),below:155),
+                      eq.width>100,eq.width<137,eq.height<80 else {throw InkError.problem("No separate variable and equals sign")}
+                let offset=(eq.b+eq.t)-(axis*2+thickness)
+                extent+=[eq.l-name.r,start-eq.r,offset,name.width,eq.width,start+longest-name.l]
+            }
+            return (extent,axis)
         }
         // Match the insertion point to the math axis for the comparison.
         // Only translation is permitted. Plate sizes and crops stay untouched.
         let (_,preview)=try draw(mid)
+        let right=whole ? 580..<793:582..<690
+        let middle=whole ? 350..<563:308..<463
         let positions=try mid.map{ y -> CGFloat in
-            let axis=try measure(preview,582..<690,Int(y),y==mid[0] ? 101:52).axis
+            let axis=try measure(preview,right,Int(y),y==mid[0] ? 101:52).axis
             return y+(y-CGFloat(axis+4)/5)
         }
         let (pdf,gray)=try draw(positions)
-        try pdf.write(to:folder.appendingPathComponent("fraction-parity.pdf"))
+        try pdf.write(to:folder.appendingPathComponent(whole ? "equation-parity.pdf":"fraction-parity.pdf"))
         for i in mid.indices {
             let y=Int(mid[i]),h=i==0 ? 101:52
-            let a=try measure(gray,308..<463,y,h).extent,b=try measure(gray,582..<690,y,h).extent
-            print("PARITY",keys[i],"5 px per point, width/top/bottom/thickness",a,b)
+            let a=try measure(gray,middle,y,h).extent,b=try measure(gray,right,y,h).extent
+            print(whole ? "EQUATION":"PARITY",keys[i],"5 px per point, width/top/bottom/thickness",a,b)
+            if whole {
+                guard abs(a[6])<=10,abs(b[6])<=10,
+                      [4,5,7,8,9].allSatisfy({abs(a[$0]-b[$0])<=5}) else {
+                    throw InkError.problem("Variable / relation spacing or math axis differs "+keys[i])
+                }
+            }
             guard abs(a[0]-b[0])<=5,abs(a[1]-b[1])<=8,abs(a[2]-b[2])<=8,abs(a[3]-b[3])<=2 else {
                 throw InkError.problem("Fraction appearance differs from the shipped insert "+keys[i])
             }

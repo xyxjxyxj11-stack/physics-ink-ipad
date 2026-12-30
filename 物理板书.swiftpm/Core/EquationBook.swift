@@ -83,6 +83,7 @@ struct EquationIndex:Sendable {
         let id:String, title:String, tex:String, key:String
     }
     let all:[Candidate]
+    let hanTitles:Set<String>
     let byCase:[String:[Candidate]]
     let volumes:[String:[Candidate]]
     init(_ book:EquationBook) {
@@ -95,6 +96,9 @@ struct EquationIndex:Sendable {
             }
         }
         all=candidates
+        hanTitles=Set(book.entries.compactMap { e in
+            e.unit != "DATA" && e.zh.count>=4 && e.zh.hasHan ? e.zh:nil
+        })
         byCase=Dictionary(grouping:candidates,by:{$0.key.lowercased()})
         volumes=Dictionary(grouping:candidates,by:{Self.shape($0.key)})
     }

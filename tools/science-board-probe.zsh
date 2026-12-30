@@ -78,7 +78,9 @@ with tempfile.TemporaryDirectory(prefix='ScienceBoard-probe-') as folder:
             elif run.returncode==0:raise RuntimeError('Missing font sheet')
     elif not scan and '--proof' in sys.argv:
         prefix = 'local-' if '--local' in sys.argv else 'science-lasso-' if '--lasso' in sys.argv else 'science-'
-        if '--fractions' in sys.argv:
+        if '--equations' in sys.argv:
+            prefix = 'equation-pdf-' if '--pdf' in sys.argv else 'equation-'
+        elif '--fractions' in sys.argv:
             prefix = 'fraction-pdf-' if '--pdf' in sys.argv else 'fraction-'
         paired = [tmp/(prefix+state+'.pdf') for state in ('raw','clean')]
         if all(p.is_file() and not p.is_symlink() and p.read_bytes().startswith(b'%PDF-') for p in paired):

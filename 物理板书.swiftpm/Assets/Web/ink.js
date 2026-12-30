@@ -55,21 +55,23 @@ function buildColumn(el, value) {
 function fractionInput(v) {
   if (![2,4].includes(v.lanes) || !Number.isFinite(v.em) || v.em<=0 ||
       !Array.isArray(v.parts) || !v.parts.length) throw Error('Invalid fraction');
-  const rows=Array(v.lanes).fill(''), indices=new Map(), test=document.createElement('span');
+  const rows=Array(v.lanes+1).fill(''), indices=new Map(), test=document.createElement('span');
   for (const [i,p] of v.parts.entries()) {
-    if (!Number.isInteger(p.row) || p.row<0 || p.row>=rows.length || !p.value ||
+    if (!Number.isInteger(p.row) || p.row< -1 || p.row>=v.lanes || !p.value ||
         !['base','lower','upper'].includes(p.slot)) throw Error('Invalid lane');
     const key='#'+(0x780000+i).toString(16);
     test.style.color=key;
     indices.set(test.style.color,i);
     const token='\\textcolor{'+key+'}{'+p.value+'}';
-    if (p.slot==='base') rows[p.row]+=token;
-    else rows[p.row]+=(p.slot==='upper'?'^':'_')+'{'+token+'}';
+    if (p.slot==='base') rows[p.row+1]+=token;
+    else rows[p.row+1]+=(p.slot==='upper'?'^':'_')+'{'+token+'}';
   }
+  const lead=rows.shift();
+  if (lead && !(v.axis>0 && v.axis<1)) throw Error('Invalid equation axis');
   if (rows.some(v=>!v)) throw Error('Incomplete fraction');
   const frac=(a,b)=>'\\dfrac{'+a+'}{'+b+'}';
   const top=frac(rows[0],rows[1]);
-  return {tex:rows.length===2 ? top:frac(top,frac(rows[2],rows[3])),indices};
+  return {tex:lead+(rows.length===2 ? top:frac(top,frac(rows[2],rows[3]))),indices};
 }
 
 // Match the plate generator's 48 px design size. CSS snaps rule borders
@@ -93,11 +95,11 @@ function fractionNodes(el,v,trace) {
   const bars=Array.from(el.querySelectorAll('.frac-line'));
   const axis=bars.find(line=>!line.closest('.mfrac')?.parentElement?.closest('.mfrac'));
   if (!axis || parts.some(p=>!p.length)) throw Error('Unmapped operand');
-  return {parts,bars,axis,em:v.em};
+  return {parts,bars,axis,em:v.em,anchor:v.axis};
 }
 
 function fractionFit(run,w,h) {
-  const {parts,bars,axis,em}=run.fraction;
+  const {parts,bars,axis,em,anchor}=run.fraction;
   const base=run.el.getBoundingClientRect();
   function rect(node) {
     const b=node.getBoundingClientRect();
@@ -121,16 +123,28 @@ function fractionFit(run,w,h) {
     }
     return box;
   })));
+  const line=rect(axis);
+  const cx=(line.left+line.right)*.5, cy=(line.top+line.bottom)*.5;
+  // WebKit may clamp the negative descent of an equals sign to zero.
+  // Use the actual outer rule to centre its correction target too.
+  for (const [i,marks] of parts.entries()) {
+    if (marks.length===1 && marks[0].node.textContent==='=' && marks[0].node.closest('.mfrac')==null) {
+      const half=Math.max(plateEm*.06,cy-hits[i].top);
+      hits[i].top=cy-half; hits[i].bottom=cy+half;
+    }
+  }
   const rules=bars.map(rect).sort((a,b)=>a.top-b.top);
   const boxes=hits.concat(rules);
   if (boxes.some(r=>!(r.right>r.left && r.bottom>r.top))) return null;
-  const b=union(boxes), line=rect(axis);
-  const cx=(line.left+line.right)*.5, cy=(line.top+line.bottom)*.5;
+  const b=union(boxes);
   const pad=Math.min(2,w*.047,h*.047);
-  const k=Math.min(em/plateEm,(w*.5-pad)/Math.max(cx-b.left,b.right-cx),
-                           (h*.5-pad)/Math.max(cy-b.top,b.bottom-cy));
+  // Preserve the right-hand guide's centre when there is space. Move
+  // the complete run only enough to keep the original TeX spacing intact.
+  const widthFit=anchor ? (w-2*pad)/(b.right-b.left) : (w*.5-pad)/Math.max(cx-b.left,b.right-cx);
+  const k=Math.min(em/plateEm,widthFit,(h*.5-pad)/Math.max(cy-b.top,b.bottom-cy));
   if (!(k>0 && Number.isFinite(k))) return null;
-  const dx=w*.5-cx*k,dy=h*.5-cy*k;
+  const dx=anchor ? Math.max(pad-b.left*k,Math.min(w-pad-b.right*k,w*anchor-cx*k)) : w*.5-cx*k;
+  const dy=h*.5-cy*k;
   const geometry=[b,...boxes].flatMap(a=>[dx+a.left*k,dy+a.top*k,(a.right-a.left)*k,(a.bottom-a.top)*k]);
   return {run,b,k,dx,dy,geometry,score:k,tight:false};
 }
@@ -413,7 +427,7 @@ async function layoutInk(items,W,H,face='A',hanChoice='Z',personal=false,project
     if (v.project) locations.set(v.id,{x,y});
     const previous=v.slot && previousCells.get(v.id);
     const key=v.slot && JSON.stringify([v.value,v.math,v.vertical,v.slot,v.role,!!v.project,v.color,w,h,
-      v.math?'':family,v.math?'':chinese,!!personal,v.parts?.map(p=>[p.row,p.slot,p.value,p.color]),v.lanes,v.em]);
+      v.math?'':family,v.math?'':chinese,!!personal,v.parts?.map(p=>[p.row,p.slot,p.value,p.color]),v.lanes,v.em,v.axis]);
     if (previous && previous.key===key && Number.isFinite(x) && Number.isFinite(y)) {
       if (previous.box.style.left!==x+'px') previous.box.style.left=x+'px';
       if (previous.box.style.top!==y+'px') previous.box.style.top=y+'px';

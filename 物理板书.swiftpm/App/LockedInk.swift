@@ -210,23 +210,34 @@ struct LockedInk {
         current.removeAll()
         collect(old)
     }
-    /// Move a locked glyph only if all of its source strokes went with it.
-    /// A partly selected letter keeps its surviving ink in the old cell.
-    mutating func move(_ strokes:[PKStroke],by delta:CGPoint,grid:CellGrid) {
-        let paths=Set(strokes.map(InkBinding.Source.init))
-        guard !paths.isEmpty else {return}
+    /// Every *surviving* stroke must go with the lasso. A deleted stroke
+    /// stays in the binding for undo, but cannot pin a partly erased glyph.
+    /// Count fragments too, as an eraser can split one path into two pieces.
+    mutating func move(_ strokes:[PKStroke],by delta:CGPoint,grid:CellGrid,drawing:PKDrawing) {
+        var counts=[InkBinding.Source:Int]()
+        for stroke in strokes {counts[InkBinding.Source(stroke),default:0]+=1}
+        guard !counts.isEmpty else {return}
+        let paths=Set(counts.keys)
+        for stroke in drawing.strokes {counts[InkBinding.Source(stroke),default:0]-=1}
+        func moves(_ binding:InkBinding)->Bool {
+            !binding.paths.isDisjoint(with:paths) &&
+            binding.paths.allSatisfy{ counts[$0,default:0]==0 }
+        }
         let dx=delta.x/grid.size.width,dy=delta.y/grid.size.height
-        let stationary=current.filter{!$0.paths.isSubset(of:paths)}
+        let stationary=current.filter{!moves($0)}
         var reunited=Set<UUID>()
-        for i in current.indices where current[i].paths.isSubset(of:paths) {
+        for i in current.indices where moves(current[i]) {
             var v=current[i].fragment
             let ink=v.originalFrame.offsetBy(dx:dx,dy:dy)
             if let cell=v.cell {
                 let dest=CellAddress(row:cell.at.row+Int((delta.y/grid.step).rounded()),
                                      col:cell.at.col+Int((delta.x/grid.step).rounded()))
                 guard (0..<grid.cols).contains(dest.col),(0..<grid.rows).contains(dest.row) else {continue}
+                let oldCenter=(CGFloat(cell.at.row)+1)*grid.step/grid.size.height
+                let centered=v.role==nil && cell.slot == .base && abs(v.frame.midY-oldCenter)<0.00001
                 v.cell=CellMark(at:dest,slot:cell.slot)
                 v.frame=grid.frame(dest,slot:cell.slot)
+                if centered {v.frame.origin.y+=grid.step*0.5/grid.size.height}
             } else {v.frame=v.frame.offsetBy(dx:dx,dy:dy)}
             v.inkFrame=ink
             // Undoing a move that split a multi-stroke character can return

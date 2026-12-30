@@ -67,7 +67,12 @@ struct Report:Codable {
         try await Task.sleep(nanoseconds:5_000_000_000)
         guard !paper.hasInk,paper.usesGrid,paper.gridStep==52 else {throw InkError.problem("Expected an isolated blank grid")}
         #if FRACTION_RESPONSE
-        let grid=CellGrid(size:paper.size,step:paper.gridStep,bands:FractionPencil.bands)
+        #if EQUATION_RESPONSE
+        let benchBands=FractionPencil.equations,emptyCount=18,offset:Int? = -26
+        #else
+        let benchBands=FractionPencil.bands,emptyCount=12,offset:Int? = nil
+        #endif
+        let grid=CellGrid(size:paper.size,step:paper.gridStep,bands:benchBands)
         #else
         let grid=CellGrid(size:paper.size,step:paper.gridStep)
         #endif
@@ -209,21 +214,21 @@ struct Report:Codable {
             // Feed each version exactly the same strokes, including the final
             // subscript. Keep ink coordinates and identities as invariants,
             // while deliberately allowing the printed appearance to change.
-            for band in FractionPencil.bands {
+            for band in benchBands {
                 try paper.insertBand(band)
                 if board.pending {await board.benchWait()}
             }
-            let ink=FractionPencil.sample(scriptWidth:round%2==0 ? 1.95:2.5)
+            let ink=FractionPencil.sample(scriptWidth:round%2==0 ? 1.95:2.5,leadOffset:offset)
             let strokes=ink.strokes.enumerated().compactMap{$0.offset==8 ? nil:$0.element}
             let before=PKDrawing(strokes:strokes)
-            let old=try await changed(before,"fractions.three",expect:12)
+            let old=try await changed(before,"fractions.three",expect:emptyCount)
             let indexed=PKDrawing(strokes:strokes+[ink.strokes[8]])
-            let all=try await changed(indexed,"fractions.addZero",expect:13,keeping:old)
+            let all=try await changed(indexed,"fractions.addZero",expect:emptyCount+1,keeping:old)
             guard FractionStack.groups(board.page,bands:paper.bands).map(\.latex)==FractionPencil.latex
             else {throw InkError.problem("Changed nested or scripted ratio")}
-            _=try await changed(indexed,"fractions.unchanged",expect:13,keeping:all)
+            _=try await changed(indexed,"fractions.unchanged",expect:emptyCount+1,keeping:all)
             board.select(.eraser)
-            _=try await changed(before,"fractions.eraseZero",expect:12,keeping:old)
+            _=try await changed(before,"fractions.eraseZero",expect:emptyCount,keeping:old)
             board.select(.writing)
             guard canvas.layer.mask != nil && !board.showingOriginal else {throw InkError.problem("Lost overlay after editing")}
             #else

@@ -22,8 +22,8 @@ struct Preferences:View {
                             Text("\(model.delay,specifier:"%.2f") 秒").monospacedDigit()
                         }
                     }
-                    Toggle("爱德思公式辅助校正",isOn:$model.assist)
-                } footer:{Text("随笔迹比对 IAL 公式与常用写法，帮助区分速度 v、电压 V 和下标。可能影响含义的改动会标记供核对。")}
+                    Toggle("爱德思公式与术语辅助校正",isOn:$model.assist)
+                } footer:{Text("比对 IAL 公式与术语，帮助区分速度 v、电压 V 和下标。一次在相邻格写下四到十二个汉字时，会参考字形候选判断物理术语。改动的字会标记供核对。")}
                 Section {
                     NavigationLink {
                         ChineseChoices(model:model)

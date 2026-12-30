@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory(prefix="Physics-Notation-") as folder:
         "-I",lib/"usr/include","-F",lib/"System/Library/Frameworks","-L",lib/"usr/lib","-o",exe,
         *files,src/"App/PenFixture.swift","tests/greek-fixture.swift","tests/formula-pencil.swift","tests/fraction-parity.swift","tests/structured-notation.swift"],check=True)
     env=dict(os.environ,TMPDIR=folder+"/",HOME=folder,CFFIXED_USER_HOME=folder,NOTATION_HOME=folder)
+    shutil.copyfile(Path("tests/fixtures/03-bilingual.png"),tmp/"line.png")
     subprocess.run([exe],env=env,timeout=90,check=True)
     if "--proof" in sys.argv:
         out=Path("tmp/notation-proof")
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="Physics-Notation-") as folder:
         out.mkdir(exist_ok=True,parents=True)
         shutil.copyfile(tmp/"notation.pdf",pdf)
         print("PDF",pdf)
-        for name in ("fractions.pdf","handwritten-fractions.pdf","fraction-parity.pdf"):
+        for name in ("fractions.pdf","handwritten-fractions.pdf","fraction-parity.pdf","handwritten-equations.pdf","equation-parity.pdf","mixed-default.pdf","mixed-english.pdf","mixed-both.pdf","bilingual-parity.pdf"):
             tall=out/name
             if tall.is_symlink():raise RuntimeError("Unexpected symlink")
             shutil.copyfile(tmp/name,tall)

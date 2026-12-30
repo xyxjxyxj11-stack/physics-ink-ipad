@@ -312,19 +312,26 @@ struct GridReader {
         return ((.formula,answer.value,"核对浅色上标"),wider)
     }
     func parse(_ page:Gray,grid:CellGrid,mode:CellMode,locked:Set<CellMark>,assist:Bool) throws -> InkPage {
-        let scan=grid.scan(page,fixed:locked)
-        let grid=grid.resolving(scan.tiles,on:page,mathOnly:mode.math)
-        let ordinary=scan.tiles.filter{grid.role($0.at)==nil}
-        let hints=try GridWords.hints(page,tiles:scan.tiles.prefix(180).filter{grid.role($0.at)==nil},reader:words,mode:mode)
+        let fields=grid.equationFields(page,fixed:locked)
+        let labels=Set(fields.map(\.at))
+        let scan=grid.scan(page,fixed:locked,fields:fields)
+        let regular=labels.isEmpty ? scan.tiles:scan.tiles.filter{!labels.contains($0.at)}
+        let grid=grid.resolving(regular,on:page,mathOnly:mode.math)
+        let ordinary=regular.filter{grid.role($0.at)==nil}
         let relations=Set(ordinary.filter { Self.operatorSign(page,$0.ink)=="=" }.map{$0.at.row})
+        let (hints,han)=try GridWords.bilingual(page,grid:grid,tiles:regular.prefix(180).filter{grid.role($0.at)==nil},
+                                               reader:words,mode:mode,relations:relations)
         var list=[Fragment](),skipped=scan.skipped
+        var alternateHan=[CellAddress:String](),possibleLatinA=Set<CellAddress>()
         for tile in scan.tiles.prefix(180) {
             try Task.checkCancellation()
             let out:[Fragment]=try autoreleasepool {
                 let role=grid.role(tile.at)
                 let contextual:CellMode
-                if let role {contextual = role == .math && mode == .greek ? .greek:.physics}
-                else {contextual = mode == .auto && relations.contains(tile.at.row) ? .physics:mode}
+                let label=fields.first{$0.at==tile.at}
+                if label != nil {contextual = .physics}
+                else if let role {contextual = role == .math && mode == .greek ? .greek:.physics}
+                else {contextual = mode == .auto && relations.contains(tile.at.row) && !han.contains(tile.at) ? .physics:mode}
                 var samples=grid.samples(tile,on:page,mode:contextual)
                 let hint=hints[tile.at]
                 if hint != nil {samples=[CellGrid.Sample(slot:.whole,box:tile.ink)]}
@@ -352,7 +359,21 @@ struct GridReader {
                     let tall=b.height*100>=tile.box.height*(role?.splitHalves == true ? 32:58)
                     if let role {answer=try scientific(crop,role:role,slot:sample.slot,mode:type,tall:tall)}
                     else if let hint {answer=(.text,hint,"")}
-                    else {answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)}
+                    else {
+                        if assist,type == .chinese,sample.slot == .whole {initial=try words.read(crop)}
+                        answer=try read(crop,mode:type,script:script,tall:tall,prior:initial)
+                        if assist,type == .physics,mode != .greek,role==nil,label==nil,tile.fixed.isEmpty,
+                           sample.slot == .whole,answer?.value == #"\alpha"#,answer?.note.isEmpty==false,
+                           relations.contains(tile.at.row) {
+                            // Reuse the two cached predictions for this same crop.
+                            let text=try words.read(crop),symbol=try math.read(crop)
+                            if text.value=="a",text.score>=0.95,symbol.score<0.70 {
+                                possibleLatinA.insert(tile.at)
+                            }
+                        }
+                        if assist,tile.fixed.isEmpty,sample.slot == .whole,answer?.kind == .text,
+                           let next=initial?.secondHan,initial?.value==answer?.value {alternateHan[tile.at]=next}
+                    }
                     if script && assist && (role==nil || role == .math) && (contextual == .physics || contextual == .auto) {
                         let velocity:Bool,length:Bool
                         if tile.fixed.contains(.base) {
@@ -374,7 +395,8 @@ struct GridReader {
                     let kind=answer?.kind ?? .ink
                     let value=answer?.value ?? ""
                     let slot:CellSlot = sample.slot == .whole && kind == .formula ? .base:sample.slot
-                    let frame=grid.frame(tile.at,slot:slot)
+                    var frame=grid.frame(tile.at,slot:slot)
+                    if label?.centered==true {frame.origin.y+=grid.step*0.5/grid.size.height}
                     let box=b.rect.applying(.init(scaleX:1/CGFloat(page.width),y:1/CGFloat(page.height)))
                     let mark=CellMark(at:tile.at,slot:slot)
                     parts.append(Fragment(kind:kind,text:kind == .text ? value:"",latex:kind == .formula ? value:"",
@@ -409,6 +431,9 @@ struct GridReader {
             if out.isEmpty {skipped+=1}
             list+=out
         }
+        if !alternateHan.isEmpty,list.count>=4,(mode == .auto || mode == .chinese),scan.tiles.count<=180 {
+            GridWords.resolveHan(&list,alternates:alternateHan,titles:library.hanTitles)
+        }
         var result=InkPage.gridded(list,skipped:skipped,truncated:scan.tiles.count>180)
         if assist && mode != .english && mode != .chinese && mode != .greek {
             for i in result.rows.indices {
@@ -417,10 +442,11 @@ struct GridReader {
                 let row=result.rows[i]
                 var start=0
                 for j in 0...row.count {
-                    if j<row.count,let mark=row[j].cell,grid.role(mark.at)==nil {continue}
+                    if j<row.count,let mark=row[j].cell,grid.role(mark.at)==nil,
+                       !(row[j].kind == .text && row[j].text.hasHan) {continue}
                     if j-start>=4 {
                         var region=Array(row[start..<j])
-                        improve(&region,grid:grid)
+                        improve(&region,grid:grid,possibleLatinA:possibleLatinA)
                         result.rows[i].replaceSubrange(start..<j,with:region)
                     }
                     start=j+1
@@ -431,11 +457,29 @@ struct GridReader {
     }
     /// A matching relation may resolve case when all its variables are new.
     /// Never allow the catalogue to add, delete or reorder a cell or its scripts.
-    private func improve(_ row:inout [Fragment],grid:CellGrid) {
+    private func improve(_ row:inout [Fragment],grid:CellGrid,possibleLatinA:Set<CellAddress>) {
         guard row.count>=4,row.count<=32,row.allSatisfy({$0.kind == .formula}),
               row.contains(where:{$0.latex=="="}),let start=row.first?.cell?.at.col,
               let end=row.last?.cell?.at.col,end-start+1==Set(row.map{$0.cell?.at.col}).count else {return}
         var candidate=row
+        // A weak alpha and a strong Latin reading can only break a tie in
+        // a complete, exact, unambiguous catalogue match. Do not touch an
+        // isolated symbol, another sign, a different index or Greek mode.
+        if !possibleLatinA.isEmpty {
+            let positions=row.indices.filter { j in
+                guard let mark=row[j].cell,mark.slot == .base else {return false}
+                return possibleLatinA.contains(mark.at) && row[j].latex == #"\alpha"#
+            }
+            if positions.count==1,let j=positions.first {
+                var latin=row
+                latin[j].latex="a"
+                let key=EquationSpelling.key(String(InkPage.transcription(latin).dropFirst().dropLast()))
+                if let entries=library.byCase[key.lowercased()],entries.count==1,entries[0].key==key {
+                    row[j].latex="a";row[j].note="核对字母 a 和希腊字母 α"
+                    return
+                }
+            }
+        }
         // Some italic v shapes are also Greek nu/upsilon. Reconsider one
         // ambiguous base only on a complete, unique catalogue match. Operators,
         // indices, and the user's own variable choices remain untouched.

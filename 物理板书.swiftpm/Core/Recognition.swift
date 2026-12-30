@@ -6,6 +6,7 @@ struct Reading: Sendable {
     var value: String
     var score: Float
     var lowest: Float
+    var secondHan:String? = nil
     static var empty: Self { Reading(value:"",score:0,lowest:0) }
 }
 
@@ -194,16 +195,38 @@ final class LineReader {
         }
         defer { withExtendedLifetime(prob) {} }
         let buf=prob.dataPointer.assumingMemoryBound(to:Float.self)
-        var prior = -1, out="", score=[Float]()
+        var prior = -1, out="", score=[Float](),firstStep=0,firstID=0
         for i in 0..<dim[1] {
             var best:Float=0, idx:vDSP_Length=0
             vDSP_maxvi(buf.advanced(by:s[1]*i),s[2],&best,&idx,vDSP_Length(dim[2]))
             guard best.isFinite,best > 0.005 else {return .empty}
             let id=Int(idx)
-            if id != prior && id>0 && id<alphabet.count { out+=alphabet[id]; score.append(best) }
+            if id != prior && id>0 && id<alphabet.count {
+                if score.isEmpty {firstStep=i;firstID=id}
+                out+=alphabet[id];score.append(best)
+            }
             prior=id
         }
-        return Reading(value:out.trimmingCharacters(in:.whitespacesAndNewlines),
-                       score:score.reduce(0,+)/Float(max(1,score.count)),lowest:score.min() ?? 0)
+        var reading=Reading(value:out.trimmingCharacters(in:.whitespacesAndNewlines),
+                            score:score.reduce(0,+)/Float(max(1,score.count)),lowest:score.min() ?? 0)
+        // Keep just one alternate from the original prediction for an
+        // uncertain, isolated Chinese character. No additional model pass.
+        func singleHan(_ value:String)->Bool {
+            guard value.unicodeScalars.count==1,let c=value.unicodeScalars.first else {return false}
+            return (0x3400...0x9FFF).contains(c.value) || (0xF900...0xFAFF).contains(c.value)
+        }
+        if score.count==1,reading.score>=0.70,reading.score<=0.97,
+           singleHan(out),ink.width<=ink.height*2 {
+            var second:Float=0,other=0
+            for range in [1..<firstID,(firstID+1)..<dim[2]] where !range.isEmpty {
+                var value:Float=0,idx:vDSP_Length=0
+                vDSP_maxvi(buf.advanced(by:s[1]*firstStep+s[2]*range.lowerBound),s[2],&value,&idx,vDSP_Length(range.count))
+                if value>second {second=value;other=range.lowerBound+Int(idx)}
+            }
+            if second>=0.03,other>0,other<alphabet.count,singleHan(alphabet[other]) {
+                reading.secondHan=alphabet[other]
+            }
+        }
+        return reading
     }
 }

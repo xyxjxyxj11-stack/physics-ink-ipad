@@ -55,6 +55,14 @@ async function run(){
                     x:.32,y:.48,w:cols*step/1280,h:lines.length*step/820,
                     parts,lanes:lines.length,em:Math.min(57.6,Math.max(23.4,step*.72))});
             }
+            function labelled(item,step,name,subscript=false) {
+                const extra=2*step/1280;
+                const left=[{row:-1,slot:'base',value:name,color:'#1954be'}];
+                if (subscript) left.push({row:-1,slot:'lower',value:'0',color:'#14202b'});
+                left.push({row:-1,slot:'base',value:'=',color:'#c32e3d'});
+                return {...item,x:item.x-extra,w:item.w+extra,axis:(extra+item.w*.5)/(extra+item.w),
+                    value:name+'='+item.value,parts:item.parts.concat(left)};
+            }
             const force=ratio([['m','v','^2'],['r']]);
             const young=ratio([['F'],['A'],['\\Delta','L'],['L','_0']]);
             const red={...young,parts:young.parts.map((v,i)=>i===5?{...v,color:'#c32e3d'}:v)};
@@ -82,7 +90,7 @@ async function run(){
             }
             // Exercise the complete supported pitch range, including slim
             // italic descenders, Greek operands and both scripts on one base.
-            let stress=0;
+            let stress=0,joined=0;
             for (const step of [32,40,52,64,80,96]) {
                 for(const lines of [
                     [['m','v','^2'],['r']], [['v','_0','^2'],['r']],
@@ -119,6 +127,25 @@ async function run(){
                             fail('Rule is not actually at the projected position '+label);
                     }
                     ++stress;
+                    for (const [name,sub] of [['E',false],['\\sigma',true]]) {
+                        const eq=labelled(item,step,name,sub);
+                        const res=await layout({items:[eq]}), data=res.projections.ratio;
+                        const expected=4*(1+eq.parts.length+rules);
+                        if (res.failed.length || !data || data.length!==expected) fail('Missing joined expression '+label);
+                        const rel=4*eq.parts.length, rule=rel+4*(1+Math.floor(rules/2));
+                        const mid=i=>data[i+1]+data[i+3]*.5;
+                        if (Math.abs(mid(rel)-mid(rule))>1e-6 || data[rel]+data[rel+2]>=data[rule])
+                            fail('Equals not on main rule or overlapping it '+label);
+                        if (!main.querySelector('.mrel') ||
+                            !Array.from(main.querySelectorAll('.mrel')).some(e=>getComputedStyle(e).color==='rgb(195, 46, 61)'))
+                            fail('Lost original equals sign ink '+label);
+                        for (let j=0;j<data.length;j+=4) {
+                            if (data[j]<eq.x-1e-6 || data[j]+data[j+2]>eq.x+eq.w+1e-6 ||
+                                data[j+1]<eq.y-1e-6 || data[j+1]+data[j+3]>eq.y+eq.h+1e-6)
+                                fail('Clipped label or operand '+label);
+                        }
+                        ++joined;
+                    }
                 }
             }
             // A single, ungridded recognition result can contain an entire
@@ -164,6 +191,10 @@ async function run(){
                 {items:[ratio([['v','_0','^2'],['r']])]},
                 {items:list},{items:[{...zh,slot:null,vertical:true},...list.slice(10)]},
                 {items:[{...word,slot:null},mark('sum','\\sum_{m=1}^{n}',25,{role:'summation'})]},
+                {items:[labelled(young,52,'E'),word,zh]},
+                {items:[{...labelled(young,52,'E'),axis:.63},word,zh]},
+                {items:[labelled(force,52,'F',true),word,zh]},
+                {items:[{...labelled(young,52,'E'),axis:1.1},word,zh]},
                 {items:[]},{items:list}
             ];
             const warm=[];
@@ -182,10 +213,11 @@ async function run(){
             const racing=[layout(cases[4]),layout(cases[2]),layout(cases[3])];
             const last=capture((await Promise.all(racing))[2]);
             if (JSON.stringify(last)!==JSON.stringify(warm[3])) fail('Stale result after rapid changes');
-            return {reuse:cases.length,stress};
+            return {reuse:cases.length,stress,joined};
         });
         assert.deepEqual(errors,[]);
         console.log('PASS',count.stress,'fraction geometry checks over pitches 32 to 96 and four whole expressions');
+        console.log('PASS',count.joined,'joined equation layouts with ink colours, subscripts and measured equals signs');
         console.log('PASS',count.reuse,'incremental layouts match fresh layouts, DOM reuse, tap geometry, scripts, reorder, invalid input, rapid re-entry');
     } finally {await browser.close()}
 }

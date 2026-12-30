@@ -50,6 +50,12 @@ struct CellGrid:Sendable {
     var lengthLoops:Set<CellAddress>?
     var hasStack:Bool {!fractionBands.isEmpty}
     private let fractionBands:[FormulaBand]
+    private let equationBands:[FormulaBand]
+    // Stored ink is masked out before each OCR pass. Preserve only geometry
+    // for an actual sign or an already locked free-paper variable nearby.
+    var lockedSigns=[CellAddress:CGFloat]()
+    var freeLetters=[CGPoint]()
+    var hasQuotient:Bool {!equationBands.isEmpty}
     func inStack(_ at:CellAddress)->Bool {
         role(at) == .math && fractionBands.contains{$0.contains(at)}
     }
@@ -59,6 +65,7 @@ struct CellGrid:Sendable {
         self.size=size
         self.step=max(10,step)
         fractionBands=bands.filter{$0.rows>1}
+        equationBands=bands.filter{$0.rows>1 || $0.kind == .fraction}
         placement=FormulaBand.mapping(bands,cols:Int(size.width/self.step),rows:Int(size.height/self.step)) ?? [:]
     }
     func role(_ at:CellAddress)->FormulaRole? {placement[at]}
@@ -154,16 +161,104 @@ struct CellGrid:Sendable {
         }
         return false
     }
-    func scan(_ g:Gray,fixed:Set<CellMark>)->(tiles:[Tile],skipped:Int) {
+    // Handwritten labels can straddle the horizontal grid edge that is
+    // the main rule of a stacked quotient. Read that narrow strip as one
+    // row only when real ink supports an equals sign immediately to its
+    // left. The same windows split fresh ink on free paper and PDFs.
+    struct EquationField {
+        let at:CellAddress,box:Box
+        let centered:Bool
+        var pending=false
+    }
+    func equationFields(_ g:Gray,fixed:Set<CellMark>)->[EquationField] {
+        guard !equationBands.isEmpty,!placement.isEmpty else {return []}
+        let locked=Set(fixed.map(\.at))
+        var result=[EquationField]()
+        for band in equationBands where band.start.col>=2 {
+            let row=band.start.row+(band.rows-1)/2,col=band.start.col-1
+            let stacked=band.rows>1
+            let upper=CellAddress(row:row,col:col)
+            guard row>=0,col<cols,row+(stacked ? 1:0)<rows,role(upper)==nil else {continue}
+            let q=box(upper,in:g)
+            guard q.height>8,q.width>8 else {continue}
+            let axis=stacked ? q.b:q.cy
+            let center=Box(q.l,axis-q.height/2,q.r,axis+(q.height+1)/2)
+            var slots=[(upper,q,false)]
+            if stacked {
+                let lower=CellAddress(row:row+1,col:col)
+                if role(lower)==nil {
+                    slots.append((lower,box(lower,in:g),false))
+                    slots.append((upper,center,true))
+                }
+            }
+            var matches=[EquationField]()
+            for (at,window,centered) in slots {
+                if let y=lockedSigns[at],abs(Int((y*CGFloat(g.height)).rounded())-window.cy)*4<window.height {
+                    matches.append(EquationField(at:at,box:window,centered:centered))
+                    continue
+                }
+                guard !locked.contains(at),let ink=g.inkBox(window,below:185),
+                      ink.width*4>=window.width,!touchesEdge(g,window),
+                      abs(ink.cy-window.cy)*4<window.height,
+                      let op=GridReader.operatorSign(g,ink),
+                      op=="=" || (op=="-" && abs(ink.cy-window.cy)*24>window.height) else {continue}
+                matches.append(EquationField(at:at,box:window,centered:centered,pending:op=="-"))
+            }
+            let first=CellAddress(row:row,col:col-1)
+            let prior=box(first,in:g)
+            let mid=Box(prior.l,center.t,prior.r,center.b)
+            let complete=matches.filter{!$0.pending}
+            if !complete.isEmpty {matches=complete}
+            guard matches.count==1,let sign=matches.first else {continue}
+            let at=CellAddress(row:sign.at.row,col:col-1)
+            let variable=sign.centered ? mid:box(at,in:g)
+            guard role(at)==nil || role(at) == .math else {continue}
+            let ink=g.inkBox(variable,below:185)
+            let priorFree=freeLetters.contains{variable.rect.contains(CGPoint(x:$0.x*CGFloat(g.width),y:$0.y*CGFloat(g.height)))}
+            guard locked.contains(at) || ink != nil || priorFree || (sign.centered && !sign.pending) else {continue}
+            if sign.centered {
+                // Don't hide an unrelated symbol in the other half of
+                // either physical square or reinterpret a crossing stroke.
+                let bottom=CellAddress(row:row+1,col:col-1)
+                guard role(bottom)==nil,role(at)==nil,!locked.contains(bottom),
+                      !locked.contains(.init(row:row+1,col:col)),
+                      [mid,center].allSatisfy({ region in
+                          g.inkBox(Box(region.l,q.t,region.r,region.t),below:185)==nil &&
+                          g.inkBox(Box(region.l,region.b,region.r,min(g.height,axis+q.height)),below:185)==nil
+                      }) else {continue}
+            }
+            // A pause between bars must not lock the first as a minus.
+            // Never send an existing sign back to the recognizer.
+            if !locked.contains(sign.at) {result.append(sign)}
+            let previous=CellAddress(row:at.row,col:at.col-1)
+            let besideText = !sign.centered && previous.col>=0 && role(previous)==nil &&
+                (locked.contains(previous) || g.inkBox(box(previous,in:g),below:185) != nil)
+            if !besideText,role(at)==nil,!locked.contains(at),let ink,
+               !touchesEdge(g,variable),abs(ink.cy-variable.cy)*3<variable.height {
+                result.append(EquationField(at:at,box:variable,centered:sign.centered,pending:sign.pending))
+            }
+        }
+        return result
+    }
+    func scan(_ g:Gray,fixed:Set<CellMark>,fields:[EquationField]=[])->(tiles:[Tile],skipped:Int) {
         guard cols>0,rows>0 else {return ([],1)}
         var occupied=Set(fixed.map(\.at).filter{role($0)==nil}), found=[Tile](), rejected=0
         let prior=Dictionary(grouping:fixed,by:{$0.at})
+        var reserved=Set<CellAddress>()
+        for field in fields {
+            reserved.insert(field.at)
+            if field.centered {reserved.insert(CellAddress(row:field.at.row+1,col:field.at.col))}
+            if !field.pending,let ink=g.inkBox(field.box,below:185) {
+                found.append(Tile(at:field.at,box:field.box,ink:ink,fixed:[]))
+            }
+        }
         let extent=box(CellAddress(row:rows-1,col:cols-1),in:g)
         if g.inkBox(Box(extent.r,0,g.width,g.height),below:185) != nil ||
            g.inkBox(Box(0,extent.b,extent.r,g.height),below:185) != nil {rejected+=1}
         for row in 0..<rows {
             for col in 0..<cols {
                 let at=CellAddress(row:row,col:col)
+                if reserved.contains(at) {continue}
                 let region=box(at,in:g)
                 guard let ink=g.inkBox(region,below:role(at) == .numbers ? 235:185) else {continue}
                 let locked=Set((prior[at] ?? []).map(\.slot))
@@ -174,7 +269,7 @@ struct CellGrid:Sendable {
             }
         }
         // An edit in a partially occupied cell belongs to that existing cell.
-        let legal=found.filter{role($0.at) != nil || !$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
+        let legal=found.filter{reserved.contains($0.at) || role($0.at) != nil || !$0.fixed.isEmpty || !Self.diagonal($0.at,in:occupied)}
         return (legal,rejected+found.count-legal.count)
     }
     /// The user selected a layout for this cell. Split by that layout even

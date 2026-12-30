@@ -111,7 +111,8 @@ private extension Gray {
               else {throw InkError.problem("Bad PDF export")}
         if save && flags.contains("--proof") {
             var prefix=flags.contains("--local") ? "local-" : flags.contains("--lasso") ? "science-lasso-" : "science-"
-            if flags.contains("--fractions") {prefix=flags.contains("--pdf") ? "fraction-pdf-":"fraction-"}
+            if flags.contains("--equations") {prefix=flags.contains("--pdf") ? "equation-pdf-":"equation-"}
+            else if flags.contains("--fractions") {prefix=flags.contains("--pdf") ? "fraction-pdf-":"fraction-"}
             try data.write(to:root.appendingPathComponent(prefix+(raw ? "raw.pdf":"clean.pdf")),options:.atomic)
         }
         return try proofRaster(page,size:paper.size)
@@ -502,6 +503,98 @@ private extension Gray {
         try await splitChineseCharacter()
         print("Lasso checks",checks,"failures",failures.count)
         if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
+    }
+
+    func fullEquations() async throws {
+        let pdf=flags.contains("--pdf")
+        if pdf {
+            let url=root.appendingPathComponent("test-labels.pdf")
+            let file=UIGraphicsPDFRenderer(bounds:CGRect(origin:.zero,size:ink.size)).pdfData{output in
+                for title in ["Young modulus and circular motion","Second page"] {
+                    output.beginPage()
+                    (title as NSString).draw(at:CGPoint(x:52,y:15),withAttributes:[.font:UIFont.systemFont(ofSize:16)])
+                }
+            }
+            try file.write(to:url)
+            try paper.importPDF(url)
+            try await settled()
+        }
+        session.cellMode = .auto
+        let stack=FractionPencil.equations
+        for b in stack {try paper.insertBand(b);try await settled()}
+        let drawing=FractionPencil.sample(scriptWidth:2.5,leadOffset:0)
+        let start=FractionPencil.sample().strokes.count
+        let strokes=Array(drawing.strokes.dropFirst(start))
+        func groups()->[PrintSpan] {session.probeSpans.filter(\.fraction)}
+        func values()->[String] {groups().map(\.value)}
+        try await write(PKDrawing(strokes:Array(strokes.prefix(4))))
+        report("variable alone")
+        let earlier=session.page.parts.filter{$0.value=="E"}
+        try await write(PKDrawing(strokes:Array(strokes.prefix(5))))
+        report("pause after first dash")
+        expect(!session.page.parts.contains{$0.value=="=" || $0.value=="-"},"first horizontal stroke not frozen as a minus")
+        try await write(PKDrawing(strokes:Array(strokes.prefix(6))))
+        report("before the fraction")
+        let lhs=session.page.parts
+        expect(unchanged(earlier) && lhs.count==2 && Set(lhs.map(\.value))==Set(["E","="]) && groups().isEmpty,"only inked label before the ratio is filled")
+        let ordered=PKDrawing(strokes:strokes+Array(drawing.strokes.prefix(start)))
+        try await write(ordered)
+        report("all equations")
+        let all=session.page.parts
+        expect(unchanged(lhs) && all.count==19 && values()==FractionPencil.whole,"three complete handwritten equations retain their leading locks")
+        let raw=try proof(raw:true,save:true),clean=try proof(save:true)
+        let leaked=paper.probeUnmaskedFractionInk(raw,right:475)
+        print("Uncovered equation pixels",leaked)
+        expect(leaked==0,"no second copy of the input through the mask")
+        expect(paper.probeFractionEdit(at:CGPoint(x:80,y:156),neighbour:CGPoint(x:399,y:84)),
+               "editing a variable reveals its own template only")
+        var hits=0
+        for v in all {
+            let box=session.visualFrame(v)
+            if clean.ink(in:box)>1 {
+                session.quickEdit=nil
+                paper.onFingerTap?(CGPoint(x:box.midX,y:box.midY))
+                if session.quickEdit?.id==v.id {hits+=1}
+            }
+        }
+        session.quickEdit=nil
+        expect(hits==19,"all nineteen printed original targets including equals signs are editable")
+        expect(groups().count==3 && groups().allSatisfy { g in
+            guard let sign=g.leftItems.last,!g.rules.isEmpty else {return false}
+            return abs(session.visualFrame(sign).midY-g.rules[g.rules.count/2].midY)*paper.size.height<0.1
+        },"equality hit targets share the main axis")
+        paper.configureGrid(visible:false)
+        expect(try proof().pixels==clean.pixels && unchanged(all),"guide visibility preserves positions and exports")
+        session.select(.eraser)
+        var partial=ordered.strokes
+        partial.remove(at:5)
+        try await write(PKDrawing(strokes:partial))
+        expect(unchanged(all) && values()==FractionPencil.whole,"a single surviving stroke keeps the confirmed equals sign locked")
+        partial.remove(at:4)
+        try await write(PKDrawing(strokes:partial))
+        let remaining=all.filter{$0.cell?.at != .init(row:2,col:2)}
+        expect(unchanged(remaining) && values().first==FractionPencil.latex[0],"fully erasing equals detaches only this left side")
+        paper.undo();try await settled()
+        session.select(.writing)
+        expect(unchanged(all) && values()==FractionPencil.whole,"undo restores the original equality and its layout")
+        let before=paper.canvas.drawing
+        let selection=Set(before.strokes.filter{$0.renderBounds.maxX<260}.map(Origin.init))
+        try await simulate([shifted(before,selection,dx:0,dy:52)])
+        report("whole move")
+        print("MOVE VALUES",paper.bands.map{$0.start},values(),selection.count)
+        expect(paper.bands.first?.start == .init(row:2,col:3) && Set(values())==Set(FractionPencil.whole),
+               "lasso moves the complete equation including both handwritten leading symbols")
+        paper.undo();try await settled()
+        expect(paper.bands==stack && values()==FractionPencil.whole,"lasso undo restores the same guide and expression")
+        paper.save()
+        let kept=session.page.parts
+        let reopened=BoardSession()
+        reopened.connect();try await settled(reopened)
+        let copy=reopened.page.plain(bands:reopened.paper.bands)
+        expect(unchanged(kept,in:reopened.page.parts) && reopened.paper.bands==stack &&
+               FractionPencil.whole.allSatisfy{copy.components(separatedBy:"$"+$0+"$").count==2},
+               "reopen keeps all lock identities and copies each equation once")
+        reopened.interrupt()
     }
 
     func handwrittenFractions() async throws {
@@ -1196,8 +1289,8 @@ private extension Gray {
             try await PracticeSheet.test(in:root,session:session)
             return
         }
-        if flags.contains("--fractions") {
-            try await handwrittenFractions()
+        if flags.contains("--fractions") || flags.contains("--equations") {
+            if flags.contains("--equations") {try await fullEquations()} else {try await handwrittenFractions()}
             print("Fraction board checks",checks,"failures",failures.count)
             if !failures.isEmpty {throw InkError.problem(failures.joined(separator:" | "))}
             return

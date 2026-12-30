@@ -13,7 +13,9 @@ enum FractionPencil {
         FormulaBand(start:CellAddress(row:3,col:5),kind:.stackedFraction,count:1)
     ]
     static let latex=[#"\frac{\frac{F}{A}}{\frac{\Delta L}{L_{0}}}"#,#"\frac{mv^{2}}{r}"#,#"\frac{v^{2}}{r}"#]
-    @MainActor static func sample(scriptWidth:CGFloat=1.95)->PKDrawing {
+    static let equations=bands.map{$0.at(CellAddress(row:$0.start.row,col:$0.start.col+2))}
+    static let whole=zip(["E=","F=","a="],latex).map{$0+$1}
+    @MainActor static func sample(scriptWidth:CGFloat=1.95,leadOffset:Int?=nil)->PKDrawing {
         var strokes=[PKStroke]()
         func pen(_ row:Int,_ col:Int,_ path:[(Int,Int)],_ thickness:CGFloat=2.5) {
             var points=[PKStrokePoint]()
@@ -54,6 +56,27 @@ enum FractionPencil {
         r(2)
         r(4)
         v2(3,5)
+        if let y=leadOffset {
+            for i in strokes.indices {strokes[i].transform=CGAffineTransform(translationX:2*step,y:0)}
+            func label(_ row:Int,_ col:Int,_ line:[(Int,Int)]) {
+                pen(row,col,line.map{($0.0,$0.1+y-26)})
+            }
+            func sign(_ row:Int,_ col:Int) {
+                label(row,col,[(9,21),(21,21),(36,20)])
+                label(row,col,[(9,31),(21,31),(36,30)])
+            }
+            label(3,1,[(9,10),(8,24),(7,41)])
+            label(3,1,[(7,11),(31,10)])
+            label(3,1,[(8,25),(25,24)])
+            label(3,1,[(7,40),(29,39)])
+            sign(3,2)
+            label(2,5,[(9,10),(8,24),(7,41)])
+            label(2,5,[(7,11),(31,10)])
+            label(2,5,[(8,25),(25,24)])
+            sign(2,6)
+            label(4,5,[(26,22),(22,17),(16,16),(11,19),(7,26),(7,32),(10,36),(15,36),(21,32),(25,25),(27,16),(25,30),(26,35),(31,36)])
+            sign(4,6)
+        }
         return PKDrawing(strokes:strokes)
     }
 }

@@ -14,6 +14,13 @@ struct PrintSpan:Sendable {
     var fractionRows=0
     var fraction:Bool {fractionRows>0}
     var rules=[CGRect]()
+    var leftCount=0
+    var bodyFrame:CGRect?
+    var bodyItems:ArraySlice<Fragment> {items.dropLast(leftCount)}
+    var leftItems:ArraySlice<Fragment> {items.suffix(leftCount)}
+    // If a joined equation fails, detach the label first so that a
+    // separately printable fraction is not downgraded to individual cells.
+    var retryItems:ArraySlice<Fragment> {leftCount>0 ? leftItems:items[...]}
     var id:String {leader.id.uuidString}
 
     init(single:Fragment) {
@@ -37,11 +44,16 @@ struct PrintSpan:Sendable {
             data["em"]=FormulaSizing.plateEm*FormulaSizing.scale(for:step)
             data["role"]="fraction"
             data["lanes"]=fractionRows==1 ? 2:fractionRows
-            data["parts"]=items.compactMap { item -> [String:Any]? in
+            if let bodyFrame {data["axis"]=(bodyFrame.midX-frame.minX)/frame.width}
+            data["parts"]=bodyItems.compactMap { item -> [String:Any]? in
                 guard let mark=item.cell else {return nil}
                 let row=fractionRows==1 ? (mark.slot == .upper ? 0:1):mark.at.row-first.at.row
                 return ["row":row,"value":item.latex,
                         "slot":fractionRows==1 ? "base":mark.slot.rawValue,"color":item.inkColor ?? ""]
+            } + leftItems.map { item -> [String:Any] in
+                let slot=item.cell?.slot ?? .base
+                return ["row":-1,"value":item.value.tight,
+                        "slot":slot.isScript ? slot.rawValue:"base","color":item.inkColor ?? ""]
             }
         }
         return data
@@ -115,15 +127,16 @@ struct PrintLayout {
             taken.formUnion(items.map(\.id));groups.append(group)
         }
         if !individual {
-            for stack in FractionStack.groups(page,bands:bands) {
-                guard stack.items.allSatisfy({!taken.contains($0.id) && !separate.contains($0.id)}) else {continue}
+            for stack in FractionExpression.groups(page,bands:bands,excluding:separate) {
                 var group=PrintSpan(stack.items,value:stack.latex,rect:stack.frame)
-                group.fractionRows=stack.rowCount
+                group.fractionRows=stack.body.rowCount
+                group.leftCount=stack.left.count
+                if !stack.left.isEmpty {group.bodyFrame=stack.body.frame}
                 taken.formUnion(stack.items.map(\.id));groups.append(group)
             }
             for row in page.rows {
                 // Dedicated templates have priority over SI formatting.
-                for group in StructuredNotation.groups(row) {
+                for group in StructuredNotation.groups(row) where group.items.first?.role != .fraction {
                     collect(group.items,group.latex,group.frame)
                 }
                 for group in ScienceStyle.groups(row) {

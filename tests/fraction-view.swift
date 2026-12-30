@@ -17,12 +17,12 @@ extension Paper {
     }
     // The page contains only recognized test operands below the PDF title.
     // A low-opacity remnant can escape an OCR crop even if all dark pixels fit.
-    func probeUnmaskedFractionInk(_ source:Gray)->Int {
+    func probeUnmaskedFractionInk(_ source:Gray,right:CGFloat=366)->Int {
         guard let penPath else {return -1}
         let scale=CGFloat(source.width)/size.width
         var bits=0
         for y in Int(50*scale)..<Int(263*scale) {
-            for x in Int(50*scale)..<Int(366*scale) where source.pixels[y*source.width+x]<250 {
+            for x in Int(50*scale)..<Int(right*scale) where source.pixels[y*source.width+x]<250 {
                 let p=CGPoint(x:(CGFloat(x)+0.5)/scale,y:(CGFloat(y)+0.5)/scale)
                 if penPath.contains(p) {bits+=1}
             }

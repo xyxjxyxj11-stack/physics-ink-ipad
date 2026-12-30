@@ -18,6 +18,7 @@ extension PageEngine {
             }
         }
         guard !guides.isEmpty else {return try parse(fresh,assist:assist)}
+        for field in grid.equationFields(fresh,fixed:fixed) {guides.append(field.box)}
         let masks=try MixedMasks(fresh,guides)
         let free=try readBesideGuides(masks.free,guides,assist:assist)
         try Task.checkCancellation()

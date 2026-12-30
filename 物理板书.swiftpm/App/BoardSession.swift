@@ -331,7 +331,7 @@ enum DocumentTab: String, CaseIterable, Identifiable {
         }
         paper.onMove={ [weak self] strokes,delta in
             guard let self, self.pageID==self.paper.pageID else {return}
-            self.fixed.move(strokes,by:delta,grid:self.paper.recognitionGrid)
+            self.fixed.move(strokes,by:delta,grid:self.paper.recognitionGrid,drawing:self.paper.handwriting)
             self.justMoved=true
             self.lastWriting=nil
             self.printed=nil;self.priorPrint=nil
@@ -457,6 +457,17 @@ enum DocumentTab: String, CaseIterable, Identifiable {
                     var grid=paper.recognitionGrid
                     grid.mixedScripts=scriptsAtPenLift
                     let occupied=Set(fixed.current.compactMap{$0.fragment.cell})
+                    if grid.hasQuotient {
+                        for binding in fixed.current {
+                            let f=binding.fragment
+                            guard f.kind != .ink,f.vertical != true else {continue}
+                            if let m=f.cell,!m.slot.isScript,f.value=="=" {
+                                grid.lockedSigns[m.at]=f.originalFrame.midY
+                            } else if f.cell==nil,FractionExpression.variable(f.value) {
+                                grid.freeLetters.append(CGPoint(x:f.originalFrame.midX,y:f.originalFrame.midY))
+                            }
+                        }
+                    }
                     if assist && (formulaEnabled || !paper.bands.isEmpty) {
                         if grid.hasStack {grid.checkFractionPaths(paper.handwriting)}
                         for binding in fixed.current {

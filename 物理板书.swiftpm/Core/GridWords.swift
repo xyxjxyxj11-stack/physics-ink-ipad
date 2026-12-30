@@ -61,6 +61,81 @@ enum GridWords {
         return result
     }
 
+    /// When a complete run isn't a Latin word, a confidently read Han cell
+    /// can end one word and start another. These crops are identical to the
+    /// single-cell reads below and share the reader's in-memory cache.
+    static func bilingual(_ page:Gray,grid:CellGrid,tiles:[CellGrid.Tile],reader:LineReader,mode:CellMode,
+                          relations:Set<Int>) throws -> (words:[CellAddress:String],han:Set<CellAddress>) {
+        let direct=try hints(page,tiles:tiles,reader:reader,mode:mode)
+        guard mode == .auto,tiles.count>=4,tiles.count>4 || !relations.isEmpty,
+              direct.count<tiles.count else {return (direct,[])}
+        var strong=Set<CellAddress>()
+        for tile in tiles where tile.fixed.isEmpty && direct[tile.at]==nil {
+            try Task.checkCancellation()
+            let b=tile.ink
+            guard b.height*3>=tile.box.height,b.width*3>=tile.box.width,
+                  GridReader.operatorSign(page,b)==nil else {continue}
+            let hit=try reader.read(page.crop(b,margin:max(3,b.height/9)))
+            guard hit.score>0.70,hit.value.count==1,hit.value.hasHan,
+                  !"一二十口工人入大于了米又丁八日中".contains(hit.value),
+                  grid.samples(tile,on:page,mode:.auto).map(\.slot)==[.whole] else {continue}
+            strong.insert(tile.at)
+        }
+        guard !strong.isEmpty else {return (direct,[])}
+        // A lone variable that resembles a character must never escape an
+        // equation. Only protect adjacent, independently recognized Han cells.
+        let confirmed=strong.filter { a in
+            !relations.contains(a.row) ||
+                strong.contains(.init(row:a.row,col:a.col-1)) ||
+                strong.contains(.init(row:a.row,col:a.col+1))
+        }
+        guard !confirmed.isEmpty,tiles.count-confirmed.count>=4 else {return (direct,confirmed)}
+        let words=try hints(page,tiles:tiles.filter{!confirmed.contains($0.at)},reader:reader,mode:mode)
+        return (words,confirmed)
+    }
+
+    // Compare a complete, straight run of newly read Han cells against
+    // names in the local physics book. Every character must have direct
+    // OCR support. No insertion, deletion, conversion of an entire script,
+    // filling across missing cells or changes to previously locked notes.
+    static func resolveHan(_ items:inout [Fragment],alternates:[CellAddress:String],titles:Set<String>) {
+        guard !alternates.isEmpty,items.count>=4,!titles.isEmpty else {return}
+        var map=[CellAddress:Int]()
+        for (i,f) in items.enumerated() {
+            guard f.kind == .text,f.role==nil,f.text.count==1,f.text.hasHan,
+                  let m=f.cell,m.slot == .whole else {continue}
+            guard map.updateValue(i,forKey:m.at)==nil else {return}
+        }
+        guard map.count>=4 else {return}
+        for (dr,dc) in [(0,1),(1,0)] {
+            func shift(_ a:CellAddress,_ dy:Int,_ dx:Int)->CellAddress {.init(row:a.row+dy,col:a.col+dx)}
+            for first in map.keys where map[shift(first,-dr,-dc)]==nil {
+                var at=first,run=[CellAddress]()
+                while map[at] != nil {run.append(at);at=shift(at,dr,dc)}
+                guard (4...12).contains(run.count),run.contains(where:{alternates[$0] != nil}),
+                      !run.contains(where:{map[shift($0,dc,dr)] != nil || map[shift($0,-dc,-dr)] != nil})
+                else {continue}
+                let ids=run.compactMap{map[$0]},original=ids.map{items[$0].text}
+                let originalText=original.joined()
+                var options=Set<String>()
+                for title in titles where (run.count...run.count+3).contains(title.count) {
+                    let term=String(title.suffix(run.count))
+                    if term==originalText {options.removeAll();break}
+                    let chars=term.map(String.init)
+                    let differences=run.indices.filter{original[$0] != chars[$0]}
+                    if differences.count<=2 && differences.allSatisfy({alternates[run[$0]]==chars[$0]}) {
+                        options.insert(term)
+                    }
+                }
+                guard options.count==1,let term=options.first else {continue}
+                for (i,ch) in zip(ids,term) where items[i].text != String(ch) {
+                    items[i].note="物理术语，核对 \(ch) 或 \(items[i].text)"
+                    items[i].text=String(ch)
+                }
+            }
+        }
+    }
+
     private static func word(_ page:Gray,_ run:[Tile],_ reader:LineReader,
                              _ mode:CellMode,afterSpace:Bool)throws->[String]? {
         let height=run.map{$0.ink.height}.max()!

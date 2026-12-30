@@ -710,8 +710,12 @@ struct ExamSection: Identifiable, Sendable, Equatable {
     private var regions: [CGRect] = []
     // A completed fraction has two coordinate systems. Keep its original input
     // area for new pen strokes and its measured glyph positions for taps.
-    private var fractionAreas:[CGRect]=[]
-    private var writingFraction:CGRect?
+    private struct FractionArea:Equatable {
+        let rects:[CGRect]
+        func contains(_ point:CGPoint)->Bool {rects.contains{$0.contains(point)}}
+    }
+    private var fractionAreas:[FractionArea]=[]
+    private var writingFraction:FractionArea?
     // Free writing can be typeset wider than the original stroke. Reserve
     // both areas when placing a local template or translating a selection.
     private var printedAreas:[(ink:CGRect,output:CGRect)]=[]
@@ -1645,18 +1649,28 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             }
             return (value,bands,move)
         }
-        guard initial.allSatisfy({old in picked.contains{zones[$0].contains(old)}}) else {
+        // The left side is outside the physical template. Only permit
+        // it alongside its own complete fraction, never arbitrary notes.
+        let labels=fractionAreas.compactMap { group -> CGRect? in
+            guard group.rects.count==2,picked.contains(where:{zones[$0].contains(group.rects[0])})
+            else {return nil}
+            return group.rects[1]
+        }
+        guard initial.allSatisfy({old in picked.contains{zones[$0].contains(old)} ||
+                  labels.contains{ $0.insetBy(dx:-2,dy:-2).contains(old) }}) else {
             lassoNotice="请分开套选公式格和自由笔迹"
             return nil
         }
-        guard !picked.contains(where:{i in fixed.contains{zones[i].intersects($0)}}) else {
+        guard !picked.contains(where:{i in fixed.contains{zones[i].intersects($0)}}),
+              !labels.contains(where:{area in fixed.contains{area.intersects($0)}}) else {
             lassoNotice="请套住整段公式格内的笔迹"
             return nil
         }
         guard let result=snap(value,move:move) else {return nil}
         // Reserve the whole destination, including as-yet empty cells and
         // glyphs whose corrected or typeset frame exceeds their ink bounds.
-        guard !picked.contains(where:{blocked(bandRect(result.bands[$0]))}) else {
+        guard !picked.contains(where:{blocked(bandRect(result.bands[$0]))}),
+              !labels.contains(where:{blocked($0.offsetBy(dx:result.move.offset.x,dy:result.move.offset.y))}) else {
             lassoNotice="目标已有笔迹，已留在原位"
             return nil
         }
@@ -1852,7 +1866,10 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         var grouped=[CellAddress:[Fragment]]()
         let cols=Int(size.width/gridStep),rows=Int(size.height/gridStep)
         let zoom=CGAffineTransform(scaleX:size.width,y:size.height)
-        for item in items {
+        let labels=Set(groups.flatMap{$0.leftItems.map(\.id)})
+        // Centred handwritten labels cross a cell boundary. Their complete
+        // print footprint is included by the group below, even in a gap.
+        for item in items where !labels.contains(item.id) {
             guard let at=item.cell?.at,(0..<cols).contains(at.col),(0..<rows).contains(at.row),
                   cellRect(at).contains(item.frame.applying(zoom)) else {return false}
             grouped[at,default:[]].append(item)
@@ -1873,6 +1890,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             key.latex=group.math ? group.value:""
             key.text=group.math ? "":group.value
             key.frame=group.frame
+            key.inkFrame=group.bodyFrame
             // After centering, a coloured letter can extend into a different
             // tile. An edit must invalidate every part of its fraction.
             key.source=group.fraction ? Data(group.items.map{$0.inkColor ?? ""}.joined(separator:"|").utf8):Data()
@@ -1964,7 +1982,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
             var fractionIDs=Set<UUID>()
             for group in result.composites where group.fraction {
                 fractionIDs.formUnion(group.items.map(\.id))
-                let occupied=group.items.compactMap(\.cell).reduce(CGRect.null){$0.union(cellRect($1.at))}
+                let occupied=group.bodyItems.compactMap(\.cell).reduce(CGRect.null){$0.union(cellRect($1.at))}
                 guard !occupied.isNull else {continue}
                 // Include unused columns of this fraction, but never another
                 // row pair or an independently written, unrecognized term.
@@ -1981,7 +1999,20 @@ struct ExamSection: Identifiable, Sendable, Equatable {
                         }) {area=strip}
                     }
                 }
-                fractionAreas.append(area)
+                var parts=[area]
+                if group.leftCount>0 {
+                    // Open the label and quotient together. The corners
+                    // above and below the label may contain other notes.
+                    let box=group.frame.applying(transform)
+                    var lead=CGRect(x:box.minX,y:box.midY-gridStep*0.5,
+                                    width:max(0,area.minX-box.minX),height:gridStep)
+                    for f in group.leftItems {
+                        lead=lead.union(f.originalFrame.applying(transform)).union(f.frame.applying(transform))
+                        if let print=result.projected[f.id] {lead=lead.union(print.applying(transform))}
+                    }
+                    parts.append(lead.insetBy(dx:-1,dy:-1).intersection(rect))
+                }
+                fractionAreas.append(FractionArea(rects:parts))
             }
             if !usesGrid {
                 printedAreas=result.items.map { item in
@@ -2027,7 +2058,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         if visible,!fractionAreas.isEmpty {
             let holes=CGMutablePath()
             for area in fractionAreas where area != writingFraction {
-                holes.addRect(area.insetBy(dx:-0.56,dy:-0.56))
+                for piece in area.rects {holes.addRect(piece.insetBy(dx:-0.56,dy:-0.56))}
             }
             scroll.guides.layer.mask=holes.isEmpty ? nil:layerMask(CGPath(rect:rect,transform:nil).subtracting(holes))
         } else {scroll.guides.layer.mask=nil}
@@ -2035,7 +2066,7 @@ struct ExamSection: Identifiable, Sendable, Equatable {
         if visible {
             let all = CGPath(rect: rect, transform: nil)
             let hidden = CGMutablePath(), removed = CGMutablePath()
-            if let writingFraction {removed.addRect(writingFraction)}
+            if let writingFraction {for piece in writingFraction.rects {removed.addRect(piece)}}
             for i in regions.indices {
                 if let writingFraction,writingFraction.contains(CGPoint(x:regions[i].midX,y:regions[i].midY)) {continue}
                 if revealed.contains(i) { removed.addRect(regions[i].insetBy(dx: -1.3, dy: -1.3)) }

@@ -247,6 +247,169 @@ private struct NotationFixture {
         let rendered=try await renderer.render(actual,size:grid.size,bands:bands)
         try check(rendered.failed.isEmpty && rendered.items.count==fixture.expected.count,"recognized stacked formulas retain every symbol")
     }
+    @MainActor static func equations(_ engine:PageEngine,_ renderer:InkRenderer,root:String) async throws {
+        let bands=FractionPencil.equations,size=FractionPencil.size
+        let grid=CellGrid(size:size,step:52,bands:bands)
+        let expected=FractionPencil.whole
+        for (offset,pdf) in [(0,false),(-26,false),(26,false),(0,true)] {
+            let ink=FractionPencil.sample(scriptWidth:2.5,leadOffset:offset)
+            let image=ink.image(from:CGRect(origin:.zero,size:size),scale:2)
+            let gray=try Gray(blackInk:image.cgImage!)
+            let actual:InkPage
+            if pdf {actual=try await engine.parseMixed(gray,grid:grid,mode:.auto,fixed:[],assist:true)}
+            else {actual=try await engine.parseCells(gray,grid:grid,mode:.auto)}
+            let groups=FractionExpression.groups(actual,bands:bands)
+            print("FULL",offset,pdf,actual.plain(bands:bands),groups.map(\.latex))
+            for f in actual.rows.joined() where f.role != .math {
+                print("LABEL",f.cell?.at as Any,f.value,f.note)
+            }
+            let result=try await renderer.render(actual,size:size,bands:bands)
+            for g in result.composites where g.fraction {
+                let eq=g.leftItems.last.flatMap{result.projected[$0.id]?.midY}
+                print("WHOLE",g.value,g.rules.count,eq.map{($0-g.frame.midY)*size.height} as Any)
+            }
+            try check(groups.map(\.latex)==expected && expected.allSatisfy{actual.plain(bands:bands).contains("$"+$0+"$")},
+                      "handwritten label and quotient copied once on the same axis")
+            try check(result.failed.isEmpty && result.composites.map(\.value)==expected &&
+                      result.composites.flatMap(\.rules).count==5 && result.projected.count==19,
+                      "nineteen original operands in three complete equations, all individually mapped")
+            if offset==0 && !pdf {
+                try result.pdf.write(to:URL(fileURLWithPath:root).appendingPathComponent("handwritten-equations.pdf"))
+                try FractionParity.prove(result,ink:ink,in:URL(fileURLWithPath:root),whole:true)
+            }
+        }
+    }
+    @MainActor static func neighbours(_ renderer:InkRenderer) async throws {
+        let band=FormulaBand(start:.init(row:1,col:6),kind:.fraction)
+        let grid=CellGrid(size:FractionPencil.size,step:52,bands:[band])
+        func field(_ col:Int,_ value:String,_ slot:CellSlot = .base,_ row:Int=1)->Fragment {
+            let m=CellMark(at:.init(row:row,col:col),slot:slot)
+            return Fragment(kind:slot == .whole ? .text:.formula,text:slot == .whole ? value:"",latex:slot == .whole ? "":value,
+                note:"",source:Data(),frame:grid.frame(m.at,slot:m.slot),cell:m,role:grid.role(m.at))
+        }
+        let terms=[field(6,"F",.upper),field(6,"A",.lower)]
+        let name=field(4,"E",.whole),equals=field(5,"=")
+        func page(_ extra:[Fragment])->InkPage {InkPage.gridded(terms+extra,skipped:0)}
+        func separate(_ extra:[Fragment])->Bool {
+            let g=FractionExpression.groups(page(extra),bands:[band])
+            return g.count==1 && g[0].left.isEmpty && g[0].latex == #"\frac{F}{A}"#
+        }
+        try check(separate([]) && separate([equals]) && separate([name]) && separate([name,field(5,"-")]) &&
+                  separate([field(3,"E"),equals]) && separate([name,field(5,"=",.base,2)]),
+                  "no insertion of missing variable or sign, no inference across gaps or rows")
+        var vertical=name;vertical.vertical=true
+        var unknown=name;unknown.kind = .ink
+        let word=[field(1,"N",.whole),field(2,"O",.whole),field(3,"T",.whole),name]
+        try check(separate([vertical,equals]) && separate([unknown,equals]) && separate(word+[equals]) &&
+                  PrintLayout(page(word+[equals]),natural:true,bands:[band]).composites.contains{$0.word && $0.value=="NOTE"},
+                  "vertical writing, unreadable ink and an adjacent English word remain independent")
+        let clean=page([field(1,"压",.whole),field(2,"强",.whole),name,equals])
+        let formatted=try await renderer.render(clean,size:grid.size,bands:[band])
+        try check(formatted.failed.isEmpty && formatted.composites.first?.value == #"E=\frac{F}{A}"# &&
+                  formatted.projected.count==4 && clean.plain(bands:[band]).contains(#"$E=\frac{F}{A}$"#),
+                  "compact ratio binds adjacent single letter without modifying Chinese text")
+        let detached=try await renderer.render(clean,size:grid.size,bands:[band],separate:[name.id])
+        try check(detached.composites.first?.value == #"\frac{F}{A}"# && detached.projected.count==2,
+                  "a rejected left side falls back to the intact fraction")
+        let annotated=page([field(4,#"\sigma"#),field(4,"1",.lower),equals])
+        let scripted=try await renderer.render(annotated,size:grid.size,bands:[band])
+        try check(scripted.composites.first?.value == #"\sigma_{1}=\frac{F}{A}"# &&
+                  scripted.projected.count==5 && scripted.failed.isEmpty,"Greek variable with its own subscript")
+        let stored=field(4,"P=")
+        var joined=stored;joined.cell=nil
+        joined.frame=grid.rect(stored.cell!.at).union(grid.rect(equals.cell!.at)).insetBy(dx:0.02,dy:0.04)
+        let free=InkPage(rows:[[joined],terms])
+        let prior=try await renderer.render(free,size:grid.size,bands:[band])
+        try check(prior.composites.first?.value == #"P=\frac{F}{A}"# && prior.projected.count==3 &&
+                  free.plain(bands:[band]) == #"$P=\frac{F}{A}$"#,"prior free-paper label stays a single editable target")
+    }
+    // Read a line of both writing systems and real PencilKit equations on
+    // one mixed PDF layer. Only the selected script is allowed to change.
+    @MainActor static func bilingual(_ engine:PageEngine,_ renderer:InkRenderer,root:String) async throws {
+        let folder=URL(fileURLWithPath:root)
+        let words=try Gray.decode(Data(contentsOf:folder.appendingPathComponent("line.png")))
+        let size=CGSize(width:624,height:416)
+        let bands=FractionPencil.equations.map{$0.at(.init(row:$0.start.row+2,col:$0.start.col+1))}
+        let grid=CellGrid(size:size,step:52,bands:bands)
+        let ink=FractionPencil.sample(scriptWidth:2.5,leadOffset:0)
+        let raw=ink.image(from:CGRect(origin:.zero,size:FractionPencil.size),scale:2)
+        var source=Gray(1248,832)
+        let x=(source.width-words.width)/2
+        source.replace(Box(x,65,x+words.width,65+words.height),from:words,x:0,y:0)
+        source.replace(Box(104,208,1144,832),from:try Gray(blackInk:raw.cgImage!),x:0,y:0)
+        let recognized=try await engine.parseMixed(source,grid:grid,mode:.auto,fixed:[],assist:true)
+        let text=recognized.rows.joined().filter{$0.kind == .text}.map(\.text)
+        print("MIXED",text,recognized.plain(bands:bands))
+        try check(text==["初速度与动能","Initial velocity and kinetic energy"] &&
+                  FractionExpression.groups(recognized,bands:bands).map(\.latex)==FractionPencil.whole,
+                  "offline bilingual text and full equations recognized together")
+        func draw(_ name:String) async throws -> (Gray,[CGRect]) {
+            let result=try await renderer.render(recognized,size:size,bands:bands)
+            guard result.failed.isEmpty,result.items.count==21,
+                  let src=CGDataProvider(data:result.pdf as CFData),let doc=CGPDFDocument(src),
+                  let p=doc.page(at:1),let proof=PDFSheet.proof(p,width:624,height:416)
+            else {throw InkError.problem("Bilingual PDF rendering failed")}
+            try result.pdf.write(to:folder.appendingPathComponent(name+".pdf"))
+            let boxes=result.composites.filter(\.fraction).flatMap{group in
+                group.rules+group.items.compactMap{result.projected[$0.id]}
+            }
+            return (proof,boxes)
+        }
+        renderer.english = .standard;renderer.selectChinese(.standard)
+        let (initial,a)=try await draw("mixed-default")
+        renderer.english=NoteFace.all[5]
+        let (latin,b)=try await draw("mixed-english")
+        renderer.selectChinese(HanFace.all[2])
+        let (han,c)=try await draw("mixed-both")
+        let zh=Box(0,0,203,101),en=Box(210,0,624,101),math=Box(0,104,624,416)
+        func same(_ s:Gray,_ t:Gray,_ box:Box)->Bool {s.crop(box).pixels==t.crop(box).pixels}
+        let regions=[zh,en,math]
+        print("LANGUAGE AREAS",regions.map{initial.inkBox($0) as Any},regions.map{same(initial,latin,$0)},regions.map{same(latin,han,$0)})
+        try check(regions.allSatisfy{initial.inkBox($0) != nil} && same(initial,latin,zh) && !same(initial,latin,en) && !same(latin,han,zh) && same(latin,han,en),
+                  "changing one of two bundled fonts affects only the chosen language")
+        try check(a.count==24 && a==b && b==c && same(initial,latin,math) && same(latin,han,math),
+                  "all three formula images and every correction target stay fixed after both font changes")
+        renderer.english = .standard;renderer.selectChinese(.standard)
+        // Three unscaled crops of the recognition result, aligned to the
+        // same input line. Caption fonts are separate from the note itself.
+        let rect=CGRect(x:0,y:0,width:624,height:326)
+        var printed=0
+        let pages=[("mixed-default","志莽行","Libre Baskerville Italic"),
+                   ("mixed-english","志莽行","Lora"),
+                   ("mixed-both","马善政楷书","Lora")]
+        let proof=UIGraphicsPDFRenderer(bounds:rect).pdfData { page in
+            page.beginPage()
+            let g=page.cgContext
+            g.setFillColor(UIColor.white.cgColor);g.fill(rect)
+            let accent=UIColor(red:0.06,green:0.32,blue:0.28,alpha:1)
+            let quiet=UIColor(red:0.35,green:0.42,blue:0.45,alpha:1)
+            let pale=UIColor(red:0.938,green:0.967,blue:0.958,alpha:1)
+            func label(_ text:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat,_ color:UIColor) {
+                (text as NSString).draw(at:CGPoint(x:x,y:y),withAttributes:[
+                    .font:UIFont.systemFont(ofSize:size,weight:.semibold),.foregroundColor:color])
+            }
+            g.setFillColor(pale.cgColor);g.fill(CGRect(x:0,y:0,width:624,height:44))
+            label("物理板书",36,12,15,accent)
+            label("同一行笔记，中英文分别选字体",362,13,14,accent)
+            for (i,item) in pages.enumerated() {
+                let y=CGFloat(53+i*90)
+                guard let doc=CGPDFDocument(folder.appendingPathComponent(item.0+".pdf") as CFURL),
+                      let p=doc.page(at:1) else {continue}
+                label(item.1,39,y+7,12,quiet);label(item.2,220,y+7,12,quiet)
+                g.saveGState()
+                g.clip(to:CGRect(x:0,y:y+27,width:rect.width,height:60))
+                g.translateBy(x:0,y:y+size.height-1)
+                g.scaleBy(x:1,y:-1);g.drawPDFPage(p);g.restoreGState()
+                if i<2 {
+                    g.setFillColor(pale.cgColor)
+                    g.fill(CGRect(x:34,y:y+88,width:556,height:1))
+                }
+                printed+=1
+            }
+        }
+        try check(printed==3,"three native bilingual outputs retained at physical size")
+        try proof.write(to:folder.appendingPathComponent("bilingual-parity.pdf"))
+    }
     @MainActor static func run() async throws {
         guard let root=ProcessInfo.processInfo.environment["NOTATION_HOME"],
               try Assets.userFolder().path==root+"/PhysicsInk" else {throw InkError.problem("Unverified test home")}
@@ -336,6 +499,9 @@ private struct NotationFixture {
                   "standard-width PencilKit samples agree with fine scripts")
         let typeset=try await renderer.render(source,size:size,bands:marks)
         try FractionParity.prove(typeset,ink:regular,in:URL(fileURLWithPath:root))
+        try await equations(engine,renderer,root:root)
+        try await bilingual(engine,renderer,root:root)
+        try await neighbours(renderer)
     }
     @MainActor static func main() async {
         do {try await run();exit(0)}

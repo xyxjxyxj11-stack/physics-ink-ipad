@@ -203,14 +203,137 @@ struct FractionStack: Sendable {
     }
 }
 
+/// A complete fraction may borrow the adjacent handwritten variable and
+/// equals sign for printing. Never infer either symbol from a guide, a PDF
+/// background or an entry in the insert catalogue.
+struct FractionExpression {
+    let body:FractionStack
+    var left=[Fragment]()
+    var frame:CGRect
+    var latex:String
+    var items:[Fragment] {body.items+left}
+
+    static func groups(_ page:InkPage,bands:[FormulaBand],excluding:Set<UUID>=[])->[Self] {
+        var bodies=FractionStack.groups(page,bands:bands)
+        for row in page.rows where row.contains(where:{$0.role == .fraction}) {
+            for g in StructuredNotation.groups(row) where g.items.first?.role == .fraction {
+                bodies.append(FractionStack(items:g.items,latex:g.latex,frame:g.frame,rowCount:1))
+            }
+        }
+        guard !bodies.isEmpty else {return []}
+        let all=Array(page.rows.joined())
+        var used=excluding
+        var result=[Self]()
+        for body in bodies where body.items.allSatisfy({!used.contains($0.id)}) {
+            var group=Self(body:body,frame:body.frame,latex:body.latex)
+            if let first=body.items.first?.cell?.at,
+               let band=bands.first(where:{$0.contains(first)}),band.rows==body.rowCount {
+                group.join(at:band,among:all,excluding:used,bands:bands)
+            }
+            used.formUnion(group.items.map(\.id))
+            result.append(group)
+        }
+        return result
+    }
+
+    static func variable(_ s:String)->Bool {
+        (s.utf8.count==1 && s.first?.isLetter==true) ||
+        GreekSymbols.palette.contains{$0.symbol==s || $0.tex==s}
+    }
+
+    private mutating func join(at band:FormulaBand,among all:[Fragment],excluding:Set<UUID>,bands:[FormulaBand]) {
+        guard let v=body.items.first,let mark=v.cell,let unit=v.role?.unit(mark.slot) else {return}
+        let w=v.frame.width/unit.width,h=v.frame.height/unit.height
+        let c=band.start.col,edge=CGFloat(c)*w,axis=body.frame.midY
+        // A partially filled four-row guide can produce two independent
+        // inner fractions. Neither gets the label for the outer quotient.
+        guard c>0,w>0,h>0,abs(body.frame.minX-edge)<w*0.04 else {return}
+        let adjacent=all.filter { f in
+            guard f.kind != .ink,f.vertical != true,f.role==nil || f.role == .math,
+                  !excluding.contains(f.id),!f.frame.isEmpty else {return false}
+            if let m=f.cell {
+                return (c-2..<c).contains(m.at.col) &&
+                    abs((CGFloat(m.at.row)+0.5)*h-axis)<0.51*h &&
+                    !bands.contains{$0.contains(m.at) && $0.kind != .math}
+            }
+            let r=f.originalFrame
+            return r.maxX<=edge && edge-r.maxX<2*w && abs(r.midY-axis)<0.60*h && r.height<h*1.15
+        }
+        let signs=adjacent.filter { f in
+            if let m=f.cell {return !m.slot.isScript && m.at.col==c-1 && f.value=="="}
+            let s=f.value.tight
+            return edge-f.originalFrame.maxX<0.83*w && s.hasSuffix("=") &&
+                (s=="=" || Self.variable(String(s.dropLast())))
+        }
+        guard signs.count==1,let sign=signs.first else {return}
+        var prefix=[Fragment](),x:CGFloat
+        if let m=sign.cell,adjacent.contains(where:{ $0.cell?.at == CellAddress(row:m.at.row,col:c-2) }) {
+            let at=CellAddress(row:m.at.row,col:c-2)
+            let parts=adjacent.filter{$0.cell?.at==at}.sorted{($0.cell?.order ?? 0)<($1.cell?.order ?? 0)}
+            guard c>=2,let base=parts.first,base.cell?.slot.isScript==false,Self.variable(base.value),
+                  Set(parts.compactMap(\.cell)).count==parts.count,
+                  parts.dropFirst().allSatisfy({$0.cell?.slot.isScript==true && $0.kind == .formula && Physics.valid($0.latex)}),
+                  !all.contains(where:{$0.cell?.at==CellAddress(row:at.row,col:at.col-1) &&
+                      $0.role==nil && Self.variable($0.value)}) else {return}
+            prefix=parts+[sign]
+            x=CGFloat(c-2)*w
+        } else {
+            // Some older free-paper notes have one OCR fragment for 'E=',
+            // others have two. Retain exactly the original correction targets.
+            if sign.value.tight=="=" {
+                let vars=adjacent.filter { f in
+                    let gap=sign.originalFrame.minX-f.originalFrame.maxX
+                    return f.cell==nil && gap>=0 && gap<0.8*w &&
+                        abs(f.originalFrame.midY-sign.originalFrame.midY)<0.32*h && Self.variable(f.value)
+                }
+                guard vars.count==1,let candidate=vars.first,
+                      !all.contains(where:{item in
+                          guard item.cell==nil,item.id != candidate.id,let last=item.value.last,
+                                last.isASCII && last.isLetter else {return false}
+                          let gap=candidate.originalFrame.minX-item.originalFrame.maxX
+                          return gap>=0 && gap<w*0.33 && abs(item.originalFrame.midY-candidate.originalFrame.midY)<h*0.32
+                      }) else {return}
+                prefix=vars
+            }
+            prefix.append(sign)
+            x=max(0,prefix[0].originalFrame.minX-0.12*w)
+        }
+        let members=Set((prefix+body.items).map(\.id))
+        let strip=CGRect(x:x,y:axis-h*0.5,width:edge-x,height:h)
+        guard members.count==prefix.count+body.items.count,strip.width>0,strip.width<=2.6*w,
+              !all.contains(where:{ other in !members.contains(other.id) &&
+                  (other.frame.intersects(strip) || other.originalFrame.intersects(strip) ||
+                   (other.cell != nil && prefix.contains(where:{$0.cell?.at==other.cell?.at}))) }) else {return}
+        var code=""
+        for item in prefix {
+            if let slot=item.cell?.slot,slot.isScript {
+                code+=(slot == .lower ? "_{":"^{")+item.latex+"}"
+            } else {code+=item.value.tight}
+        }
+        guard Physics.valid(code+body.latex) else {return}
+        left=prefix
+        latex=code+body.latex
+        frame=body.frame.union(strip.insetBy(dx:w*0.015,dy:h*0.03))
+    }
+}
+
 extension InkPage {
     // Copy an assembled fraction once, next to its equality if present.
     // The original handwriting and the review list remain cell-by-cell.
     func plain(bands:[FormulaBand])->String {
-        let stacks=FractionStack.groups(self,bands:bands)
+        let stacks=FractionExpression.groups(self,bands:bands)
         guard !stacks.isEmpty else {return plain}
         var replace=[UUID:Fragment](),used=Set<UUID>()
-        for stack in stacks {
+        for group in stacks {
+            if let first=group.left.first {
+                var copy=first
+                copy.kind = .formula;copy.text="";copy.role=nil;copy.latex=group.latex
+                replace[first.id]=copy
+                used.formUnion(group.items.map(\.id))
+                continue
+            }
+            let stack=group.body
+            if stack.rowCount==1 {continue}
             let members=Set(stack.items.map(\.id))
             let left=stack.items.compactMap{$0.cell?.at.col}.min() ?? 0
             let anchor=stack.items.first { part in

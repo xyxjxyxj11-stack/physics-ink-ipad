@@ -104,11 +104,19 @@ final class UpgradePreferences {
         for band in FractionPencil.bands {try p.insertBand(band);try await wait()}
         try await enter(FractionPencil.sample())
         try check(FractionStack.groups(model.page,bands:p.bands).map(\.latex)==FractionPencil.latex,
-                  "B10 reads and stores three handwritten fractions")
+                  "Previous build reads and stores three handwritten fractions")
         guard let eq=InsertLibrary.lookup["NOTE-01"] else {throw PlacedFormula.unavailable}
         try p.prepareFormula(eq);try p.place(at:CGPoint(x:620,y:440))
-        try check(p.formulas.count==1,"B10 stores editable insert on the same page")
+        try check(p.formulas.count==1,"previous build stores editable insert on the same page")
         pages.append(capture())
+        #if EQUATION_UPGRADE
+        p.addPage();try await wait()
+        for band in FractionPencil.equations {try p.insertBand(band);try await wait()}
+        try await enter(FractionPencil.sample(scriptWidth:2.5,leadOffset:-26))
+        try check(model.page.parts.count==19 && model.page.parts.filter{$0.value=="="}.count==3,
+                  "B11 stores three separate labels next to fractions")
+        pages.append(capture())
+        #endif
         #endif
         p.go(1);try await wait();p.save()
         try p.backup(to:archive)
@@ -148,8 +156,16 @@ final class UpgradePreferences {
                     let eq=FractionStack.groups(model.page,bands:p.bands).map(\.latex)
                     let shifted=now.parts.filter{model.visualFrame($0) != $0.frame}
                     try check(eq==FractionPencil.latex && shifted.count==13 && p.formulas.map(\.key)==["NOTE-01"],
-                              "B10 fractions gain measured print positions, insert and ink remain intact")
+                              "Previous fractions use measured print positions, insert and ink remain intact")
                 }
+                #if EQUATION_UPGRADE
+                if i==4 {
+                    let eq=FractionExpression.groups(model.page,bands:p.bands)
+                    try check(eq.map(\.latex)==FractionPencil.whole &&
+                              now.parts.allSatisfy{model.visualFrame($0) != $0.frame},
+                              "B11 whole equations print automatically from unmodified original locks")
+                }
+                #endif
                 #endif
                 let data=try p.exportPDF()
                 guard let source=CGDataProvider(data:data as CFData),CGPDFDocument(source)?.numberOfPages==1 else {

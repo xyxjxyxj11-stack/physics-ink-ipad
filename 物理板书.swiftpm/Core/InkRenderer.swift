@@ -278,7 +278,7 @@ struct RenderResult {
         var composites=layout.composites
         for i in composites.indices {
             if layoutErrors.contains(composites[i].id) || !composites[i].project(boxes[composites[i].id],into:&projected) {
-                retry.formUnion(composites[i].items.map(\.id))
+                retry.formUnion(composites[i].retryItems.map(\.id))
             } else if !composites[i].fraction {
                 grouped.formUnion(composites[i].items.map(\.id))
             }
@@ -306,7 +306,7 @@ struct RenderResult {
                 let q=Box(Int(b.minX),Int(b.minY),Int(b.maxX),Int(b.maxY))
                 if gray.inkBox(q,below:214)==nil {
                     if attempt==0 {failed.insert(span.id);continue}
-                    retry.formUnion(span.items.map(\.id))
+                    retry.formUnion(span.retryItems.map(\.id))
                 }
             }
             for v in items where !grouped.contains(v.id) && !failed.contains(v.id.uuidString) {
@@ -316,7 +316,7 @@ struct RenderResult {
             }
             if failed.count==rejected || attempt==1 {
                 for group in composites where group.fraction && group.items.contains(where:{failed.contains($0.id.uuidString)}) {
-                    retry.formUnion(group.items.map(\.id))
+                    retry.formUnion(group.retryItems.map(\.id))
                 }
                 if retry != separate {
                     return try await render(page,size:size,bands:bands,separate:retry)

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 out=tmp/grid-letters
 mkdir -p "$out"
 python3 tests/grid-letters.py
-swiftc -O -swift-version 5 物理板书.swiftpm/Core/*.swift tests/grid-letters.swift -o "$out/grid-letters"
+swiftc -O -swift-version 5 物理板书.swiftpm/Core/*.swift tests/greek-fixture.swift tests/greek-pen.swift tests/grid-letters.swift -o "$out/grid-letters"
 "$out/grid-letters" "$@" > "$out/results.tsv"
 python3 - "$out/results.tsv" <<'PY'
 import csv, sys
@@ -26,12 +26,9 @@ for group, runs in groupby(sorted(legal,key=key),key):
           'correct as text',total('text'),'formula',total('formula'),'ink',total('ink'),
           'all text',sum(r['text']==r['letters'] for r in runs),'/',len(runs),'pages')
     for r in runs:
-        # A difficult cursive font can still confuse 量 / 重. Track that case
-        # in the report, and require exact text in every other fixture.
-        cursive = r['face']=='Zhi' and r['expected']=='动量守恒'
         if r['positions'] != r['letters'] or int(r['outside']):
             failed.append(r)
-        elif not cursive and (r['text']!=r['letters'] or r['whole']!=r['letters']):
+        elif r['text']!=r['letters'] or r['whole']!=r['letters']:
             failed.append(r)
         elif r['lang']=='english' and r['case'] in ('row','words','lowercase'):
             phrase = {'row':'Initial velocity','words':'mass force energy','lowercase':'sound wave'}[r['case']]
